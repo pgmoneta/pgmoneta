@@ -15,7 +15,7 @@ pgmoneta.conf is the main configuration file for pgmoneta.
 
 The file is split into different sections specified by the ``[`` and ``]`` characters. The main section is called ``[pgmoneta]``.
 
-Other sections specifies the PostgreSQL server configuration.
+Other sections specifies the PostgreSQL server configuration and pgmoneta-muse configuration (``[muse]``).
 
 All properties are in the format ``key = value``.
 
@@ -354,6 +354,20 @@ tls_key_file
 
 tls_ca_file
   Certificate Authority (CA) file for TLS. This file must be owned by either the user running pgmoneta or root.
+
+The options for the muse section are
+
+source_password
+  The master password to the source backups.
+
+source_tool
+  The source backup tool to migrate from (``pgbackrest``).
+
+source_data_dir
+  The source root backup data archive directory.
+
+source_wal_dir
+  The direct source root WAL segments archive directory. For PgBackRest this is the archive directory of the server you are migrating to.   
 
 REPORTING BUGS
 ==============

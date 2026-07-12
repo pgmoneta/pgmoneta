@@ -47,10 +47,11 @@ extern "C" {
  * @param changed The changed files
  * @param added The added files
  * @param workers The optional workers
+ * @param skip_restore_last If need to skip the last-restored files
  * @return 0 upon success, otherwise 1
  */
 int
-pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* changed, struct art* added, struct workers* workers);
+pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* changed, struct art* added, struct workers* workers, bool skip_restore_last);
 
 /**
  * Relink link two directories

@@ -50,7 +50,7 @@ static void do_comparefiles(struct worker_common* wc);
 static char* trim_suffix(char* str);
 
 int
-pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* changed, struct art* added, struct workers* workers)
+pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* changed, struct art* added, struct workers* workers, bool skip_restore_last)
 {
    DIR* from_dir = opendir(from);
    char* from_entry = NULL;
@@ -83,7 +83,7 @@ pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* c
       {
          if (S_ISDIR(statbuf.st_mode))
          {
-            pgmoneta_link_manifest(base_from, base_to, from_entry, changed, added, workers);
+            pgmoneta_link_manifest(base_from, base_to, from_entry, changed, added, workers, skip_restore_last);
          }
          else
          {
@@ -96,7 +96,7 @@ pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* c
             // typically extended between two backups.
             if (!pgmoneta_art_contains_key(added, from_file_trimmed) &&
                 !pgmoneta_art_contains_key(changed, from_file_trimmed) &&
-                !pgmoneta_is_restore_last_name(from_file_trimmed) &&
+                (!skip_restore_last || !pgmoneta_is_restore_last_name(from_file_trimmed)) &&
                 !pgmoneta_is_incremental_path(from_file_trimmed) &&
                 !pgmoneta_starts_with(from_file_trimmed, "pg_wal/"))
             {

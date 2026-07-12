@@ -169,7 +169,7 @@ link_execute(char* name __attribute__((unused)), struct art* nodes)
          to = pgmoneta_append(to, "data/");
 
          pgmoneta_compare_manifests(to_manifest, from_manifest, &deleted_files, &changed_files, &added_files);
-         pgmoneta_link_manifest(from, to, from, changed_files, added_files, workers);
+         pgmoneta_link_manifest(from, to, from, changed_files, added_files, workers, true);
 
          pgmoneta_workers_wait(workers);
          if (workers != NULL && !pgmoneta_workers_outcome_ok(workers))
