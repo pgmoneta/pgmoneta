@@ -301,6 +301,14 @@ The format for the `extra` parameter is a path to a file or directory. You can l
 extra = /tmp/myfile1, /tmp/myfile2, /tmp/mydir1, /tmp/mydir2
 ```
 
+### Muse section
+| Property | Default | Unit | Required | Description |
+| :------- | :------ | :--- | :------- | :---------- |
+| source_password | | String | No | The master password to the source backups. |
+| source_tool | | String | No | The source backup tool to migrate from (`pgbackrest`). |
+| source_data_dir | | String | No | The source root backup data archive directory. |
+| source_wal_dir | | String | No | The direct source root WAL segments archive directory. For PgBackRest this is the archive directory of the server you are migrating to. |
+
 ## pgmoneta_users.conf
 
 The `pgmoneta_users` configuration defines the users known to the system. This file is created and managed through
