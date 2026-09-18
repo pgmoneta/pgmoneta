@@ -81,6 +81,7 @@ Karman Singh Talwar <flyingoffkarmansinghtalwar@gmail.com>
 Manish Kumar <manishpatel953249@gmail.com>
 Kunaal Prabhakar Singh Lala <kunaal.lala@outlook.com>
 Utkarsh Patel <utkarshxxd@gmail.com>
+Omar Ahmed <omar.ahmed75566@gmail.com>
 ```
 
 ## Committers
