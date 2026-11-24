@@ -74,6 +74,9 @@ keep(char* prefix, SSL* ssl, int client_fd, int srv, bool k, uint8_t compression
    bool cascade = false;
    struct backup** backups = NULL;
    struct backup* bck = NULL;
+   char* problem = NULL;
+   struct deque* chain = NULL;
+   struct deque_iterator* iter = NULL;
    struct json* bcks = NULL;
    struct json* req = NULL;
    struct json* response = NULL;
@@ -93,9 +96,6 @@ keep(char* prefix, SSL* ssl, int client_fd, int srv, bool k, uint8_t compression
    {
       goto error;
    }
-
-   free(d);
-   d = NULL;
 
    if (pgmoneta_management_create_response(payload, srv, &response))
    {
@@ -155,6 +155,16 @@ keep(char* prefix, SSL* ssl, int client_fd, int srv, bool k, uint8_t compression
       goto error;
    }
 
+   /* A broken chain still cascades to the backups that can be reached, each
+    * once, so a cyclic chain ends */
+   if (cascade && backups[backup_index]->type != TYPE_FULL &&
+       pgmoneta_get_backup_chain(srv, backups[backup_index]->label, NULL, &chain, &problem))
+   {
+      pgmoneta_log_warn("%s: %s/%s: %s, only the backups that can be reached are changed",
+                        k ? "Retain" : "Expunge", config->common.servers[srv].name, backups[backup_index]->label,
+                        problem != NULL ? problem : "broken chain");
+   }
+
    pgmoneta_json_create(&bcks);
 
    if (pgmoneta_is_backup_struct_valid(srv, backups[backup_index]))
@@ -166,28 +176,23 @@ keep(char* prefix, SSL* ssl, int client_fd, int srv, bool k, uint8_t compression
 
    if (cascade)
    {
-      struct backup* temp_bck = NULL;
-
-      if (backups[backup_index]->type != TYPE_FULL)
+      if (chain != NULL && !pgmoneta_deque_iterator_create(chain, &iter))
       {
-         bck = (struct backup*)malloc(sizeof(struct backup));
-         memcpy(bck, backups[backup_index], sizeof(struct backup));
+         /* The first label is the backup itself, kept above */
+         pgmoneta_deque_iterator_next(iter);
 
-         while (!pgmoneta_get_backup_parent(srv, bck, &temp_bck))
+         while (pgmoneta_deque_iterator_next(iter))
          {
-            free(bck);
-            bck = temp_bck;
-            temp_bck = NULL;
-
-            if (pgmoneta_is_backup_struct_valid(srv, bck))
+            if (pgmoneta_load_info(d, (char*)iter->value->data, &bck) == 0 && bck != NULL &&
+                pgmoneta_is_backup_struct_valid(srv, bck))
             {
                keep_backup(srv, bck->label, k);
                pgmoneta_json_append(bcks, (uintptr_t)bck->label, ValueString);
             }
-         }
 
-         free(bck);
-         bck = NULL;
+            free(bck);
+            bck = NULL;
+         }
       }
    }
 
@@ -230,6 +235,9 @@ keep(char* prefix, SSL* ssl, int client_fd, int srv, bool k, uint8_t compression
    }
    free(backups);
    free(bck);
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(chain);
+   free(problem);
    pgmoneta_json_destroy(bcks);
 
    free(d);
@@ -258,6 +266,9 @@ error:
    }
    free(backups);
    free(bck);
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(chain);
+   free(problem);
    pgmoneta_json_destroy(bcks);
 
    free(d);
