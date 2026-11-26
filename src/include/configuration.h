@@ -339,7 +339,7 @@ pgmoneta_reload_configuration(bool* restart);
  * Validate the muse configuration
  */
 void
-pgmoneta_validate_muse_configuration();
+pgmoneta_validate_muse_configuration(void);
 
 /**
  * Get a configuration parameter value

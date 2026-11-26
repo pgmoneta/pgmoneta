@@ -2653,7 +2653,7 @@ pgmoneta_validate_cli_configuration(void* shmem)
 }
 
 void
-pgmoneta_validate_muse_configuration()
+pgmoneta_validate_muse_configuration(void)
 {
    struct main_configuration* config = NULL;
 
