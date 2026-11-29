@@ -237,6 +237,43 @@ error:
 }
 
 int
+pgmoneta_control_file_identity(int version, const char* path, uint64_t* identity, uint32_t* segment_size)
+{
+   struct control_file_data* file = NULL;
+   bool crc_ok = false;
+
+   if (version < 13 || version > 19 ||
+       get_controlfile_by_exact_path(version, path, &file, &crc_ok) || !crc_ok ||
+       (int)file->version != (int)CONTROL_FILE_V13 + version - 13)
+   {
+      free(file);
+      return 1;
+   }
+
+   switch (file->version)
+   {
+      case CONTROL_FILE_V17:
+         *identity = file->data.v17.system_identifier;
+         *segment_size = file->data.v17.xlog_seg_size;
+         break;
+      case CONTROL_FILE_V18:
+         *identity = file->data.v18.system_identifier;
+         *segment_size = file->data.v18.xlog_seg_size;
+         break;
+      case CONTROL_FILE_V19:
+         *identity = file->data.v19.system_identifier;
+         *segment_size = file->data.v19.xlog_seg_size;
+         break;
+      default:
+         *identity = file->data.v13.system_identifier;
+         *segment_size = file->data.v13.xlog_seg_size;
+         break;
+   }
+   free(file);
+   return 0;
+}
+
+int
 pgmoneta_read_backup_page_layout(int server, char* label,
                                  uint32_t* blcksz, uint32_t* relseg_size)
 {

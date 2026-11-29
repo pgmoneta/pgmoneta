@@ -71,6 +71,16 @@ int
 pgmoneta_verify_sha512(int server, char* label, bool missing_ok, struct deque* failed);
 
 /**
+ * Split a pgmoneta SHA-512 entry and validate its repository-relative path.
+ * @param entry A writable checksum-list line
+ * @param checksum The checksum within entry
+ * @param filename The relative filename within entry
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_parse_sha512_entry(char* entry, char** checksum, char** filename);
+
+/**
  * Check a backup and the backups it is built on against their backup.sha512
  * @param server The server
  * @param label The label of the backup
