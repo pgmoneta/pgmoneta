@@ -59,6 +59,10 @@ pgmoneta_retention(char** argv)
 
    for (server = 0; server < config->common.number_of_servers; server++)
    {
+      if (config->common.servers[server].cluster_source[0] != '\0')
+      {
+         continue;
+      }
       active = false;
 
       /* What a backup that did not finish left behind is otherwise only retried at the next start */
