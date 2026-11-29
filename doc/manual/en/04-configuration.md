@@ -54,6 +54,15 @@ Note, that if `host` starts with a `/` it represents a path and `pgmoneta` will 
 | :------- | :------ | :--- | :------- | :---------- |
 | management | 0 | Int | No | The remote management port (disable = 0) |
 
+**Clustering**
+
+| Property | Default | Unit | Required | Description |
+| :------- | :------ | :--- | :------- | :---------- |
+| clustering | 0 | Int | No | The clustering port (disable = 0) |
+| clustering_id | | String | Yes | The clustering unique identifier |
+| clustering_nodes | | String | No | The clustering nodes - a comma-separated list of server:port |
+| clustering_base_dir | | String | No | The base directory for clustering backups |
+
 **Compression**
 
 | Property | Default | Unit | Required | Description |
@@ -198,6 +207,7 @@ Note, that if `host` starts with a `/` it represents a path and `pgmoneta` will 
 | :------- | :------ | :--- | :------- | :---------- |
 | host | | String | Yes | The address of the PostgreSQL instance |
 | port | | Int | Yes | The port of the PostgreSQL instance |
+| clustering | no | Bool | No | Is clustering enabled for this server ? |
 | user | | String | Yes | The replication user name |
 | wal_slot | | String | Yes | The replication slot for WAL |
 

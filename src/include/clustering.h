@@ -108,6 +108,10 @@ extern "C" {
 #define CLUSTERING_ERROR_GET_SERVERS_NOFORK  10302
 #define CLUSTERING_ERROR_GET_SERVERS_ERROR   10303
 
+#define CLUSTERING_ERROR_GET_BACKUPS_NETWORK 10401
+#define CLUSTERING_ERROR_GET_BACKUPS_NOFORK  10402
+#define CLUSTERING_ERROR_GET_BACKUPS_ERROR   10403
+
 /**
  * Check which clustering nodes are active
  * @return 0 upon success, otherwise 1
@@ -148,6 +152,32 @@ pgmoneta_clustering_request_get_servers(SSL* ssl, int socket);
  */
 void
 pgmoneta_clustering_response_get_servers(SSL* ssl, int socket, struct json* payload);
+
+/**
+ * Handle clustering get backups request
+ * @param ssl The SSL connection
+ * @param socket The client socket
+ * @param server The server name
+ */
+void
+pgmoneta_clustering_request_get_backups(SSL* ssl, int socket, char* server);
+
+/**
+ * Handle clustering get backups response
+ * @param ssl The SSL connection
+ * @param socket The client socket
+ * @param payload The payload
+ */
+void
+pgmoneta_clustering_response_get_backups(SSL* ssl, int socket, struct json* payload);
+
+/**
+ * Run clustering sync loop for a given node and server
+ * @param node The node index
+ * @param server The server index on that node
+ */
+void
+pgmoneta_clustering_run(int32_t node, int32_t server);
 
 /**
  * Generate an ok outcome response

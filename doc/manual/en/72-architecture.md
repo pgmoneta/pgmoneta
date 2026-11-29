@@ -107,6 +107,24 @@ AuthenticationSASLFinal and AuthenticationOk. The SSLRequest message is supporte
 
 The remote management interface is defined in [remote.h][remote_h] ([remote.c][remote_c]).
 
+### Clustering
+
+[**pgmoneta**][pgmoneta] has a clustering interface which allows multiple [**pgmoneta**][pgmoneta] instances to work together.
+
+The clustering interface is defined in `clustering.h` (`clustering.c`). The clustering interface
+uses its own protocol with JSON framing as its foundation.
+
+#### Wire Protocol Framing
+
+The client or node sends a JSON document with transport metadata:
+
+| Field         | Type   | Description                     |
+|---------------|--------|---------------------------------|
+| `compression` | uint8  | The compression type            |
+| `encryption`  | uint8  | The encryption type             |
+| `length`      | uint32 | The length of the JSON document |
+| `json`        | String | The JSON document               |
+
 ### libev usage
 
 [libev][libev] is used to handle network interactions, which is "activated" upon an `EV_READ` event.

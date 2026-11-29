@@ -64,6 +64,7 @@ extern "C" {
 #define INFO_MAJOR_VERSION             "MAJOR_VERSION"
 #define INFO_MANIFEST_ELAPSED          "MANIFEST_ELAPSED"
 #define INFO_MINOR_VERSION             "MINOR_VERSION"
+#define INFO_OWNER                     "OWNER"
 #define INFO_PARENT                    "PARENT"
 #define INFO_REMOTE_AZURE_ELAPSED      "REMOTE_AZURE_ELAPSED"
 #define INFO_REMOTE_GCS_ELAPSED        "REMOTE_GCS_ELAPSED"
@@ -134,6 +135,7 @@ struct backup
    uint32_t end_timeline;                                         /**< The ending timeline of the backup */
    int compression;                                               /**< The compression type */
    int encryption;                                                /**< The encryption type */
+   char owner[MISC_LENGTH];                                       /**< The owner of the backup */
    char comments[MAX_COMMENT];                                    /**< The comments */
    char extra[MAX_EXTRA_PATH];                                    /**< The extra directory */
    int type;                                                      /**< The backup type */

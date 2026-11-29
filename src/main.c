@@ -32,6 +32,7 @@
 #include <aes.h>
 #include <backup.h>
 #include <bzip2_compression.h>
+#include <clustering.h>
 #include <cmd.h>
 #include <console.h>
 #include <configuration.h>
@@ -97,6 +98,7 @@ static void accept_metrics_cb(struct ev_loop* loop, struct ev_io* watcher, int r
 static void accept_nagios_cb(struct ev_loop* loop, struct ev_io* watcher, int revents);
 static void accept_console_cb(struct ev_loop* loop, struct ev_io* watcher, int revents);
 static void accept_management_cb(struct ev_loop* loop, struct ev_io* watcher, int revents);
+static void accept_clustering_cb(struct ev_loop* loop, struct ev_io* watcher, int revents);
 struct accept_io;
 static void http_child_serve(struct ev_loop* loop, int client_fd, struct accept_io* ai,
                              const char* title,
@@ -118,6 +120,9 @@ static void retention_cb(struct ev_loop* loop, ev_periodic* w, int revents);
 static void verification_cb(struct ev_loop* loop, ev_periodic* w, int revents);
 static void valid_cb(struct ev_loop* loop, ev_periodic* w, int revents);
 static void wal_streaming_cb(struct ev_loop* loop, ev_periodic* w, int revents);
+static void clustering_cb(struct ev_loop* loop, ev_periodic* w, int revents);
+static void start_clustering(void);
+static void shutdown_clustering(void);
 static bool accept_fatal(int error);
 static void reload_configuration(bool* restart);
 static void service_reload_cb(struct ev_loop* loop, ev_signal* w, int revents);
@@ -157,6 +162,9 @@ static int console_fds_length = -1;
 static struct accept_io io_management[MAX_FDS];
 static int* management_fds = NULL;
 static int management_fds_length = -1;
+static struct accept_io io_clustering[MAX_FDS];
+static int* clustering_fds = NULL;
+static int clustering_fds_length = -1;
 
 static void
 start_mgt(void)
@@ -287,6 +295,32 @@ shutdown_management(bool remove __attribute__((unused)))
 }
 
 static void
+start_clustering(void)
+{
+   for (int i = 0; i < clustering_fds_length; i++)
+   {
+      int sockfd = *(clustering_fds + i);
+
+      memset(&io_clustering[i], 0, sizeof(struct accept_io));
+      ev_io_init((struct ev_io*)&io_clustering[i], accept_clustering_cb, sockfd, EV_READ);
+      io_clustering[i].socket = sockfd;
+      io_clustering[i].argv = argv_ptr;
+      ev_io_start(main_loop, (struct ev_io*)&io_clustering[i]);
+   }
+}
+
+static void
+shutdown_clustering(void)
+{
+   for (int i = 0; i < clustering_fds_length; i++)
+   {
+      ev_io_stop(main_loop, (struct ev_io*)&io_clustering[i]);
+      pgmoneta_disconnect(io_clustering[i].socket);
+      errno = 0;
+   }
+}
+
+static void
 version(void)
 {
    printf("pgmoneta %s\n", VERSION);
@@ -330,12 +364,14 @@ main(int argc, char** argv)
    bool mgt_started = false;
    bool metrics_started = false;
    bool console_started = false;
+   bool clustering_started = false;
    pid_t pid, sid;
    struct signal_info signal_watcher[SIGNALS_NUMBER];
    struct ev_periodic retention;
    struct ev_periodic valid;
    struct ev_periodic wal_streaming;
    struct ev_periodic verification;
+   struct ev_periodic clustering;
    struct ev_child child;
    size_t shmem_size;
    size_t prometheus_cache_shmem_size = 0;
@@ -925,6 +961,31 @@ main(int argc, char** argv)
       console_started = true;
    }
 
+   if (config->clustering > 0)
+   {
+      /* Bind clustering socket */
+      if (pgmoneta_bind(config->host, config->clustering, &clustering_fds, &clustering_fds_length))
+      {
+         pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->clustering);
+#ifdef HAVE_SYSTEMD
+         sd_notifyf(0, "STATUS=Could not bind to %s:%d", config->host, config->clustering);
+#endif
+         goto error;
+      }
+
+      if (clustering_fds_length > MAX_FDS)
+      {
+         pgmoneta_log_fatal("Too many descriptors %d", clustering_fds_length);
+#ifdef HAVE_SYSTEMD
+         sd_notifyf(0, "STATUS=Too many descriptors %d", clustering_fds_length);
+#endif
+         goto error;
+      }
+
+      start_clustering();
+      clustering_started = true;
+   }
+
    /* Create and/or validate replication slots */
    if (init_replication_slots())
    {
@@ -950,6 +1011,12 @@ main(int argc, char** argv)
    ev_periodic_init(&verification, verification_cb, 0., pgmoneta_time_convert(config->verification, FORMAT_TIME_S), 0);
    ev_periodic_start(main_loop, &verification);
 
+   if (config->clustering > 0)
+   {
+      ev_periodic_init(&clustering, clustering_cb, 0., 300, 0);
+      ev_periodic_start(main_loop, &clustering);
+   }
+
    /* libev reaps the children itself, so get their exit through a child watcher */
    ev_child_init(&child, child_cb, 0, 0);
    ev_child_start(main_loop, &child);
@@ -974,6 +1041,10 @@ main(int argc, char** argv)
    for (int i = 0; i < console_fds_length; i++)
    {
       pgmoneta_log_debug("Console: %d", *(console_fds + i));
+   }
+   for (int i = 0; i < clustering_fds_length; i++)
+   {
+      pgmoneta_log_debug("Clustering: %d", *(clustering_fds + i));
    }
    pgmoneta_libev_engines();
    pgmoneta_log_debug("libev engine: %s", pgmoneta_libev_engine(ev_backend(main_loop)));
@@ -1037,6 +1108,7 @@ main(int argc, char** argv)
    shutdown_metrics();
    shutdown_nagios();
    shutdown_console(true);
+   shutdown_clustering();
    shutdown_mgt(true);
 
    for (int i = 0; i < SIGNALS_NUMBER; i++)
@@ -1050,6 +1122,7 @@ main(int argc, char** argv)
    free(nagios_fds);
    free(console_fds);
    free(management_fds);
+   free(clustering_fds);
 
    remove_pidfile();
 
@@ -1093,10 +1166,16 @@ error:
       shutdown_management(true);
    }
 
+   if (clustering_started)
+   {
+      shutdown_clustering();
+   }
+
    free(metrics_fds);
    free(nagios_fds);
    free(console_fds);
    free(management_fds);
+   free(clustering_fds);
 
    config->running = false;
 
@@ -2445,6 +2524,10 @@ restart_console(void)
    {
       pgmoneta_log_debug("Console: %d", *(console_fds + i));
    }
+   for (int i = 0; i < clustering_fds_length; i++)
+   {
+      pgmoneta_log_debug("Clustering: %d", *(clustering_fds + i));
+   }
 }
 
 static void
@@ -2600,6 +2683,172 @@ accept_management_cb(struct ev_loop* loop, struct ev_io* watcher, int revents)
       exit(0);
    }
 
+   pgmoneta_disconnect(client_fd);
+}
+
+static void
+accept_clustering_cb(struct ev_loop* loop __attribute__((unused)), struct ev_io* watcher, int revents)
+{
+   struct sockaddr_in6 client_addr;
+   socklen_t client_addr_length;
+   int client_fd;
+   pid_t pid;
+   char* str = NULL;
+   struct accept_io* ai;
+   struct json* payload = NULL;
+   struct json* header = NULL;
+   int32_t command = -1;
+   struct main_configuration* config;
+
+   if (EV_ERROR & revents)
+   {
+      pgmoneta_log_trace("accept_clustering_cb: got invalid event: %s", strerror(errno));
+      return;
+   }
+
+   config = (struct main_configuration*)shmem;
+   ai = (struct accept_io*)watcher;
+
+   memset(&client_addr, 0, sizeof(client_addr));
+   client_addr_length = sizeof(client_addr);
+   client_fd = accept(watcher->fd, (struct sockaddr*)&client_addr, &client_addr_length);
+   if (client_fd == -1)
+   {
+      if (accept_fatal(errno) && keep_running)
+      {
+         pgmoneta_log_warn("Restarting clustering due to: %s (%d)", strerror(errno), watcher->fd);
+
+         shutdown_clustering();
+         start_clustering();
+
+         pgmoneta_log_debug("Clustering: %d", config->clustering);
+      }
+      else
+      {
+         pgmoneta_log_debug("accept: %s (%d)", strerror(errno), watcher->fd);
+      }
+      errno = 0;
+      return;
+   }
+
+   /* Process clustering request */
+   if (pgmoneta_clustering_read_json(NULL, client_fd, &payload))
+   {
+      pgmoneta_clustering_response_error(payload, CLUSTERING_ERROR_BAD_PAYLOAD);
+      pgmoneta_clustering_write_json(NULL, client_fd, payload);
+      pgmoneta_log_error("Clustering: Bad payload (%d)", CLUSTERING_ERROR_BAD_PAYLOAD);
+      goto error;
+   }
+
+   if (pgmoneta_log_is_enabled(PGMONETA_LOGGING_LEVEL_DEBUG1))
+   {
+      char* p = NULL;
+
+      p = pgmoneta_json_to_string(payload, FORMAT_JSON_COMPACT, NULL, 0);
+      pgmoneta_log_debug("Clustering payload: %s", p);
+      free(p);
+   }
+
+   header = (struct json*)pgmoneta_json_get(payload, CLUSTERING_CATEGORY_HEADER);
+   command = (int32_t)pgmoneta_json_get(header, CLUSTERING_ARGUMENT_COMMAND);
+
+   if (pgmoneta_log_is_enabled(PGMONETA_LOGGING_LEVEL_DEBUG1))
+   {
+      str = pgmoneta_json_to_string(payload, FORMAT_JSON_COMPACT, NULL, 0);
+      pgmoneta_log_debug("Clustering %d: %s", command, str);
+   }
+
+   if (command == CLUSTERING_GET_ID)
+   {
+      pid = fork();
+      if (pid == -1)
+      {
+         pgmoneta_clustering_response_error(payload, CLUSTERING_ERROR_GET_ID_NOFORK);
+         pgmoneta_clustering_write_json(NULL, client_fd, payload);
+         pgmoneta_log_error("Clustering/GET_ID: No fork (%d)", CLUSTERING_ERROR_GET_ID_NOFORK);
+         goto error;
+      }
+      else if (pid == 0)
+      {
+         struct json* pyl = NULL;
+
+         shutdown_ports(false);
+
+         pgmoneta_json_clone(payload, &pyl);
+
+         pgmoneta_set_proc_title(1, ai->argv, "clustering", "get_id");
+         pgmoneta_clustering_response_get_id(NULL, client_fd, pyl);
+
+         pgmoneta_json_destroy(pyl);
+         exit(0);
+      }
+   }
+   else if (command == CLUSTERING_GET_SERVERS)
+   {
+      pid = fork();
+      if (pid == -1)
+      {
+         pgmoneta_clustering_response_error(payload, CLUSTERING_ERROR_GET_SERVERS_NOFORK);
+         pgmoneta_clustering_write_json(NULL, client_fd, payload);
+         pgmoneta_log_error("Clustering/GET_SERVERS: No fork (%d)", CLUSTERING_ERROR_GET_SERVERS_NOFORK);
+         goto error;
+      }
+      else if (pid == 0)
+      {
+         struct json* pyl = NULL;
+
+         shutdown_ports(false);
+
+         pgmoneta_json_clone(payload, &pyl);
+
+         pgmoneta_set_proc_title(1, ai->argv, "clustering", "get_servers");
+         pgmoneta_clustering_response_get_servers(NULL, client_fd, pyl);
+
+         pgmoneta_json_destroy(pyl);
+         exit(0);
+      }
+   }
+   else if (command == CLUSTERING_GET_BACKUPS)
+   {
+      pid = fork();
+      if (pid == -1)
+      {
+         pgmoneta_clustering_response_error(payload, CLUSTERING_ERROR_GET_BACKUPS_NOFORK);
+         pgmoneta_clustering_write_json(NULL, client_fd, payload);
+         pgmoneta_log_error("Clustering/GET_BACKUPS: No fork (%d)", CLUSTERING_ERROR_GET_BACKUPS_NOFORK);
+         goto error;
+      }
+      else if (pid == 0)
+      {
+         struct json* pyl = NULL;
+
+         shutdown_ports(false);
+
+         pgmoneta_json_clone(payload, &pyl);
+
+         pgmoneta_set_proc_title(1, ai->argv, "clustering", "get_backups");
+         pgmoneta_clustering_response_get_backups(NULL, client_fd, pyl);
+
+         pgmoneta_json_destroy(pyl);
+         exit(0);
+      }
+   }
+   else
+   {
+      pgmoneta_clustering_response_error(payload, CLUSTERING_ERROR_UNKNOWN_COMMAND);
+      pgmoneta_clustering_write_json(NULL, client_fd, payload);
+      pgmoneta_log_error("Unknown clustering command: %d", command);
+      goto error;
+   }
+
+   free(str);
+   pgmoneta_json_destroy(payload);
+   pgmoneta_disconnect(client_fd);
+   return;
+
+error:
+   free(str);
+   pgmoneta_json_destroy(payload);
    pgmoneta_disconnect(client_fd);
 }
 
@@ -3045,6 +3294,38 @@ wal_streaming_cb(struct ev_loop* loop __attribute__((unused)), ev_periodic* w __
    }
 }
 
+static void
+clustering_cb(struct ev_loop* loop __attribute__((unused)), ev_periodic* w __attribute__((unused)), int revents)
+{
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+   if (EV_ERROR & revents)
+   {
+      pgmoneta_log_trace("clustering_cb: got invalid event: %s", strerror(errno));
+      return;
+   }
+
+   pgmoneta_clustering_check_active();
+
+   for (int i = 0; i < config->common.number_of_nodes; i++)
+   {
+      for (int j = 0; j < config->common.nodes[i].number_of_servers; j++)
+      {
+         pid_t pid = fork();
+         if (pid == 0)
+         {
+            pgmoneta_log_trace("Clustering - Server %s (%s/%s:%d) starting", config->common.nodes[i].server_names[j],
+                               config->common.nodes[i].id, config->common.nodes[i].host, config->common.nodes[i].port);
+            shutdown_ports(false);
+            pgmoneta_clustering_run(i, j);
+            exit(0);
+         }
+      }
+   }
+}
+
 static bool
 accept_fatal(int error)
 {
@@ -3074,6 +3355,7 @@ reload_configuration(bool* restart)
    int old_metrics;
    int old_console;
    int old_management;
+   int old_clustering;
    struct main_configuration* config;
 
    config = (struct main_configuration*)shmem;
@@ -3081,6 +3363,7 @@ reload_configuration(bool* restart)
    old_metrics = config->metrics;
    old_console = config->console;
    old_management = config->management;
+   old_clustering = config->clustering;
 
    pgmoneta_reload_configuration(restart);
 
@@ -3177,6 +3460,38 @@ reload_configuration(bool* restart)
          for (int i = 0; i < console_fds_length; i++)
          {
             pgmoneta_log_debug("Console: %d", *(console_fds + i));
+         }
+      }
+   }
+
+   if (old_clustering != config->clustering)
+   {
+      shutdown_clustering();
+
+      free(clustering_fds);
+      clustering_fds = NULL;
+      clustering_fds_length = 0;
+
+      if (config->clustering > 0)
+      {
+         /* Bind clustering socket */
+         if (pgmoneta_bind(config->host, config->clustering, &clustering_fds, &clustering_fds_length))
+         {
+            pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->clustering);
+            exit(1);
+         }
+
+         if (clustering_fds_length > MAX_FDS)
+         {
+            pgmoneta_log_fatal("Too many descriptors %d", clustering_fds_length);
+            exit(1);
+         }
+
+         start_clustering();
+
+         for (int i = 0; i < clustering_fds_length; i++)
+         {
+            pgmoneta_log_debug("Clustering: %d", *(clustering_fds + i));
          }
       }
    }
@@ -3573,5 +3888,10 @@ shutdown_ports(bool remove)
    if (config->console > 0)
    {
       shutdown_console(remove);
+   }
+
+   if (config->clustering > 0)
+   {
+      shutdown_clustering();
    }
 }

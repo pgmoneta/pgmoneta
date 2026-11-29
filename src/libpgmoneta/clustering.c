@@ -31,6 +31,7 @@
 #include <bitset.h>
 #include <clustering.h>
 #include <deque.h>
+#include <info.h>
 #include <logging.h>
 #include <network.h>
 #include <utils.h>
@@ -466,6 +467,196 @@ pgmoneta_clustering_response_get_servers(SSL* ssl, int socket, struct json* payl
 error:
 
    pgmoneta_json_destroy(j);
+}
+
+void
+pgmoneta_clustering_request_get_backups(SSL* ssl, int socket, char* server)
+{
+   struct json* j = NULL;
+   struct json* request = NULL;
+
+   if (create_header(CLUSTERING_GET_BACKUPS, &j))
+   {
+      goto error;
+   }
+
+   if (create_request(j, &request))
+   {
+      goto error;
+   }
+
+   pgmoneta_json_put(request, CLUSTERING_ARGUMENT_SERVER, (uintptr_t)server, ValueString);
+
+   if (pgmoneta_clustering_write_json(ssl, socket, j))
+   {
+      goto error;
+   }
+
+   pgmoneta_json_destroy(j);
+   return;
+
+error:
+   pgmoneta_json_destroy(j);
+}
+
+void
+pgmoneta_clustering_response_get_backups(SSL* ssl, int socket, struct json* payload)
+{
+   char* server = NULL;
+   int srv = -1;
+   struct timespec start_time;
+   struct timespec end_time;
+   struct json* j = NULL;
+   struct json* request = NULL;
+   struct json* response = NULL;
+   struct json* bcks = NULL;
+   char* d = NULL;
+   int number_of_backups = 0;
+   struct backup** backups = NULL;
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+   clock_gettime(CLOCK_MONOTONIC, &start_time);
+
+   request = (struct json*)pgmoneta_json_get(payload, CLUSTERING_CATEGORY_REQUEST);
+   server = (char*)pgmoneta_json_get(request, CLUSTERING_ARGUMENT_SERVER);
+
+   if (server == NULL)
+   {
+      goto error;
+   }
+
+   for (int i = 0; srv == -1 && i < config->common.number_of_servers; i++)
+   {
+      if (!strcmp(config->common.servers[i].name, server))
+      {
+         srv = i;
+      }
+   }
+
+   if (srv == -1)
+   {
+      goto error;
+   }
+
+   if (pgmoneta_json_clone(payload, &j))
+   {
+      goto error;
+   }
+
+   if (create_response(j, &response))
+   {
+      goto error;
+   }
+
+   d = pgmoneta_get_server_backup(srv);
+   if (d == NULL)
+   {
+      goto error;
+   }
+
+   if (pgmoneta_load_infos(d, &number_of_backups, &backups))
+   {
+      free(d);
+      goto error;
+   }
+
+   free(d);
+   d = NULL;
+
+   if (pgmoneta_json_create(&bcks))
+   {
+      goto error;
+   }
+
+   for (int i = 0; i < number_of_backups; i++)
+   {
+      struct json* bck = NULL;
+
+      if (pgmoneta_json_create(&bck))
+      {
+         goto error;
+      }
+
+      pgmoneta_json_put(bck, CLUSTERING_ARGUMENT_BACKUP, (uintptr_t)backups[i]->label, ValueString);
+      pgmoneta_json_append(bcks, (uintptr_t)bck, ValueJSON);
+   }
+
+   pgmoneta_json_put(response, CLUSTERING_ARGUMENT_BACKUPS, (uintptr_t)bcks, ValueJSON);
+
+   clock_gettime(CLOCK_MONOTONIC, &end_time);
+   pgmoneta_clustering_response_ok(j, start_time, end_time);
+
+   if (pgmoneta_clustering_write_json(ssl, socket, j))
+   {
+      goto error;
+   }
+
+   for (int i = 0; i < number_of_backups; i++)
+   {
+      free(backups[i]);
+   }
+   free(backups);
+
+   pgmoneta_json_destroy(j);
+   return;
+
+error:
+   if (backups != NULL)
+   {
+      for (int i = 0; i < number_of_backups; i++)
+      {
+         free(backups[i]);
+      }
+      free(backups);
+   }
+
+   pgmoneta_clustering_response_error(payload, CLUSTERING_ERROR_GET_BACKUPS_ERROR);
+   pgmoneta_clustering_write_json(ssl, socket, payload);
+
+   pgmoneta_json_destroy(j);
+}
+
+void
+pgmoneta_clustering_run(int32_t node, int32_t server)
+{
+   int socket = -1;
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+   if (node < 0 || node >= config->common.number_of_nodes)
+   {
+      return;
+   }
+
+   if (server < 0 || server >= config->common.nodes[node].number_of_servers)
+   {
+      return;
+   }
+
+   pgmoneta_log_debug("Clustering: %s/%s", config->common.nodes[node].id, config->common.nodes[node].server_names[server]);
+
+   if (pgmoneta_connect(config->common.nodes[node].host, config->common.nodes[node].port, &socket))
+   {
+      pgmoneta_log_error("Clustering: No connection to %s:%d", config->common.nodes[node].host, config->common.nodes[node].port);
+      goto error;
+   }
+
+   if (pgmoneta_socket_buffers(socket))
+   {
+      pgmoneta_log_warn("Clustering: Could not set buffers on %s:%d", config->common.nodes[node].host, config->common.nodes[node].port);
+      goto error;
+   }
+
+   pgmoneta_clustering_request_get_backups(NULL, socket, config->common.nodes[node].server_names[server]);
+
+   pgmoneta_disconnect(socket);
+   return;
+
+error:
+   pgmoneta_disconnect(socket);
 }
 
 int

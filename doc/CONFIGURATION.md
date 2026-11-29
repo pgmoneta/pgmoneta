@@ -29,6 +29,10 @@ See a [sample](./etc/pgmoneta.conf) configuration for running `pgmoneta` on `loc
 | nagios | 0 | Int | No | The Nagios port (disable = 0). When enabled, pgmoneta fetches metrics from the Prometheus endpoint and serves them in Nagios passive check format |
 | metrics_cache_max_age | 0 | String | No | The duration to keep a Prometheus (metrics) response in cache. If set to zero, the caching will be disabled. Supports suffixes: 's' (seconds, default), 'm' (minutes), 'h' (hours), 'd' (days), 'w' (weeks). |
 | metrics_cache_max_size | 256k | String | No | The maximum amount of data to keep in cache when serving Prometheus responses. Changes require restart. This parameter determines the size of memory allocated for the cache even if `metrics_cache_max_age` or `metrics` are disabled. Its value, however, is taken into account only if `metrics_cache_max_age` is set to a non-zero value. Supports suffixes: 'B' (bytes), the default if omitted, 'K' or 'KB' (kilobytes), 'M' or 'MB' (megabytes), 'G' or 'GB' (gigabytes). The largest accepted value is 2147483647 bytes, so `2G` and above are rejected.|
+| clustering | 0 | Int | No | The clustering port (disable = 0) |
+| clustering_id | | String | Yes | The clustering unique identifier |
+| clustering_nodes | | String | No | The clustering nodes - a comma-separated list of server:port |
+| clustering_base_dir | | String | No | The base directory for clustering backups |
 | management | 0 | Int | No | The remote management port (disable = 0) |
 | compression | zstd | String | No | The compression type (none, gzip, client-gzip, server-gzip, zstd, client-zstd, server-zstd, lz4, client-lz4, server-lz4, bzip2, client-bzip2) |
 | compression_level | 3 | Int | No | The compression level |
@@ -93,6 +97,7 @@ See a [sample](./etc/pgmoneta.conf) configuration for running `pgmoneta` on `loc
 | :------- | :------ | :--- | :------- | :---------- |
 | host | | String | Yes | The address of the PostgreSQL instance |
 | port | | Int | Yes | The port of the PostgreSQL instance |
+| clustering | no | Bool | No | Is clustering enabled for this server ? |
 | user | | String | Yes | The replication user name |
 | wal_slot | | String | Yes | The replication slot for WAL |
 | create_slot | no | Bool | No | Create a replication slot for this server. Valid values are: yes, no |

@@ -57,6 +57,18 @@ metrics_cache_max_size
   The largest accepted value is 2147483647 bytes, so ``2G`` and above are rejected.
   Default is 256k
 
+clustering
+  The clustering port. Default is 0 (disabled)
+
+clustering_id
+  The clustering unique identifier. Mandatory if clustering is enabled
+
+clustering_nodes
+  The clustering nodes - a comma-separated list of host:port
+
+clustering_base_dir
+  The base directory for clustering backups
+
 management
   The remote management port. Default is 0 (disabled)
 
@@ -290,6 +302,9 @@ host
 
 port
   The port of the PostgreSQL instance. Mandatory
+
+clustering
+  Is clustering enabled for this server. Default is no
 
 user
   The user name for the replication role. Mandatory

@@ -671,6 +671,10 @@ pgmoneta_load_info_file(char* path, struct backup** backup)
       {
          bck->encryption = atoi(&value[0]);
       }
+      else if (pgmoneta_starts_with(&key[0], INFO_OWNER))
+      {
+         memcpy(&bck->owner[0], &value[0], strlen(&value[0]));
+      }
       else if (pgmoneta_starts_with(&key[0], INFO_TYPE))
       {
          bck->type = atoi(&value[0]);
@@ -1085,6 +1089,7 @@ pgmoneta_info_request(SSL* ssl, int client_fd, int server,
    pgmoneta_json_put(response, MANAGEMENT_ARGUMENT_NUMBER_OF_TABLESPACES, (uintptr_t)bck->number_of_tablespaces, ValueUInt64);
    pgmoneta_json_put(response, MANAGEMENT_ARGUMENT_COMPRESSION, (uintptr_t)bck->compression, ValueInt32);
    pgmoneta_json_put(response, MANAGEMENT_ARGUMENT_ENCRYPTION, (uintptr_t)bck->encryption, ValueInt32);
+   pgmoneta_json_put(response, MANAGEMENT_ARGUMENT_OWNER, (uintptr_t)bck->owner, ValueString);
 
    if (pgmoneta_json_create(&tablespaces))
    {
@@ -1294,6 +1299,7 @@ pgmoneta_annotate_request(SSL* ssl, int client_fd, int server, uint8_t compressi
    pgmoneta_json_put(response, MANAGEMENT_ARGUMENT_NUMBER_OF_TABLESPACES, (uintptr_t)bck->number_of_tablespaces, ValueUInt64);
    pgmoneta_json_put(response, MANAGEMENT_ARGUMENT_COMPRESSION, (uintptr_t)bck->compression, ValueInt32);
    pgmoneta_json_put(response, MANAGEMENT_ARGUMENT_ENCRYPTION, (uintptr_t)bck->encryption, ValueInt32);
+   pgmoneta_json_put(response, MANAGEMENT_ARGUMENT_OWNER, (uintptr_t)bck->owner, ValueString);
 
    if (pgmoneta_json_create(&tablespaces))
    {
@@ -1452,6 +1458,7 @@ pgmoneta_save_info(char* directory, struct backup* backup)
    write_info(sfile, "%s=%lu\n", INFO_TABLESPACES, backup->number_of_tablespaces);
    write_info(sfile, "%s=%d\n", INFO_COMPRESSION, backup->compression);
    write_info(sfile, "%s=%d\n", INFO_ENCRYPTION, backup->encryption);
+   write_info(sfile, "%s=%s\n", INFO_OWNER, backup->owner);
 
    for (uint64_t i = 0; i < backup->number_of_tablespaces; i++)
    {
@@ -1817,6 +1824,14 @@ create_info(char* directory, char* label, int status)
    pgmoneta_snprintf(&buffer[0], sizeof(buffer), "%s=%d\n", INFO_ENCRYPTION, config->common.encryption);
    fputs(&buffer[0], sfile);
    pgmoneta_log_trace("%s=%d", INFO_ENCRYPTION, config->common.encryption);
+
+   if (strlen(config->clustering_id) > 0)
+   {
+      memset(&buffer[0], 0, sizeof(buffer));
+      pgmoneta_snprintf(&buffer[0], sizeof(buffer), "%s=%s\n", INFO_OWNER, config->clustering_id);
+      fputs(&buffer[0], sfile);
+      pgmoneta_log_trace("%s=%s", INFO_OWNER, config->clustering_id);
+   }
 
    pgmoneta_permission(s, 6, 0, 0);
 
