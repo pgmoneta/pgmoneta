@@ -1023,3 +1023,40 @@ cleanup:
    free(data);
    MCTF_FINISH();
 }
+
+MCTF_TEST_NEGATIVE(test_compression_gunzip_string_truncated_and_empty)
+{
+   unsigned char truncated_hdr[] = {0x1f, 0x8b, 0x08, 0x00};
+   unsigned char* gz = NULL;
+   size_t gz_size = 0;
+   char* out = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_gzip_string(NULL, &gz, &gz_size), 1, cleanup, "NULL input string to gzip must fail");
+   MCTF_ASSERT_INT_EQ(pgmoneta_gzip_string("test", NULL, &gz_size), 1, cleanup, "NULL output buffer pointer to gzip must fail");
+   MCTF_ASSERT_INT_EQ(pgmoneta_gzip_string("test", &gz, NULL), 1, cleanup, "NULL buffer size pointer to gzip must fail");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_gunzip_string(NULL, 0, &out), 1, cleanup, "NULL buffer must fail");
+   MCTF_ASSERT_PTR_NULL(out, cleanup, "out should remain NULL on NULL buffer");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_gunzip_string(truncated_hdr, 0, &out), 1, cleanup, "zero-length input must fail");
+   MCTF_ASSERT_PTR_NULL(out, cleanup, "out should remain NULL on zero-length input");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_gunzip_string(truncated_hdr, sizeof(truncated_hdr), &out), 1, cleanup, "truncated gzip header must fail");
+   MCTF_ASSERT_PTR_NULL(out, cleanup, "out should remain NULL on truncated gzip header");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_gzip_string("hello pgmoneta", &gz, &gz_size), 0, cleanup, "gzip compression should succeed");
+   MCTF_ASSERT_PTR_NONNULL(gz, cleanup, "compressed buffer should be allocated");
+   MCTF_ASSERT(gz_size > 2, cleanup, "compressed size should exceed 2 bytes");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_gunzip_string(gz, gz_size - 2, &out), 1, cleanup, "truncated gzip stream must fail");
+   MCTF_ASSERT_PTR_NULL(out, cleanup, "out should remain NULL on truncated gzip stream");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_gunzip_string(gz, gz_size, &out), 0, cleanup, "valid gzip stream should decompress");
+   MCTF_ASSERT_PTR_NONNULL(out, cleanup, "decompressed string should be set");
+   MCTF_ASSERT_STR_EQ(out, "hello pgmoneta", cleanup, "decompressed payload should match");
+
+cleanup:
+   free(out);
+   free(gz);
+   MCTF_FINISH();
+}
