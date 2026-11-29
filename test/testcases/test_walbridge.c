@@ -5723,19 +5723,25 @@ MCTF_TEST(test_walbridge_sender_raw_archive_lifecycle)
       char type;
       unsigned char* body = NULL;
       uint32_t body_len = 0;
+      bool seen_copy_done = false;
       bool complete = false;
       bool ready = false;
 
-      for (int i = 0; i < 8 && !(complete && ready); i++)
+      for (int i = 0; i < 8 && !(seen_copy_done && complete && ready); i++)
       {
          MCTF_ASSERT_INT_EQ(wb_recv_msg(fd, &type, &body, &body_len), 0, cleanup,
                             "raw-only CopyDone response failed");
+         if (type == WB_MSG_COPY_DONE && body_len == 0)
+         {
+            MCTF_ASSERT(!complete && !ready, cleanup, "CopyDone arrived out of order");
+            seen_copy_done = true;
+         }
          complete |= type == WB_MSG_COMMAND;
          ready |= type == WB_MSG_READY;
          free(body);
          body = NULL;
       }
-      MCTF_ASSERT(complete && ready, cleanup, "raw-only CopyDone was not completed");
+      MCTF_ASSERT(seen_copy_done && complete && ready, cleanup, "raw-only CopyDone was not completed");
    }
    close(fd);
    fd = -1;
@@ -6467,23 +6473,29 @@ MCTF_TEST(test_walbridge_sender_live_tail_keepalive)
       MCTF_ASSERT_INT_EQ(ka_ok, 1, cleanup, "no PRIMARY_KEEPALIVE received on the live tail");
    }
 
-   /* CopyDone mid-live-tail: the sender must stop the copy with CommandComplete
-    * and ReadyForQuery, then accept a clean Terminate */
+   /* CopyDone mid-live-tail: the sender must stop the copy with CopyDone,
+    * CommandComplete, and ReadyForQuery, then accept a clean Terminate */
    wb_send_msg(fd, WB_MSG_COPY_DONE, NULL, 0);
    {
       char type;
       unsigned char* body = NULL;
       uint32_t body_len = 0;
+      bool seen_copy_done = false;
       bool seen_cc = false;
       bool seen_ready = false;
 
-      for (int i = 0; i < 8 && !(seen_cc && seen_ready); i++)
+      for (int i = 0; i < 8 && !(seen_copy_done && seen_cc && seen_ready); i++)
       {
          if (wb_recv_msg(fd, &type, &body, &body_len))
          {
             break;
          }
-         if (type == WB_MSG_COMMAND && body_len == 7 && memcmp(body, "COPY 0", 6) == 0)
+         if (type == WB_MSG_COPY_DONE && body_len == 0)
+         {
+            MCTF_ASSERT(!seen_cc && !seen_ready, cleanup, "CopyDone arrived out of order");
+            seen_copy_done = true;
+         }
+         else if (type == WB_MSG_COMMAND && body_len == 7 && memcmp(body, "COPY 0", 6) == 0)
          {
             seen_cc = true;
          }
@@ -6494,6 +6506,7 @@ MCTF_TEST(test_walbridge_sender_live_tail_keepalive)
          free(body);
          body = NULL;
       }
+      MCTF_ASSERT_INT_EQ(seen_copy_done, 1, cleanup, "CopyDone after CopyDone not received");
       MCTF_ASSERT_INT_EQ(seen_cc, 1, cleanup, "CommandComplete after CopyDone not received");
       MCTF_ASSERT_INT_EQ(seen_ready, 1, cleanup, "ReadyForQuery after CopyDone not received");
    }

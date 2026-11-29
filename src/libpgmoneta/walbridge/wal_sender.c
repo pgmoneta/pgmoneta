@@ -2140,8 +2140,12 @@ sender_service_messages(int fd, char* map_path, struct lsn_map** map, uint64_t s
          else if (type == MSG_COPY_DONE)
          {
             free(body);
-            sender_send_command_complete(fd, "COPY 0");
-            sender_send_ready(fd);
+            if (sender_send_msg(fd, MSG_COPY_DONE, NULL, 0) ||
+                sender_send_command_complete(fd, "COPY 0") ||
+                sender_send_ready(fd))
+            {
+               return 1;
+            }
             *done = true;
             return 0;
          }
