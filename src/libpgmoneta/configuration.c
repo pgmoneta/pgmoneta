@@ -29,6 +29,7 @@
 /* pgmoneta */
 #include <pgmoneta.h>
 #include <aes.h>
+#include <clustering.h>
 #include <compression.h>
 #include <configuration.h>
 #include <json.h>
@@ -94,6 +95,7 @@ static int as_bytes(char* str, int* bytes, int default_bytes);
 static int as_retention_value(char* str, int* value);
 static int as_retention(char* str, int* days, int* weeks, int* months, int* years);
 static int as_create_slot(char* str, int* create_slot);
+static int as_clustering(char* str, int* c);
 static char* get_retention_string(int rt_days, int rt_weeks, int rt_months, int rt_year);
 
 static bool transfer_configuration(struct main_configuration* config, struct main_configuration* reload);
@@ -111,6 +113,7 @@ static int to_compression(char* where, int value);
 static int to_encryption(char* where, int value);
 static int to_storage_engine(char* where, int value);
 static int to_create_slot(char* where, int value);
+static int to_clustering(char* where, int value);
 static int to_hugepage(char* where, int value);
 static int to_direct_io(char* where, int value);
 static int to_log_type(char* where, int value);
@@ -214,6 +217,12 @@ pgmoneta_init_main_configuration(void* shm)
    atomic_init(&config->common.log_lock, STATE_FREE);
 
    config->max_rate = 0;
+
+   config->clustering = 0;
+   memset(config->clustering_id, 0, sizeof(config->clustering_id));
+   memset(config->clustering_nodes, 0, sizeof(config->clustering_nodes));
+   memset(config->clustering_base_dir, 0, sizeof(config->clustering_base_dir));
+   config->common.number_of_nodes = 0;
 
    config->verification = PGMONETA_TIME_DISABLED;
 
@@ -320,6 +329,7 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
                   atomic_init(&srv.last_failed_operation_time, 0);
                   memset(srv.wal_shipping, 0, MAX_PATH);
                   srv.workers = -1;
+                  srv.clustering = CLUSTERING_UNKNOWN;
                   srv.max_rate = -1;
                   srv.progress_enabled = -1;
                   idx_server++;
@@ -328,7 +338,7 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
          }
          else
          {
-            if (pgmoneta_starts_with(trimmed_line, "unix_socket_dir") || pgmoneta_starts_with(trimmed_line, "base_dir") || pgmoneta_starts_with(trimmed_line, "workspace") || pgmoneta_starts_with(trimmed_line, "ssh_base_dir") || pgmoneta_starts_with(trimmed_line, "ssh_private_key_file") || pgmoneta_starts_with(trimmed_line, "ssh_public_key_file") || pgmoneta_starts_with(trimmed_line, "log_path") || pgmoneta_starts_with(trimmed_line, "tls_cert_file") || pgmoneta_starts_with(trimmed_line, "tls_key_file") || pgmoneta_starts_with(trimmed_line, "tls_ca_file") || pgmoneta_starts_with(trimmed_line, "pidfile"))
+            if (pgmoneta_starts_with(trimmed_line, "unix_socket_dir") || pgmoneta_starts_with(trimmed_line, "base_dir") || pgmoneta_starts_with(trimmed_line, "workspace") || pgmoneta_starts_with(trimmed_line, "ssh_base_dir") || pgmoneta_starts_with(trimmed_line, "ssh_private_key_file") || pgmoneta_starts_with(trimmed_line, "ssh_public_key_file") || pgmoneta_starts_with(trimmed_line, "log_path") || pgmoneta_starts_with(trimmed_line, "tls_cert_file") || pgmoneta_starts_with(trimmed_line, "tls_key_file") || pgmoneta_starts_with(trimmed_line, "tls_ca_file") || pgmoneta_starts_with(trimmed_line, "pidfile") || pgmoneta_starts_with(trimmed_line, "clustering_base_dir"))
             {
                extract_syskey_value(trimmed_line, &key, &value);
             }
@@ -1984,6 +1994,78 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
                      unknown = true;
                   }
                }
+               else if (pgmoneta_compare_string(key, "clustering"))
+               {
+                  if (pgmoneta_compare_string(section, "pgmoneta"))
+                  {
+                     if (as_int(value, &config->clustering))
+                     {
+                        unknown = true;
+                     }
+                  }
+                  else if (strlen(section) > 0)
+                  {
+                     if (as_clustering(value, &srv.clustering))
+                     {
+                        unknown = true;
+                     }
+                  }
+                  else
+                  {
+                     unknown = true;
+                  }
+               }
+               else if (pgmoneta_compare_string(key, "clustering_id"))
+               {
+                  if (pgmoneta_compare_string(section, "pgmoneta"))
+                  {
+                     max = strlen(value);
+                     if (max > MISC_LENGTH - 1)
+                     {
+                        max = MISC_LENGTH - 1;
+                     }
+                     memcpy(config->clustering_id, value, max);
+                     config->clustering_id[max] = '\0';
+                  }
+                  else
+                  {
+                     unknown = true;
+                  }
+               }
+               else if (pgmoneta_compare_string(key, "clustering_nodes"))
+               {
+                  if (pgmoneta_compare_string(section, "pgmoneta"))
+                  {
+                     max = strlen(value);
+                     if (max > MAX_VALUE - 1)
+                     {
+                        max = MAX_VALUE - 1;
+                     }
+                     memcpy(config->clustering_nodes, value, max);
+                     config->clustering_nodes[max] = '\0';
+                  }
+                  else
+                  {
+                     unknown = true;
+                  }
+               }
+               else if (pgmoneta_compare_string(key, "clustering_base_dir"))
+               {
+                  if (pgmoneta_compare_string(section, "pgmoneta"))
+                  {
+                     max = strlen(value);
+                     if (max > MAX_PATH - 1)
+                     {
+                        max = MAX_PATH - 1;
+                     }
+                     memcpy(config->clustering_base_dir, value, max);
+                     config->clustering_base_dir[max] = '\0';
+                  }
+                  else
+                  {
+                     unknown = true;
+                  }
+               }
 #ifdef DEBUG
                else if (pgmoneta_compare_string(key, "link"))
                {
@@ -2345,6 +2427,12 @@ pgmoneta_validate_main_configuration(void* shm)
       }
    }
 
+   if (config->clustering > 0 && strlen(config->clustering_id) == 0)
+   {
+      pgmoneta_log_fatal("clustering_id need to be defined");
+      return 1;
+   }
+
    for (int i = 0; i < config->common.number_of_servers; i++)
    {
       if (pgmoneta_compare_string(config->common.servers[i].name, "pgmoneta"))
@@ -2362,6 +2450,14 @@ pgmoneta_validate_main_configuration(void* shm)
       if (pgmoneta_compare_string(config->common.servers[i].name, JOBS_DIR))
       {
          pgmoneta_log_fatal("'%s' is a reserved word for jobs directory", JOBS_DIR);
+         return 1;
+      }
+
+      if (config->clustering > 0 &&
+          strlen(config->clustering_base_dir) == 0 &&
+          pgmoneta_compare_string(config->common.servers[i].name, "clustering"))
+      {
+         pgmoneta_log_fatal("clustering is a reserved word for a host");
          return 1;
       }
 
@@ -3878,6 +3974,30 @@ to_create_slot(char* where, int value)
 }
 
 static int
+to_clustering(char* where, int value)
+{
+   if (!where)
+   {
+      return 1;
+   }
+   switch (value)
+   {
+      case CLUSTERING_YES:
+         snprintf(where, MISC_LENGTH, "%s", "yes");
+         break;
+      case CLUSTERING_NO:
+         snprintf(where, MISC_LENGTH, "%s", "no");
+         break;
+      case CLUSTERING_UNKNOWN:
+         snprintf(where, MISC_LENGTH, "%s", "unknown");
+         break;
+      default:
+         return 1;
+   }
+   return 0;
+}
+
+static int
 to_hugepage(char* where, int value)
 {
    if (!where)
@@ -4097,6 +4217,10 @@ add_configuration_response(struct json* res)
    pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_METRICS_CA_FILE, (uintptr_t)config->metrics_ca_file, ValueString);
    pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_LIBEV, (uintptr_t)config->libev, ValueString);
    pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_MAX_RATE, (uintptr_t)config->max_rate, ValueInt64);
+   pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_CLUSTERING, (uintptr_t)config->clustering, ValueInt64);
+   pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_CLUSTERING_ID, (uintptr_t)config->clustering_id, ValueString);
+   pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_CLUSTERING_NODES, (uintptr_t)config->clustering_nodes, ValueString);
+   pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_CLUSTERING_BASE_DIR, (uintptr_t)config->clustering_base_dir, ValueString);
    pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_MANIFEST, (uintptr_t)"SHA512", ValueString);
    pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_KEEP_ALIVE, (uintptr_t)config->common.keep_alive, ValueBool);
    pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_NODELAY, (uintptr_t)config->common.nodelay, ValueBool);
@@ -4190,6 +4314,7 @@ add_servers_configuration_response(struct json* res)
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_HOT_STANDBY_OVERRIDES, (uintptr_t)config->common.servers[i].hot_standby_overrides, ValueString);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_HOT_STANDBY_TABLESPACES, (uintptr_t)config->common.servers[i].hot_standby_tablespaces, ValueString);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_WORKERS, (uintptr_t)config->common.servers[i].workers, ValueInt64);
+      pgmoneta_json_put_enum_value(server_conf, CONFIGURATION_ARGUMENT_CLUSTERING, config->common.servers[i].clustering, to_clustering);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_MAX_RATE, (uintptr_t)config->common.servers[i].max_rate, ValueInt64);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_PROGRESS, pgmoneta_is_progress_enabled(i), ValueBool);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_MANIFEST, (uintptr_t)"SHA512", ValueString);
@@ -4784,6 +4909,13 @@ apply_main_configuration(struct main_configuration* config, struct server* srv, 
             unknown = true;
          }
       }
+      else if (pgmoneta_compare_string(key, "clustering"))
+      {
+         if (as_clustering(value, &srv->clustering))
+         {
+            unknown = true;
+         }
+      }
       else if (pgmoneta_compare_string(key, "max_rate"))
       {
          if (as_int(value, &srv->max_rate))
@@ -4967,6 +5099,43 @@ apply_main_configuration(struct main_configuration* config, struct server* srv, 
             config->progress = false;
          }
       }
+      else if (pgmoneta_compare_string(key, "clustering"))
+      {
+         if (as_int(value, &config->clustering))
+         {
+            unknown = true;
+         }
+      }
+      else if (pgmoneta_compare_string(key, "clustering_id"))
+      {
+         max = strlen(value);
+         if (max > MISC_LENGTH - 1)
+         {
+            max = MISC_LENGTH - 1;
+         }
+         memcpy(config->clustering_id, value, max);
+         config->clustering_id[max] = '\0';
+      }
+      else if (pgmoneta_compare_string(key, "clustering_nodes"))
+      {
+         max = strlen(value);
+         if (max > MAX_VALUE - 1)
+         {
+            max = MAX_VALUE - 1;
+         }
+         memcpy(config->clustering_nodes, value, max);
+         config->clustering_nodes[max] = '\0';
+      }
+      else if (pgmoneta_compare_string(key, "clustering_base_dir"))
+      {
+         max = strlen(value);
+         if (max > MAX_PATH - 1)
+         {
+            max = MAX_PATH - 1;
+         }
+         memcpy(config->clustering_base_dir, value, max);
+         config->clustering_base_dir[max] = '\0';
+      }
       else
       {
          unknown = true;
@@ -5067,6 +5236,22 @@ write_config_value(char* buffer, char* config_key, size_t buffer_size)
          {
             pgmoneta_snprintf(buffer, buffer_size, "%s", config->progress ? "on" : "off");
          }
+         else if (pgmoneta_compare_string(key_info.key, "clustering"))
+         {
+            pgmoneta_snprintf(buffer, buffer_size, "%d", config->clustering);
+         }
+         else if (pgmoneta_compare_string(key_info.key, "clustering_id"))
+         {
+            pgmoneta_snprintf(buffer, buffer_size, "%s", config->clustering_id);
+         }
+         else if (pgmoneta_compare_string(key_info.key, "clustering_nodes"))
+         {
+            pgmoneta_snprintf(buffer, buffer_size, "%s", config->clustering_nodes);
+         }
+         else if (pgmoneta_compare_string(key_info.key, "clustering_base_dir"))
+         {
+            pgmoneta_snprintf(buffer, buffer_size, "%s", config->clustering_base_dir);
+         }
          else
          {
             pgmoneta_log_debug("Unknown main configuration key: %s", key_info.key);
@@ -5111,6 +5296,10 @@ write_config_value(char* buffer, char* config_key, size_t buffer_size)
                else if (pgmoneta_compare_string(key_info.key, "workers"))
                {
                   pgmoneta_snprintf(buffer, buffer_size, "%d", srv->workers);
+               }
+               else if (pgmoneta_compare_string(key_info.key, "clustering"))
+               {
+                  to_clustering(buffer, srv->clustering);
                }
                else if (pgmoneta_compare_string(key_info.key, "max_rate"))
                {
@@ -6334,6 +6523,26 @@ as_create_slot(char* str, int* create_slot)
    return 1;
 }
 
+static int
+as_clustering(char* str, int* c)
+{
+   if (!strcasecmp(str, "true") || !strcasecmp(str, "on") || !strcasecmp(str, "yes") || !strcasecmp(str, "1"))
+   {
+      *c = CLUSTERING_YES;
+      return 0;
+   }
+
+   if (!strcasecmp(str, "false") || !strcasecmp(str, "off") || !strcasecmp(str, "no") || !strcasecmp(str, "0"))
+   {
+      *c = CLUSTERING_NO;
+      return 0;
+   }
+
+   *c = CLUSTERING_UNKNOWN;
+
+   return 1;
+}
+
 static char*
 get_retention_string(int rt_days, int rt_weeks, int rt_months, int rt_year)
 {
@@ -6475,6 +6684,23 @@ transfer_configuration(struct main_configuration* config, struct main_configurat
       changed = true;
    }
    if (restart_string("metrics_ca_file", config->metrics_ca_file, reload->metrics_ca_file))
+   {
+      changed = true;
+   }
+
+   if (restart_int("clustering", config->clustering, reload->clustering))
+   {
+      changed = true;
+   }
+   if (restart_string("clustering_id", config->clustering_id, reload->clustering_id))
+   {
+      changed = true;
+   }
+   if (restart_string("clustering_nodes", config->clustering_nodes, reload->clustering_nodes))
+   {
+      changed = true;
+   }
+   if (restart_string("clustering_base_dir", config->clustering_base_dir, reload->clustering_base_dir))
    {
       changed = true;
    }
@@ -6661,6 +6887,11 @@ copy_server(struct server* dst, struct server* src)
       changed = true;
    }
    if (restart_string("tls_ca_file", dst->tls_ca_file, src->tls_ca_file))
+   {
+      changed = true;
+   }
+
+   if (restart_int("clustering", dst->clustering, src->clustering))
    {
       changed = true;
    }

@@ -72,6 +72,7 @@ extern "C" {
 #define MIN_MASTER_KEY_CHARS         8
 
 #define MAX_PATH                     1024
+#define MAX_VALUE                    1024
 #define MISC_LENGTH                  128
 #define MAX_COMMENT                  2048
 #define MAX_EXTRA_PATH               8192
@@ -401,6 +402,7 @@ struct server
    char tls_key_file[MAX_PATH];                                   /**< TLS key path */
    char tls_ca_file[MAX_PATH];                                    /**< TLS CA certificate path */
    int workers;                                                   /**< The number of workers */
+   int clustering;                                                /**< Is clustering enabled */
    int max_rate;                                                  /**< Maximum backup rate in bytes per second. */
    int number_of_extra;                                           /**< The number of source directory*/
    int progress_enabled;                                          /**< The progress status */
@@ -457,6 +459,19 @@ struct prometheus
    atomic_ulong logging_fatal; /**< Logging: FATAL */
 } __attribute__((aligned(64)));
 
+/** @struct clustering_node
+ * Defines a clustering node
+ */
+struct clustering_node
+{
+   char id[MISC_LENGTH];                              /**< The identifier */
+   char host[MISC_LENGTH];                            /**< The host name of the clustering server */
+   int port;                                          /**< The port of the clustering server */
+   bool active;                                       /**< Can the server be reached */
+   int number_of_servers;                             /**< The number of servers */
+   char server_names[NUMBER_OF_SERVERS][MISC_LENGTH]; /**< The server names */
+} __attribute__((aligned(64)));
+
 /** @struct common_configuration
  * Defines configurations that are common between all tools
  */
@@ -476,13 +491,15 @@ struct common_configuration
    int encryption;          /**< The AES encryption mode for file operations */
    unsigned char direct_io; /**< Direct I/O support (off, auto, on) for file operations */
 
-   struct server servers[NUMBER_OF_SERVERS]; /**< The servers */
-   struct user users[NUMBER_OF_USERS];       /**< The users */
-   struct user admins[NUMBER_OF_ADMINS];     /**< The admins */
+   struct server servers[NUMBER_OF_SERVERS];        /**< The servers */
+   struct user users[NUMBER_OF_USERS];              /**< The users */
+   struct user admins[NUMBER_OF_ADMINS];            /**< The admins */
+   struct clustering_node nodes[NUMBER_OF_SERVERS]; /**< The clustering nodes */
 
    int number_of_servers; /**< The number of servers */
    int number_of_users;   /**< The number of users */
    int number_of_admins;  /**< The number of admins */
+   int number_of_nodes;   /**< The number of clustering nodes */
 
    char configuration_path[MAX_PATH]; /**< The configuration path */
    char users_path[MAX_PATH];         /**< The users path */
@@ -567,6 +584,11 @@ struct main_configuration
    char tls_cert_file[MAX_PATH]; /**< TLS certificate path */
    char tls_key_file[MAX_PATH];  /**< TLS key path */
    char tls_ca_file[MAX_PATH];   /**< TLS CA certificate path */
+
+   int clustering;                     /**< The clustering port */
+   char clustering_id[MISC_LENGTH];    /**< The clustering identifier */
+   char clustering_nodes[MAX_VALUE];   /**< The clustering nodes */
+   char clustering_base_dir[MAX_PATH]; /**< The clustering base directory */
 
    char metrics_cert_file[MAX_PATH]; /**< Metrics TLS certificate path */
    char metrics_key_file[MAX_PATH];  /**< Metrics TLS key path */
