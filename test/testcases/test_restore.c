@@ -33,6 +33,7 @@
 #include <tsclient.h>
 #include <tscommon.h>
 #include <utils.h>
+#include <verify.h>
 #include <mctf.h>
 
 #include <stdio.h>
@@ -197,6 +198,44 @@ MCTF_TEST_NEGATIVE(test_pgmoneta_restore_position_too_long)
    MCTF_ASSERT(pgmoneta_tsclient_restore("primary", "newest", position, false, MANAGEMENT_ERROR_RESTORE_ERROR) == 0, cleanup, "restore must fail when the position is too long");
 
 cleanup:
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pgmoneta_restore_without_sha512)
+{
+   char* backup_dir = NULL;
+   char* sha512_file = NULL;
+   int number_of_backups = 0;
+   struct backup** backups = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "backup failed during setup - check server is online and backup configuration");
+
+   backup_dir = pgmoneta_get_server_backup(PRIMARY_SERVER);
+   MCTF_ASSERT(pgmoneta_load_infos(backup_dir, &number_of_backups, &backups) == 0 && number_of_backups == 1, cleanup, "failed to load the backup");
+
+   /* a migrated backup has no backup.sha512 */
+   sha512_file = pgmoneta_get_server_backup_identifier(PRIMARY_SERVER, backups[0]->label);
+   sha512_file = pgmoneta_append(sha512_file, "backup.sha512");
+   MCTF_ASSERT(remove(sha512_file) == 0, cleanup, "failed to remove %s", sha512_file);
+
+   /* rewriting backup.info creates backup.sha512 with only the backup.info entry */
+   MCTF_ASSERT(pgmoneta_save_info(backup_dir, backups[0]) == 0, cleanup, "failed to save backup.info");
+
+   MCTF_ASSERT(pgmoneta_verify_sha512(PRIMARY_SERVER, backups[0]->label, false, NULL) == 0, cleanup, "the new backup.sha512 does not verify");
+
+   MCTF_ASSERT(pgmoneta_tsclient_restore("primary", "newest", "current", false, 0) == 0, cleanup, "restore operation failed");
+
+cleanup:
+   for (int i = 0; i < number_of_backups; i++)
+   {
+      free(backups[i]);
+   }
+   free(backups);
+   free(backup_dir);
+   free(sha512_file);
    pgmoneta_test_basedir_cleanup();
    MCTF_FINISH();
 }

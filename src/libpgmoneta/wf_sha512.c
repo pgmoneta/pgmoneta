@@ -486,7 +486,7 @@ pgmoneta_update_sha512(char* root_dir, char* filename)
    if (!found)
    {
       new_line = pgmoneta_append(new_line, new_sha512);
-      new_line = pgmoneta_append(new_line, " *.");
+      new_line = pgmoneta_append(new_line, " *./");
       new_line = pgmoneta_append(new_line, filename);
       new_line = pgmoneta_append(new_line, "\n");
 
