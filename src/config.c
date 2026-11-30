@@ -107,7 +107,7 @@ static void
 version(void)
 {
    printf("pgmoneta-config %s\n", VERSION);
-   exit(1);
+   exit(0);
 }
 
 static void

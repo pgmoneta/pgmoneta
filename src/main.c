@@ -290,7 +290,7 @@ static void
 version(void)
 {
    printf("pgmoneta %s\n", VERSION);
-   exit(1);
+   exit(0);
 }
 
 static void
