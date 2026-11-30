@@ -103,9 +103,9 @@ static int pgbackrest_backup_info_validate(struct pgbackrest_backup_info* bck);
 static int pgbackrest_backup_info_create(char* backup_id, struct json* info, struct pgbackrest_backup_info** backup);
 static void pgbackrest_backup_info_destroy(struct pgbackrest_backup_info* backup);
 static void pgbackrest_backup_info_destroy_cb(uintptr_t data);
-static void get_target_backup_id(time_t start_time, char** target_id);
+static char* get_target_backup_id(time_t start_time);
 static int migrate_pgbackrest_backup(struct art* manifests, struct pgbackrest_backup_info* prev_backup_info, struct pgbackrest_backup_info* backup_info, char* password, char* root_workspace, char* source_dir, char* target_data_dir, char* target_wal_dir);
-static void pgbackrest_manifest_create(struct pgbackrest_manifest** manifest);
+static int pgbackrest_manifest_create(struct pgbackrest_manifest** manifest);
 static void pgbackrest_manifest_destroy(struct pgbackrest_manifest* manifest);
 static int pgbackrest_manifest_validate(struct pgbackrest_manifest* manifest);
 static int load_pgbackrest_manifest(char* password, char* source_backup_path, char* workspace, struct pgbackrest_manifest** manifest);
@@ -556,15 +556,18 @@ pgbackrest_backup_info_create(char* backup_id, struct json* info, struct pgbackr
    char* type = NULL;
    int idx = 0;
 
+   *backup = NULL;
    if (info == NULL || info->type != JSONItem)
    {
       pgmoneta_log_error("Incorrect backup info type");
       goto error;
    }
-   *backup = NULL;
 
-   b = malloc(sizeof(struct pgbackrest_backup_info));
-   memset(b, 0, sizeof(struct pgbackrest_backup_info));
+   b = calloc(1, sizeof(*b));
+   if (b == NULL)
+   {
+      goto error;
+   }
    b->archive_start = pgmoneta_append(b->archive_start, (char*)pgmoneta_json_get(info, "backup-archive-start"));
    b->archive_stop = pgmoneta_append(b->archive_stop, (char*)pgmoneta_json_get(info, "backup-archive-stop"));
    b->lsn_start = pgmoneta_append(b->lsn_start, (char*)pgmoneta_json_get(info, "backup-lsn-start"));
@@ -593,7 +596,11 @@ pgbackrest_backup_info_create(char* backup_id, struct json* info, struct pgbackr
    }
 
    b->backup_id = pgmoneta_append(b->backup_id, backup_id);
-   get_target_backup_id(b->start_time, &b->target_backup_id);
+   b->target_backup_id = get_target_backup_id(b->start_time);
+   if (b->target_backup_id == NULL)
+   {
+      goto error;
+   }
    if (pgmoneta_json_contains_key(info, "backup-prior"))
    {
       b->backup_parent = pgmoneta_append(b->backup_parent, (char*)pgmoneta_json_get(info, "backup-prior"));
@@ -606,10 +613,20 @@ pgbackrest_backup_info_create(char* backup_id, struct json* info, struct pgbackr
          goto error;
       }
 
-      b->backup_chain_size = pgmoneta_json_array_length(backup_chain);
-      b->backup_chain = malloc(sizeof(char*) * b->backup_chain_size);
-      memset(b->backup_chain, 0, sizeof(char*) * b->backup_chain_size);
-      pgmoneta_json_iterator_create(backup_chain, &iter);
+      int chain_size = pgmoneta_json_array_length(backup_chain);
+      if (chain_size > 0)
+      {
+         b->backup_chain = calloc(chain_size, sizeof(*b->backup_chain));
+         if (b->backup_chain == NULL)
+         {
+            goto error;
+         }
+      }
+      b->backup_chain_size = chain_size;
+      if (pgmoneta_json_iterator_create(backup_chain, &iter))
+      {
+         goto error;
+      }
       while (pgmoneta_json_iterator_next(iter))
       {
          b->backup_chain[idx] = pgmoneta_append(b->backup_chain[idx], (char*)iter->value->data);
@@ -709,17 +726,17 @@ pgbackrest_backup_info_destroy_cb(uintptr_t data)
    pgbackrest_backup_info_destroy((struct pgbackrest_backup_info*)data);
 }
 
-static void
-get_target_backup_id(time_t start_time, char** target_id)
+static char*
+get_target_backup_id(time_t start_time)
 {
-   char* id = NULL;
+   char id[BACKUP_ID_SIZE];
    struct tm* time_info = localtime(&start_time);
-   *target_id = NULL;
 
-   id = (char*)malloc(BACKUP_ID_SIZE);
-   memset(id, 0, BACKUP_ID_SIZE);
-   strftime(id, BACKUP_ID_SIZE, "%Y%m%d%H%M%S", time_info);
-   *target_id = id;
+   if (time_info == NULL || strftime(id, sizeof(id), "%Y%m%d%H%M%S", time_info) == 0)
+   {
+      return NULL;
+   }
+   return strdup(id);
 }
 
 static int
@@ -932,16 +949,23 @@ error:
    return 1;
 }
 
-static void
+static int
 pgbackrest_manifest_create(struct pgbackrest_manifest** manifest)
 {
    struct pgbackrest_manifest* m = NULL;
    *manifest = NULL;
-   m = malloc(sizeof(struct pgbackrest_backup_info));
-   memset(m, 0, sizeof(struct pgbackrest_manifest));
-   pgmoneta_art_create(&m->files);
-   pgmoneta_art_create(&m->directories);
+   m = calloc(1, sizeof(*m));
+   if (m == NULL)
+   {
+      return 1;
+   }
+   if (pgmoneta_art_create(&m->files) || pgmoneta_art_create(&m->directories))
+   {
+      pgbackrest_manifest_destroy(m);
+      return 1;
+   }
    *manifest = m;
+   return 0;
 }
 
 static void
@@ -1040,7 +1064,10 @@ parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest)
    struct json* group_info = NULL;
 
    *manifest = NULL;
-   pgbackrest_manifest_create(&m);
+   if (pgbackrest_manifest_create(&m))
+   {
+      goto error;
+   }
    if (pgmoneta_fopen_secure(path, "r", &file))
    {
       pgmoneta_log_error("Could not open file %s: %s", path, strerror(errno));
@@ -1798,8 +1825,12 @@ set_backup_info(char* target_backup_data_path, struct pgbackrest_backup_info* ba
    struct main_configuration* conf = NULL;
 
    conf = (struct main_configuration*)shmem;
-   bck = (struct backup*)malloc(sizeof(struct backup));
-   memset(bck, 0, sizeof(struct backup));
+   *backup = NULL;
+   bck = calloc(1, sizeof(*bck));
+   if (bck == NULL)
+   {
+      goto error;
+   }
 
    bck->valid = VALID_TRUE;
    //TODO: handle tablespaces
@@ -1855,6 +1886,7 @@ set_backup_info(char* target_backup_data_path, struct pgbackrest_backup_info* ba
    free(wal);
    return 0;
 error:
+   free(bck);
    pgmoneta_art_iterator_destroy(iter);
    free(wal);
    return 1;
