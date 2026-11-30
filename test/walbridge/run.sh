@@ -49,15 +49,9 @@ EXPECTED_FAILURES=(
    "checkpoint/checkpoint_redo_lsn_translated | the redo pointer inside checkpoint records is copied unchanged, so downstream checkpoints point at upstream LSNs | #1716 | xfail"
    "@(crash|crash_repeat)/overwrite_contrecord_not_forwarded | XLOG_OVERWRITE_CONTRECORD is forwarded unchanged; it names the upstream LSN of the aborted record, which does not exist in the downstream stream | #1717 | xfail"
    "bigmsg/@(stream_reaches_end_marker|waldump_clean|record_sequence_matches_upstream|big_logical_message_intact) | the encoder rejects a record larger than one downstream segment and retries it forever, so the stream stops | #1709 | xfail"
-   "crash/record_sequence_matches_upstream | after an immediate stop and restart of the primary, records written before the stop in the segment that held the torn record can be missing downstream while the stream goes on | #1707 | flaky"
-   # flaky until #1707/#1708 are fixed; the crash fix PR makes these required.
-   # When the loss is silent (#1707) the stream still reaches the end marker
-   # and pg_waldump reads it cleanly, so these checks can pass.
-   "crash_repeat/@(stream_reaches_end_marker|waldump_clean|record_sequence_matches_upstream) | after several torn crashes in a row the raw archive has missing segments and the sender stops with \"pruned or missing\"; when the loss is silent the stream goes on | #1708 | flaky"
    "@(compress_gzip|compress_lz4)/@(stream_reaches_end_marker|waldump_clean|record_sequence_matches_upstream) | the sender only decompresses .zstd raw segments, so the stream stops at the first sealed .gz or .lz4 segment | #1710 | xfail"
    "compress_bzip2/@(stream_reaches_end_marker|waldump_clean|record_sequence_matches_upstream) | the sender cannot read .bz2 raw segments; the stream only gets through when the slow bzip2 compression has not reached a segment yet (or skipped it, see #1713) by the time the sender reads it | #1710 | flaky"
    "@(encrypt_aes|compress_zstd_aes)/@(stream_reaches_end_marker|waldump_clean|record_sequence_matches_upstream) | the sender never decrypts .aes raw segments, so the stream stops at the first encrypted segment | #1711 | xfail"
-   "@(compress_*|encrypt_*)/lsnmap_not_compressed | the WAL client's startup scan compresses and encrypts every file in the raw WAL directory, walbridge.lsnmap included | #1712 | xfail"
    "@(compress_*|encrypt_*)/raw_archive_fully_processed | concurrent compress/encrypt children compete for the WAL repository lock and give up, leaving sealed segments unprocessed | #1713 | flaky"
 )
 
@@ -78,8 +72,9 @@ KNOWN_LOG_ERRORS=(
    "* | Did not get WAL repository lock | #1713"
    "bigmsg | is larger than a downstream segment | #1709"
    "encrypt_aes | pgmoneta_compress: no (suffix|compression callback) found for type 0 | #1711"
-   "@(compress_*|encrypt_*) | walbridge\.lsnmap | #1712"
-   "crash* | Connection closed by server primary|the database system is (starting up|shutting down|not yet accepting connections)|Authentication failed for user .* on primary | -@restart"
+   "@(compress_gzip|compress_lz4|compress_bzip2) | wal_sender: upstream WAL segment [0-9]+ is pruned or missing | #1710"
+   "@(encrypt_aes|compress_zstd_aes) | wal_sender: upstream WAL segment [0-9]+ is pruned or missing | #1711"
+   "crash* | Connection closed by server primary|Could not read from server primary|the database system is (starting up|shutting down|not yet accepting connections)|Authentication failed for user .* on primary | -@restart"
 )
 
 shopt -s extglob
@@ -289,6 +284,7 @@ WB_PORT=""
 WB_CONF=""
 WB_BASE=""
 WB_RAW=""
+WB_STATE=""
 RECV=""
 LOGS=""
 WL_ART=""
@@ -355,6 +351,7 @@ start_walbridge()
    WB_CONF="$WORK/data/$WL_ID/etc"
    WB_BASE="$WORK/data/$WL_ID/pgmoneta"
    WB_RAW="$WB_BASE/primary/wal"
+   WB_STATE="$WB_BASE/primary/walbridge"
    mkdir -p "$WB_CONF" "$WB_BASE"
    cat > "$WB_CONF/pgmoneta.conf" <<EOF
 [pgmoneta]
@@ -1012,10 +1009,87 @@ post_crash_repeat()
    post_crash
 }
 
+# seg_of_name NAME: segment number of a WAL file name
+seg_of_name()
+{
+   local per=$(( 4294967296 / (${WB_SEGSIZE:-16} * 1024 * 1024) ))
+   echo $(( 16#${1:8:8} * per + 16#${1:16:8} ))
+}
+
+# seg_of_lsn HI/LO: segment number of an LSN
+seg_of_lsn()
+{
+   echo $(( ((16#${1%%/*} << 32) + 16#${1##*/}) / (${WB_SEGSIZE:-16} * 1024 * 1024) ))
+}
+
+# The raw archive has no missing segment between the oldest retained one
+# and the newest, and only the newest may still be .partial.
+chk_raw_no_holes()
+{
+   local names n prev="" missing="" first="" last="" partials=""
+   ls -l "$WB_RAW" > "$WL_ART/raw_archive.ls" 2>&1
+   names=$(ls "$WB_RAW" 2> /dev/null | grep -E '^[0-9A-F]{24}(\..+)?$' | grep -v '\.tmp$')
+   if [ -z "$names" ]; then
+      DETAIL="no raw segments"
+      return 1
+   fi
+   for n in $(echo "$names" | cut -c1-24 | sort -u); do
+      n=$(seg_of_name "$n")
+      [ -z "$first" ] && first=$n
+      if [ -n "$prev" ] && [ "$n" != $((prev + 1)) ]; then
+         missing+="$((prev + 1))..$((n - 1)) "
+      fi
+      prev=$n
+   done
+   last=$prev
+   partials=$(echo "$names" | grep '\.partial$' | cut -c1-24 | tr '\n' ' ')
+   DETAIL="segments $first..$last${missing:+, missing: $missing}${partials:+, partial: $partials}"
+   [ -z "$missing" ] || return 1
+   [ -z "$partials" ] && return 0
+   [ "$(echo "$partials" | wc -w)" = 1 ] && [ "$(seg_of_name "$partials")" = "$last" ]
+}
+
+# After every upstream disconnect the WAL client resumes from the raw
+# archive: in the segment it had open ("Not renaming <seg>.partial"), or,
+# when the disconnect came between two segments, after the newest sealed
+# one (raw_archive_no_holes shows that none was skipped).
+chk_resumed_open_segment()
+{
+   local line open="" lsn src first=1 n_open=0 n_sealed=0 bad=""
+   while IFS= read -r line; do
+      if [[ "$line" =~ Not\ renaming\ ([0-9A-F]{24})\.partial ]]; then
+         open=${BASH_REMATCH[1]}
+      elif [[ "$line" =~ START_REPLICATION\ ([0-9A-F]+/[0-9A-F]+)\ on\ timeline\ [0-9]+\ from\ the\ (.*)$ ]]; then
+         lsn=${BASH_REMATCH[1]}
+         src=${BASH_REMATCH[2]}
+         if [ "$first" = 1 ]; then
+            first=0
+         elif [ -n "$open" ]; then
+            n_open=$((n_open + 1))
+            if [ "$(seg_of_lsn "$lsn")" != "$(seg_of_name "$open")" ] || [ "$src" != "WAL archive" ]; then
+               bad+="open ${open:16:8} resumed at $lsn from the $src; "
+            fi
+         else
+            n_sealed=$((n_sealed + 1))
+            [ "$src" = "WAL archive" ] || bad+="resumed at $lsn from the $src; "
+         fi
+         open=""
+      fi
+   done < <(grep -E 'Not renaming|START_REPLICATION .* on timeline' "$LOGS/walbridge.log" 2> /dev/null)
+   if [ $((n_open + n_sealed)) = 0 ]; then
+      DETAIL="no resume found in walbridge.log"
+      return 1
+   fi
+   DETAIL="$n_open resume(s) in the open segment, $n_sealed after a sealed segment${bad:+: $bad}"
+   [ -z "$bad" ]
+}
+
 post_crash()
 {
    check crash_tore_a_record chk_crash_torn
    check walbridge_reconnected_upstream chk_upstream_reconnected
+   check raw_archive_no_holes chk_raw_no_holes
+   check wal_client_resumed_open_segment chk_resumed_open_segment
    # a pass is only meaningful when the stream got past the torn record: a
    # stream that stopped earlier and forwarded nothing proves nothing
    if [ "$CRASH_TORN" -lt 1 ]; then
@@ -1161,12 +1235,23 @@ chk_raw_fully_processed()
    return 1
 }
 
+# The LSN map and its feedback file live in the walbridge state directory,
+# outside the raw WAL directory the WAL client compresses and encrypts.
 chk_lsnmap_not_compressed()
 {
-   local bad
-   bad=$(ls "$WB_RAW" 2> /dev/null | grep -E '^walbridge\.lsnmap' | grep -E '\.(gz|zstd|lz4|bz2|aes)$' | tr '\n' ' ')
-   DETAIL="${bad:+compressed/encrypted map files: }${bad:-walbridge.lsnmap plain}"
-   [ -z "$bad" ]
+   local bad stray
+   bad=$(ls "$WB_STATE" 2> /dev/null | grep -E '^walbridge\.lsnmap' | grep -E '\.(gz|zstd|lz4|bz2|aes)$' | tr '\n' ' ')
+   stray=$(ls "$WB_RAW" 2> /dev/null | grep -E '^walbridge\.lsnmap' | tr '\n' ' ')
+   if [ -n "$bad$stray" ]; then
+      DETAIL="${bad:+compressed/encrypted map files: $bad}${stray:+map files in the raw WAL directory: $stray}"
+      return 1
+   fi
+   if [ ! -s "$WB_STATE/walbridge.lsnmap" ]; then
+      DETAIL="no plain walbridge.lsnmap in $WB_STATE"
+      return 1
+   fi
+   DETAIL="walbridge.lsnmap plain in the state directory"
+   return 0
 }
 
 # Compression and encryption run in the background after each segment is

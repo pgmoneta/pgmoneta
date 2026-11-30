@@ -1647,11 +1647,66 @@ sender_parse_start_replication(char* query, uint64_t* start_lsn, uint32_t* timel
  * any custom resume position (no segment-boundary flooring).
  * --------------------------------------------------------------------------- */
 
-struct sender_up_seg
+enum walbridge_up_action
+pgmoneta_walbridge_up_next(struct walbridge_up_seg* segs, int count,
+                           struct walbridge_up_progress* progress, int64_t now, int64_t grace)
 {
-   uint64_t segno;
-   bool active; /* file is still being received (.partial) */
-};
+   int cur = -1;
+   bool later = false;
+
+   if (progress->origin)
+   {
+      /* raw WAL is pruned only after downstream feedback, which needs an LSN map */
+      if (count == 0)
+      {
+         return WALBRIDGE_UP_WAIT;
+      }
+      progress->segno = segs[0].segno;
+      progress->origin = false;
+   }
+
+   for (int i = 0; i < count; i++)
+   {
+      if (segs[i].segno == progress->segno)
+      {
+         cur = i;
+      }
+      else if (segs[i].segno > progress->segno)
+      {
+         later = true;
+      }
+   }
+
+   if (cur >= 0 && !segs[cur].active)
+   {
+      progress->blocked_since = 0;
+      return WALBRIDGE_UP_PARSE;
+   }
+
+   if (!later)
+   {
+      progress->blocked_since = 0;
+      return cur >= 0 ? WALBRIDGE_UP_PARSE : WALBRIDGE_UP_WAIT;
+   }
+
+   /* feeding a later segment now would make this segment's tail unreachable */
+   if (progress->blocked_since == 0)
+   {
+      progress->blocked_since = now;
+   }
+   if (now - progress->blocked_since >= grace)
+   {
+      return cur >= 0 ? WALBRIDGE_UP_STALE : WALBRIDGE_UP_MISSING;
+   }
+   return WALBRIDGE_UP_WAIT;
+}
+
+void
+pgmoneta_walbridge_up_sealed(struct walbridge_up_progress* progress)
+{
+   progress->segno++;
+   progress->blocked_since = 0;
+}
 
 static int
 sender_up_parse_name(char* name, uint64_t* segno, bool* active, uint32_t* tli, uint32_t seg_size)
@@ -1703,7 +1758,7 @@ sender_up_parse_name(char* name, uint64_t* segno, bool* active, uint32_t* tli, u
 }
 
 static int
-sender_up_collect(char* dir, uint32_t seg_size, struct sender_up_seg** out, int* count)
+sender_up_collect(char* dir, uint32_t seg_size, struct walbridge_up_seg** out, int* count)
 {
    DIR* d = opendir(dir);
    struct dirent* e;
@@ -1745,7 +1800,7 @@ sender_up_collect(char* dir, uint32_t seg_size, struct sender_up_seg** out, int*
       if (*count == capacity)
       {
          int new_capacity = capacity == 0 ? 128 : capacity * 2;
-         struct sender_up_seg* new_out = realloc(*out, (size_t)new_capacity * sizeof(**out));
+         struct walbridge_up_seg* new_out = realloc(*out, (size_t)new_capacity * sizeof(**out));
 
          if (!new_out)
          {
@@ -1765,7 +1820,7 @@ sender_up_collect(char* dir, uint32_t seg_size, struct sender_up_seg** out, int*
       /* insertion sort ascending by segno */
       for (j = *count - 1; j > 0 && (*out)[j].segno < (*out)[j - 1].segno; j--)
       {
-         struct sender_up_seg tmp = (*out)[j];
+         struct walbridge_up_seg tmp = (*out)[j];
          (*out)[j] = (*out)[j - 1];
          (*out)[j - 1] = tmp;
       }
@@ -1806,6 +1861,7 @@ sender_up_segment_path(char* dir, uint64_t segno, uint32_t seg_size, char* out,
          if (stat(comp, &sc) != 0)
          {
             comp[0] = '\0';
+
          }
       }
       else if (active)
@@ -1865,29 +1921,6 @@ sender_up_segment_path(char* dir, uint64_t segno, uint32_t seg_size, char* out,
          *size = (uint64_t)sp.st_size;
       }
       return 0;
-   }
-   return 1;
-}
-
-/* Probe for an upstream segment with a bounded retry window (~2.5s). A
- * segment can be momentarily absent between the collector listing it and
- * the pick: the WAL client renames .partial -> bare at seal, and the
- * compressor stages .zstd.tmp -> .zstd. Only a persistent absence is data
- * loss, so ride out the transient windows before the caller gives up. */
-static int
-sender_up_expect_segment(char* dir, uint64_t segno, uint32_t seg_size, char* out,
-                         size_t outsz, bool* is_partial, uint64_t* size)
-{
-   int retries = 0;
-
-   while (retries < 25)
-   {
-      if (sender_up_segment_path(dir, segno, seg_size, out, outsz, is_partial, size) == 0)
-      {
-         return 0;
-      }
-      retries++;
-      usleep(100000);
    }
    return 1;
 }
@@ -2496,17 +2529,16 @@ phase_b_transcode:
       uint64_t floor_down = 0;
       uint64_t run_start_up = 0;
       uint64_t start_segno = 0;
-      uint64_t last_consumed = 0;
-      uint64_t last_complete = 0;
+      struct walbridge_up_progress progress;
       uint64_t active_segno = UINT64_MAX;
       uint64_t active_size = 0;
       uint64_t stream_pos = pos;
       uint64_t last_scan = 0;
       bool have_floor = false;
-      bool first_segment_pending = false;
       struct sender_encode_ctx ctx;
 
       memset(&ctx, 0, sizeof(ctx));
+      memset(&progress, 0, sizeof(progress));
       ctx.start_lsn = pos;
       ctx.seg_size = seg_size;
       {
@@ -2575,17 +2607,10 @@ phase_b_transcode:
       {
          ctx.start_lsn = floor_down;
          stream_pos = floor_down;
-         last_consumed = run_start_up > 0 ? run_start_up - 1 : 0;
       }
-      else
-      {
-         last_consumed = 0;
-      }
-      /* Sealed frontier: the newest sealed upstream segment already served.
-       * Anchor it just before the first segment this stream must serve so the
-       * recoverable-data-loss guard treats start_segno itself as required. */
-      last_complete = start_segno > 0 ? start_segno - 1 : 0;
-      first_segment_pending = start_segno == 0;
+      progress.segno = start_segno;
+      progress.fed_lsn = run_start_up > 0 ? run_start_up - 1 : 0;
+      progress.origin = run_start_up == 0;
 
       while (!done)
       {
@@ -2629,9 +2654,9 @@ phase_b_transcode:
          /* rescan the upstream WAL directory for new or changed segments */
          if (now - last_scan >= 100000)
          {
-            struct sender_up_seg* segs = NULL;
+            struct walbridge_up_seg* segs = NULL;
             int count = 0;
-            int i;
+            enum walbridge_up_action action;
 
             if (sender_up_collect(up_dir, seg_size, &segs, &count))
             {
@@ -2641,7 +2666,23 @@ phase_b_transcode:
             }
             last_scan = now;
 
-            for (i = 0; i < count; i++)
+            action = pgmoneta_walbridge_up_next(segs, count, &progress, now, WALBRIDGE_UP_SEAL_GRACE_USEC);
+            if (action == WALBRIDGE_UP_MISSING || action == WALBRIDGE_UP_STALE)
+            {
+               /* Never skip a segment: its records would be lost silently */
+               pgmoneta_log_error("wal_sender: upstream WAL segment %" PRIu64 " %s while later WAL exists; "
+                                  "the replica cannot be caught up without a fresh base backup",
+                                  progress.segno,
+                                  action == WALBRIDGE_UP_MISSING ? "is pruned or missing" : "is never sealed");
+               sender_send_error(fd, "wal_sender: upstream WAL segment pruned or missing; "
+                                     "take a fresh base backup");
+               free(segs);
+               done = false;
+               goto phase_b_done;
+            }
+
+            /* do-while (0): break and continue both end this pass */
+            do
             {
                char path[PATH_MAX];
                bool is_partial = false;
@@ -2649,82 +2690,21 @@ phase_b_transcode:
                struct walfile* wf = NULL;
                struct deque_iterator* iter = NULL;
                bool fatal = false;
-               uint64_t s = segs[i].segno;
+               uint64_t s = progress.segno;
 
-               if (s < start_segno)
+               if (action != WALBRIDGE_UP_PARSE)
                {
-                  continue;
+                  break;
                }
-               if (s <= last_complete && !(first_segment_pending && s == 0))
-               {
-                  /* completed, and the .partial that may have preceded it was
-                   * already consumed */
-                  continue;
-               }
-
-               /* Recoverable-data-loss guard: a *sealed* gap between the served
-                * frontier and s means the raw store lost WAL the stream cannot
-                * proceed without. Surface the spec-mandated "take fresh base
-                * backup" failure to the peer instead of silently skipping or
-                * stalling forever. A .partial at the frontier is fine - it is
-                * the in-progress head and will be served once sealed. */
-               if (!segs[i].active && s > last_complete + 1)
-               {
-                  char probe[PATH_MAX];
-                  bool probe_partial = false;
-                  uint64_t probe_size = 0;
-
-                  if (sender_up_expect_segment(up_dir, last_complete + 1, seg_size,
-                                               probe, sizeof(probe),
-                                               &probe_partial, &probe_size))
-                  {
-                     pgmoneta_log_warn("wal_sender: upstream WAL segment %" PRIu64 " pruned or missing; "
-                                       "the replica cannot be caught up without a fresh base backup",
-                                       last_complete + 1);
-                     sender_send_error(fd, "wal_sender: upstream WAL segment pruned or missing; "
-                                           "take a fresh base backup");
-                     free(segs);
-                     done = false;
-                     goto phase_b_done;
-                  }
-               }
-
                if (sender_up_segment_path(up_dir, s, seg_size, path, sizeof(path),
                                           &is_partial, &fsize))
                {
-                  /* vanished between the list and the pick. A transient
-                   * absence (compress/rename handover) rides out a bounded
-                   * retry; only a persistent disappearance of the required
-                   * frontier segment is recoverable data loss. */
-                  if (!segs[i].active && s == last_complete + 1)
-                  {
-                     if (sender_up_expect_segment(up_dir, s, seg_size, path, sizeof(path),
-                                                  &is_partial, &fsize))
-                     {
-                        pgmoneta_log_warn("wal_sender: upstream WAL segment %" PRIu64 " pruned or missing; "
-                                          "the replica cannot be caught up without a fresh base backup",
-                                          s);
-                        sender_send_error(fd, "wal_sender: upstream WAL segment pruned or missing; "
-                                              "take a fresh base backup");
-                        free(segs);
-                        done = false;
-                        goto phase_b_done;
-                     }
-                  }
-                  else
-                  {
-                     /* sealed skip or non-frontier segment: re-probe once to
-                      * ride out the transient, then move on either way */
-                     if (sender_up_segment_path(up_dir, s, seg_size, path, sizeof(path),
-                                                &is_partial, &fsize))
-                     {
-                        continue;
-                     }
-                  }
+                  /* transient: a seal rename or compression handover */
+                  break;
                }
                if (is_partial && s == active_segno && fsize == active_size)
                {
-                  continue; /* unchanged since the last parse */
+                  break; /* unchanged since the last parse */
                }
 
                if (pgmoneta_ends_with(path, ".zstd"))
@@ -2896,7 +2876,7 @@ phase_b_transcode:
                   {
                      struct decoded_xlog_record* rec = (struct decoded_xlog_record*)iter->value->data;
 
-                     if (!rec || rec->partial || rec->lsn < run_start_up || rec->lsn <= last_consumed)
+                     if (!rec || rec->partial || rec->lsn < run_start_up || rec->lsn <= progress.fed_lsn)
                      {
                         continue;
                      }
@@ -2905,7 +2885,7 @@ phase_b_transcode:
                         fatal = true;
                         break;
                      }
-                     last_consumed = rec->lsn;
+                     progress.fed_lsn = rec->lsn;
                   }
                   pgmoneta_deque_iterator_destroy(iter);
                }
@@ -2924,11 +2904,12 @@ phase_b_transcode:
                   active_segno = s;
                   active_size = fsize;
                }
-               else if (s > last_complete)
+               else
                {
-                  last_complete = s;
+                  pgmoneta_walbridge_up_sealed(&progress);
+                  active_segno = UINT64_MAX;
+                  active_size = 0;
                }
-               first_segment_pending = false;
 
                /* Serve incrementally: translate at most one upstream segment
                 * per scan pass so the peer receives bytes as soon as they are
@@ -2938,8 +2919,8 @@ phase_b_transcode:
                 * stream even though bytes are ready; it also lets the store
                 * catch up between segments so the phase-A hand-back fires
                 * promptly instead of after the backlog is exhausted. */
-               break;
             }
+            while (0);
             free(segs);
          }
 

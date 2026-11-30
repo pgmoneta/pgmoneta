@@ -207,6 +207,252 @@ cleanup:
    MCTF_FINISH();
 }
 
+static int
+state_test_dirs(char* base, size_t size, char* wal, char* state)
+{
+   pgmoneta_snprintf(base, size, "%s", "/tmp/walbridge_state_XXXXXX");
+   if (mkdtemp(base) == NULL)
+   {
+      base[0] = '\0';
+      return 1;
+   }
+   pgmoneta_snprintf(wal, MAX_PATH, "%s/wal/", base);
+   pgmoneta_snprintf(state, MAX_PATH, "%s/walbridge/", base);
+   if (pgmoneta_mkdir(wal) || pgmoneta_mkdir(state))
+   {
+      return 1;
+   }
+   return 0;
+}
+
+static int
+state_test_write(char* dir, char* name, char* content)
+{
+   char path[MAX_PATH];
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s%s", dir, name);
+   f = fopen(path, "w");
+   if (f == NULL)
+   {
+      return 1;
+   }
+   fputs(content, f);
+   fclose(f);
+   return 0;
+}
+
+static bool
+state_test_has(char* dir, char* name, char* content)
+{
+   char path[MAX_PATH];
+   char buf[128] = {0};
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s%s", dir, name);
+   f = fopen(path, "r");
+   if (f == NULL)
+   {
+      return false;
+   }
+   if (fgets(buf, sizeof(buf), f) == NULL)
+   {
+      buf[0] = '\0';
+   }
+   fclose(f);
+   return content == NULL || strcmp(buf, content) == 0;
+}
+
+MCTF_TEST(test_walbridge_migrate_state)
+{
+   char base[MAX_PATH] = {0};
+   char wal[MAX_PATH] = {0};
+   char state[MAX_PATH] = {0};
+
+   MCTF_ASSERT_INT_EQ(state_test_dirs(base, sizeof(base), wal, state), 0, cleanup, "create directories failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_migrate_state(wal, state), 0, cleanup, "nothing to migrate must succeed");
+
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, WALBRIDGE_LSN_MAP, "100 40\n"), 0, cleanup, "write map failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, WALBRIDGE_LSN_MAP_FEEDBACK, "100 40\n"), 0, cleanup, "write feedback failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, WALBRIDGE_LSN_MAP_FEEDBACK ".tmp", "1 1\n"), 0, cleanup, "write tmp failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, "000000010000000000000001", ""), 0, cleanup, "write segment failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_migrate_state(wal, state), 0, cleanup, "migration failed");
+
+   MCTF_ASSERT(state_test_has(state, WALBRIDGE_LSN_MAP, "100 40\n"), cleanup, "map not moved");
+   MCTF_ASSERT(state_test_has(state, WALBRIDGE_LSN_MAP_FEEDBACK, "100 40\n"), cleanup, "feedback not moved");
+   MCTF_ASSERT(!state_test_has(wal, WALBRIDGE_LSN_MAP, NULL), cleanup, "map left in the WAL directory");
+   MCTF_ASSERT(!state_test_has(wal, WALBRIDGE_LSN_MAP_FEEDBACK, NULL), cleanup, "feedback left in the WAL directory");
+   MCTF_ASSERT(!state_test_has(wal, WALBRIDGE_LSN_MAP_FEEDBACK ".tmp", NULL), cleanup, "stale feedback tmp left");
+   MCTF_ASSERT(state_test_has(wal, "000000010000000000000001", NULL), cleanup, "WAL segment touched");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_migrate_state(wal, state), 0, cleanup, "second migration failed");
+   MCTF_ASSERT(state_test_has(state, WALBRIDGE_LSN_MAP, "100 40\n"), cleanup, "map changed by second migration");
+
+cleanup:
+   if (base[0] != '\0')
+   {
+      pgmoneta_delete_directory(base);
+   }
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_up_waits_for_earlier_partial)
+{
+   const int64_t grace = WALBRIDGE_UP_SEAL_GRACE_USEC;
+   struct walbridge_up_progress p = {0};
+   struct walbridge_up_seg open_then_sealed[] = {{5, true}, {6, false}};
+   struct walbridge_up_seg both_sealed[] = {{5, false}, {6, false}};
+
+   p.segno = 5;
+   p.fed_lsn = 5ULL * 16 * 1024 * 1024 + 100;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(open_then_sealed, 2, &p, 1000, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "a sealed later segment must not be served before the earlier .partial");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(open_then_sealed, 2, &p, 1000 + grace / 2, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "still waiting inside the grace period");
+   MCTF_ASSERT(p.segno == 5, cleanup, "progress must stay on the earlier segment");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(both_sealed, 2, &p, 1000 + grace / 2 + 1, grace), WALBRIDGE_UP_PARSE,
+                      cleanup, "the sealed earlier segment must be served");
+   MCTF_ASSERT(p.segno == 5, cleanup, "segment 5 must be served before 6");
+   MCTF_ASSERT(p.blocked_since == 0, cleanup, "sealing must clear the wait");
+   MCTF_ASSERT(p.fed_lsn == 5ULL * 16 * 1024 * 1024 + 100, cleanup, "records after fed_lsn in segment 5 stay reachable");
+
+   pgmoneta_walbridge_up_sealed(&p);
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(both_sealed, 2, &p, 1000 + 2 * grace, grace), WALBRIDGE_UP_PARSE,
+                      cleanup, "segment 6 is served after 5");
+   MCTF_ASSERT(p.segno == 6, cleanup, "progress must move to segment 6");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_up_newest_partial_and_origin)
+{
+   const int64_t grace = WALBRIDGE_UP_SEAL_GRACE_USEC;
+   struct walbridge_up_progress p = {0};
+   struct walbridge_up_seg segs[] = {{1, false}, {2, true}};
+
+   p.origin = true;
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(NULL, 0, &p, 1, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "an empty archive waits");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(segs, 2, &p, 2, grace), WALBRIDGE_UP_PARSE,
+                      cleanup, "origin serves the oldest segment");
+   MCTF_ASSERT(p.segno == 1, cleanup, "origin must start at segment 1");
+   pgmoneta_walbridge_up_sealed(&p);
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(segs, 2, &p, 3, grace), WALBRIDGE_UP_PARSE,
+                      cleanup, "the newest .partial is served as it grows");
+   MCTF_ASSERT(p.segno == 2, cleanup, "progress on segment 2");
+   pgmoneta_walbridge_up_sealed(&p);
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(segs, 2, &p, 3 + 2 * grace, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "the next segment that does not exist yet is waited for");
+
+   {
+      struct walbridge_up_progress q = {0};
+      struct walbridge_up_seg pruned[] = {{2, false}};
+      struct walbridge_up_seg live[] = {{39, true}};
+
+      q.origin = true;
+      MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(pruned, 1, &q, 10, grace), WALBRIDGE_UP_WAIT,
+                         cleanup, "origin must wait for segment 1");
+      MCTF_ASSERT(q.segno == 1, cleanup, "origin must require segment 1");
+      MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(pruned, 1, &q, 10 + grace, grace), WALBRIDGE_UP_MISSING,
+                         cleanup, "a pruned segment 1 must stop the stream");
+
+      q.segno = 0;
+      q.blocked_since = 0;
+      q.origin = true;
+      MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(live, 1, &q, 10, grace), WALBRIDGE_UP_PARSE,
+                         cleanup, "origin at the WAL client's live head");
+      MCTF_ASSERT(q.segno == 39, cleanup, "origin must start at the live .partial");
+   }
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_up_stale_partial_stops)
+{
+   const int64_t grace = WALBRIDGE_UP_SEAL_GRACE_USEC;
+   struct walbridge_up_progress p = {0};
+   struct walbridge_up_seg segs[] = {{5, true}, {6, true}};
+
+   p.segno = 5;
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(segs, 2, &p, 1000, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "first wait");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(segs, 2, &p, 1000 + grace, grace), WALBRIDGE_UP_STALE,
+                      cleanup, "a permanently stale .partial must stop the stream");
+   MCTF_ASSERT(p.segno == 5, cleanup, "the stale segment must never be skipped");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_up_missing_segment_stops)
+{
+   const int64_t grace = WALBRIDGE_UP_SEAL_GRACE_USEC;
+   struct walbridge_up_progress p = {0};
+   struct walbridge_up_seg gap[] = {{7, false}};
+   struct walbridge_up_seg back[] = {{5, false}, {7, false}};
+
+   p.segno = 5;
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(gap, 1, &p, 1000, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "a transient absence waits");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(back, 2, &p, 1000 + 1, grace), WALBRIDGE_UP_PARSE,
+                      cleanup, "the segment reappeared");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(gap, 1, &p, 5000, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "a new absence restarts the grace period");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(gap, 1, &p, 5000 + grace, grace), WALBRIDGE_UP_MISSING,
+                      cleanup, "a pruned segment must stop the stream");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_walbridge_migrate_state_compressed_map)
+{
+   char base[MAX_PATH] = {0};
+   char wal[MAX_PATH] = {0};
+   char state[MAX_PATH] = {0};
+
+   MCTF_ASSERT_INT_EQ(state_test_dirs(base, sizeof(base), wal, state), 0, cleanup, "create directories failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, WALBRIDGE_LSN_MAP ".zstd.aes", "x"), 0, cleanup, "write map failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_migrate_state(wal, state), 1, cleanup, "compressed map must stop walbridge");
+   MCTF_ASSERT(!state_test_has(state, WALBRIDGE_LSN_MAP, NULL), cleanup, "no map must appear");
+
+cleanup:
+   if (base[0] != '\0')
+   {
+      pgmoneta_delete_directory(base);
+   }
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_walbridge_migrate_state_conflict)
+{
+   char base[MAX_PATH] = {0};
+   char wal[MAX_PATH] = {0};
+   char state[MAX_PATH] = {0};
+
+   MCTF_ASSERT_INT_EQ(state_test_dirs(base, sizeof(base), wal, state), 0, cleanup, "create directories failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, WALBRIDGE_LSN_MAP, "1 1\n"), 0, cleanup, "write old map failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(state, WALBRIDGE_LSN_MAP, "2 2\n"), 0, cleanup, "write new map failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_migrate_state(wal, state), 1, cleanup, "conflict must stop walbridge");
+   MCTF_ASSERT(state_test_has(wal, WALBRIDGE_LSN_MAP, "1 1\n"), cleanup, "old map changed");
+   MCTF_ASSERT(state_test_has(state, WALBRIDGE_LSN_MAP, "2 2\n"), cleanup, "new map changed");
+
+cleanup:
+   if (base[0] != '\0')
+   {
+      pgmoneta_delete_directory(base);
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_walbridge_lsn_map_at_or_before)
 {
    struct lsn_map* map = NULL;
@@ -5228,7 +5474,8 @@ wb_stream_read_error(int fd, char* err, size_t errsz)
       }
       if (type == WB_MSG_COPY_DATA)
       {
-         if (body_len >= 25 && body[0] == WB_PRIMARY_KEEPALIVE)
+         /* a primary keepalive is 'k', walEnd, sendTime, replyRequested: 18 bytes */
+         if (body_len >= 18 && body[0] == WB_PRIMARY_KEEPALIVE)
          {
             free(body);
             body = NULL;
@@ -6296,7 +6543,7 @@ cleanup:
  * the hole and stall (or diverge). Here the first live segment (1) is pruned
  * while a later sealed segment (2) exists: the archive drains exactly, then
  * the error must arrive. */
-MCTF_TEST(test_walbridge_sender_pruned_missing)
+MCTF_TEST_NEGATIVE(test_walbridge_sender_pruned_missing)
 {
    struct wb_live_tail lt;
    int fd = -1;

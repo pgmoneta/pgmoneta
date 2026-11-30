@@ -110,7 +110,7 @@ any archive check the harness waits until every sealed segment is done:
 | Check | Passes when |
 | :-- | :-- |
 | `raw_archive_fully_processed` | within 30 s, every sealed raw segment carries the configured suffix (`.gz`, `.zstd.aes`, ...) |
-| `lsnmap_not_compressed` | after a walbridge restart, `walbridge.lsnmap` and its feedback file are still plain. The restart makes the WAL client run its startup scan of the raw directory |
+| `lsnmap_not_compressed` | after a walbridge restart, `walbridge.lsnmap` is plain in the state directory (`<base_dir>/primary/walbridge/`), and no map file is in the raw directory. The restart makes the WAL client run its startup scan of the raw directory |
 
 The system identifier check runs after that restart, when the WAL client
 has processed everything it is going to process.
@@ -125,7 +125,7 @@ The workloads and their own checks:
 | `checkpoint` | two `CHECKPOINT`s | `checkpoint_workload_generated`. `checkpoint_redo_lsn_translated`: the redo pointer of every received online checkpoint is the LSN of a received record, at or before the checkpoint |
 | `bigmsg` | one 20 MiB `pg_logical_emit_message()`, a record that spans segments | `big_logical_message_intact`: the message arrives whole |
 | `switch` | three `pg_switch_wal()` calls with records between them, plus one on an empty segment | `switch_workload_generated`. `records_after_each_switch_received` |
-| `crash` | `pg_ctl stop -m immediate` once 24 MiB of a 128 MiB record are flushed, then restart. Retried (up to 3 times) until the primary has written `XLOG_OVERWRITE_CONTRECORD` | `crash_tore_a_record`: the primary wrote it. `walbridge_reconnected_upstream`: the slot is active again. `overwrite_contrecord_not_forwarded`: the received WAL has no `XLOG_OVERWRITE_CONTRECORD`, because walbridge only sends complete records |
+| `crash` | `pg_ctl stop -m immediate` once 24 MiB of a 128 MiB record are flushed, then restart. Retried (up to 3 times) until the primary has written `XLOG_OVERWRITE_CONTRECORD` | `crash_tore_a_record`: the primary wrote it. `walbridge_reconnected_upstream`: the slot is active again. `raw_archive_no_holes`: no raw segment is missing between the oldest and the newest, and only the newest may be `.partial`. `wal_client_resumed_open_segment`: after every disconnect, the WAL client's next `START_REPLICATION` comes from the raw archive, in the segment it had open (or, when no segment was open, after the newest sealed one). `overwrite_contrecord_not_forwarded`: the received WAL has no `XLOG_OVERWRITE_CONTRECORD`, because walbridge only sends complete records |
 | `crash_repeat` | the same, three torn records in a row | as `crash` |
 | `reconnect` | `kill -9` of `pg_receivewal` partway through the stream, more WAL, restart on the same directory | `receivewal_resumed_after_kill`: streaming resumes and the record written while it was down arrives exactly once |
 | `seg1mb` | `initdb --wal-segsize=1`, heap work, a 600 KiB message and wide rows that cross segment boundaries | `seg1mb_wal_segment_size_reported`: `SHOW wal_segment_size` is `1MB`. `seg1mb_received_segment_size`: every received file is 1 MiB |
