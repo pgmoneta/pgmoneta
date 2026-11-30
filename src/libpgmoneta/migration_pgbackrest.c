@@ -1606,10 +1606,16 @@ extract_wal_file_info(char* file_name, char** seg_name, int* compression)
 
    seg = pgmoneta_append(seg, subtoken);
 
+   if (!strncmp(file_name + strlen(subtoken), ".partial", strlen(".partial")))
+   {
+      seg = pgmoneta_append(seg, ".partial");
+   }
+
    // gz
-   token = strtok_r(NULL, ".", &saveptr1);
+   token = strrchr(file_name, '.');
    if (token != NULL)
    {
+      token++;
       if (pgmoneta_compare_string(token, "gz"))
       {
          c = COMPRESSION_CLIENT_GZIP;
