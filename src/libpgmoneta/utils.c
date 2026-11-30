@@ -98,7 +98,6 @@ static int copy_file(struct worker_input* fi);
 static void do_copy_file(struct worker_common* wc);
 static void do_delete_file(struct worker_common* wc);
 static bool is_valid_wal_file_prefix(char* f);
-static bool is_valid_wal_file_name(char* f);
 
 int32_t
 pgmoneta_get_request(struct message* msg)
@@ -2336,8 +2335,8 @@ is_valid_wal_file_prefix(char* f)
  * @param f The filename to check
  * @return true if the file has a valid WAL pattern, false otherwise
  */
-static bool
-is_valid_wal_file_name(char* f)
+bool
+pgmoneta_is_wal_file_name(const char* f)
 {
    char* valid_suffixes[] = {
       "",
@@ -2435,7 +2434,7 @@ pgmoneta_get_wal_files(char* base, struct deque** files)
          continue;
       }
 
-      if (is_valid_wal_file_name(entry->d_name))
+      if (pgmoneta_is_wal_file_name(entry->d_name))
       {
          if (pgmoneta_deque_add(array, entry->d_name, (uintptr_t)entry->d_name, ValueString))
          {

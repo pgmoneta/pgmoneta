@@ -77,7 +77,6 @@ static int wal_prepare(FILE* file, int segsize);
 static int wal_send_status_report(SSL* ssl, int socket, int64_t received, int64_t flushed, int64_t applied);
 static int wal_xlog_offset(size_t xlogptr, int segsize);
 static int wal_convert_xlogpos(char* xlogpos, int segsize, uint32_t* high32, uint32_t* low32);
-static int wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32);
 static int wal_read_replication_slot(SSL* ssl, int socket, char* slot, char* name, int segsize, uint32_t* high32, uint32_t* low32, uint32_t* timeline);
 static int wal_shipping_setup(int srv, char** wal_shipping);
 static void update_wal_lsn(int srv, size_t xlogptr);
@@ -289,7 +288,7 @@ pgmoneta_wal(int srv, char** argv)
    }
    config->common.servers[srv].cur_timeline = cur_timeline;
 
-   if (wal_find_streaming_start(d, segsize, &timeline, &high32, &low32))
+   if (pgmoneta_wal_find_streaming_start(d, segsize, &timeline, &high32, &low32))
    {
       goto error;
    }
@@ -1529,89 +1528,58 @@ wal_convert_xlogpos(char* xlogpos, int segsize, uint32_t* high32, uint32_t* low3
    return 0;
 }
 
-// this function assumes basedir only contains wal segments and .history files
-static int
-wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32)
+int
+pgmoneta_wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32)
 {
-   char* segname = NULL;
-   char* pos = NULL;
-   DIR* dir;
+   DIR* dir = opendir(basedir);
    struct dirent* entry;
-   bool high_is_partial = false;
-   bool is_partial = false;
-
-   dir = opendir(basedir);
+   uint32_t latest_tli = 0;
+   uint64_t latest_lsn = 0;
+   bool latest_partial = false;
 
    if (dir == NULL)
    {
       pgmoneta_log_error("Could not open wal base directory %s", basedir);
-      goto error;
+      return 1;
    }
 
-   // read the wal directory, get the latest wal segment
    while ((entry = readdir(dir)) != NULL)
    {
-      // we only care about files
-      if (entry->d_type != DT_REG)
+      uint32_t tli, log, seg;
+      uint64_t lsn;
+      bool partial;
+
+      if (entry->d_type != DT_REG || !pgmoneta_is_wal_file_name(entry->d_name))
       {
          continue;
       }
-      // ignore history files here
-      if (pgmoneta_ends_with(entry->d_name, ".history"))
+
+      if (sscanf(entry->d_name, "%8X%8X%8X", &tli, &log, &seg) != 3 ||
+          tli == 0 || seg >= 0x100000000ULL / segsize)
       {
          continue;
       }
-      // find the latest wal segments
-      // By latest we mean it has a larger xlogpos. If the xlogpos is the same(unlikely),
-      // the one that's not partial is more up-to-date
-      is_partial = pgmoneta_ends_with(entry->d_name, ".partial");
-      if (segname == NULL || strcmp(entry->d_name, segname) > 0 || (pgmoneta_compare_string(entry->d_name, segname) && !is_partial))
+
+      lsn = ((uint64_t)log << 32) + (uint64_t)seg * segsize;
+      partial = pgmoneta_ends_with(entry->d_name, ".partial");
+      if (tli > latest_tli || (tli == latest_tli && lsn > latest_lsn) ||
+          (tli == latest_tli && lsn == latest_lsn && latest_partial && !partial))
       {
-         segname = entry->d_name;
-         high_is_partial = is_partial;
+         latest_tli = tli;
+         latest_lsn = lsn;
+         latest_partial = partial;
       }
    }
-   if (segname == NULL)
-   {
-      *timeline = 0;
-      *high32 = 0;
-      *low32 = 0;
-      closedir(dir);
-      return 0;
-   }
-
-   // remove the suffix
-   pos = strtok(segname, ".");
-   sscanf(pos, "%08X%08X%08X", timeline, high32, low32);
-
-   // high32 is the xlogid, low32 is the segment number within it
-   int segments_per_id = 0x100000000ULL / segsize;
-   // if the latest wal segment is partial, we start with this one
-   // otherwise we start with the next one
-   if (!high_is_partial)
-   {
-      // roll over to the next xlogid after its last segment
-      if (*low32 == (uint32_t)segments_per_id - 1)
-      {
-         *low32 = 0;
-         *high32 = *high32 + 1;
-      }
-      else
-      {
-         *low32 = *low32 + 1;
-      }
-   }
-   *low32 *= segsize;
-
    closedir(dir);
-   return 0;
 
-error:
-   if (dir != NULL)
+   if (latest_tli != 0 && !latest_partial)
    {
-      closedir(dir);
+      latest_lsn += segsize;
    }
-   return 1;
+   *timeline = latest_tli;
+   *high32 = (uint32_t)(latest_lsn >> 32);
+   *low32 = (uint32_t)latest_lsn;
+   return 0;
 }
 
 static int

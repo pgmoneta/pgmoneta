@@ -69,6 +69,10 @@ typedef struct
    char* name;       /**< Name of the object (read-only) */
 } oid_mapping;
 
+/** Find the archive restart position, returning timeline zero for an empty archive. */
+int
+pgmoneta_wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32);
+
 /**
  * Receive WAL
  * @param srv The server index

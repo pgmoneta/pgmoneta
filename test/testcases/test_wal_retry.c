@@ -29,6 +29,7 @@
 
 #include <pgmoneta.h>
 #include <wal.h>
+#include <utils.h>
 #include <tscommon.h>
 #include <mctf.h>
 
@@ -36,6 +37,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * MUST MATCH tests: Real PostgreSQL walsender.c ErrorResponse messages.
@@ -224,5 +226,48 @@ MCTF_TEST(test_wal_history_error_german_locale)
 
 cleanup:
    pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_wal_archive_streaming_start)
+{
+   char tmpdir[] = "/tmp/pgmoneta-wal-start-XXXXXX";
+   char* dir = mkdtemp(tmpdir);
+   uint32_t timeline, hi, lo;
+   const struct
+   {
+      const char* name;
+      uint32_t timeline, hi, lo;
+   } cases[] = {
+      {"walbridge.lsnmap", 0, 0, 0},
+      {"00000001000000000000000A.partial", 1, 0, 0x0A000000},
+      {"00000001000000000000000A", 1, 0, 0x0B000000},
+      {"0000000100000000000000FF.gz.aes", 1, 1, 0},
+      {"0000000100000000000000FF.partial", 1, 1, 0},
+      {"00000002.history", 1, 1, 0},
+      {"000000020000000000000001.partial", 2, 0, 0x01000000}};
+
+   MCTF_ASSERT_PTR_NONNULL(dir, cleanup, "Could not create archive directory");
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      char path[MAX_PATH];
+      FILE* file;
+
+      snprintf(path, sizeof(path), "%s/%s", dir, cases[i].name);
+      file = fopen(path, "w");
+      MCTF_ASSERT_PTR_NONNULL(file, cleanup, "Could not create archive entry");
+      fclose(file);
+
+      MCTF_ASSERT_INT_EQ(pgmoneta_wal_find_streaming_start(dir, 16 * 1024 * 1024, &timeline, &hi, &lo),
+                         0, cleanup, "Archive scan failed");
+      MCTF_ASSERT(timeline == cases[i].timeline && hi == cases[i].hi && lo == cases[i].lo,
+                  cleanup, "Incorrect resume position after adding %s", cases[i].name);
+   }
+
+cleanup:
+   if (dir != NULL)
+   {
+      pgmoneta_delete_directory(dir);
+   }
    MCTF_FINISH();
 }

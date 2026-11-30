@@ -772,6 +772,10 @@ pgmoneta_append_file_chunk(const char* tmp_path, const void* data, size_t data_s
 int
 pgmoneta_get_files(uint32_t file_type_mask, char* base, bool recursive, struct deque** files);
 
+/** Return whether a filename identifies an archived WAL segment. */
+bool
+pgmoneta_is_wal_file_name(const char* name);
+
 /**
  * Get WAL files
  * @param base The base directory
