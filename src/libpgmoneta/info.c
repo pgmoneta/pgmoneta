@@ -374,7 +374,15 @@ pgmoneta_load_infos(char* directory, int* number_of_backups, struct backup*** ba
    *number_of_backups = 0;
    *backups = NULL;
 
-   pgmoneta_get_directories(directory, &number_of_dirs, &dirs);
+   if (directory != NULL && directory[0] != '\0' && !pgmoneta_exists(directory) && errno == ENOENT)
+   {
+      return 0;
+   }
+
+   if (pgmoneta_get_directories(directory, &number_of_dirs, &dirs))
+   {
+      goto error;
+   }
 
    if (number_of_dirs > 0)
    {
