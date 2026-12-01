@@ -159,9 +159,9 @@ int
 pgmoneta_bind_unix_socket(char* directory, char* file, int* fd)
 {
    int status;
-   char buf[107];
-   struct stat st = {0};
    struct sockaddr_un addr;
+   char buf[sizeof(addr.sun_path)];
+   struct stat st = {0};
    struct main_configuration* config;
 
    config = (struct main_configuration*)shmem;
@@ -181,6 +181,12 @@ pgmoneta_bind_unix_socket(char* directory, char* file, int* fd)
       directory = pgmoneta_get_tmpdir();
    }
 
+   if (strlen(directory) + 1 + strlen(file) >= sizeof(addr.sun_path))
+   {
+      pgmoneta_log_error("pgmoneta_bind_unix_socket: path too long: %s/%s", directory, file);
+      goto error;
+   }
+
    memset(&buf, 0, sizeof(buf));
    pgmoneta_snprintf(&buf[0], sizeof(buf), "%s", directory);
 
@@ -198,7 +204,7 @@ pgmoneta_bind_unix_socket(char* directory, char* file, int* fd)
    memset(&buf, 0, sizeof(buf));
    pgmoneta_snprintf(&buf[0], sizeof(buf), "%s/%s", directory, file);
 
-   strncpy(addr.sun_path, &buf[0], sizeof(addr.sun_path) - 1);
+   pgmoneta_snprintf(&addr.sun_path[0], sizeof(addr.sun_path), "%s", &buf[0]);
    unlink(&buf[0]);
 
    if (bind(*fd, (struct sockaddr*)&addr, sizeof(addr)) == -1)
@@ -357,7 +363,6 @@ error:
 int
 pgmoneta_connect_unix_socket(char* directory, char* file, int* fd)
 {
-   char buf[107];
    struct sockaddr_un addr;
 
    if ((*fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
@@ -369,10 +374,13 @@ pgmoneta_connect_unix_socket(char* directory, char* file, int* fd)
    memset(&addr, 0, sizeof(addr));
    addr.sun_family = AF_UNIX;
 
-   memset(&buf, 0, sizeof(buf));
-   pgmoneta_snprintf(&buf[0], sizeof(buf), "%s/%s", directory, file);
+   if (strlen(directory) + 1 + strlen(file) >= sizeof(addr.sun_path))
+   {
+      pgmoneta_log_warn("pgmoneta_connect_unix_socket: path too long: %s/%s", directory, file);
+      goto error;
+   }
 
-   strncpy(addr.sun_path, &buf[0], sizeof(addr.sun_path) - 1);
+   pgmoneta_snprintf(&addr.sun_path[0], sizeof(addr.sun_path), "%s/%s", directory, file);
 
    if (connect(*fd, (struct sockaddr*)&addr, sizeof(addr)) == -1)
    {
