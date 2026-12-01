@@ -40,6 +40,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -331,6 +332,20 @@ pgmoneta_gzip_string(char* s, unsigned char** buffer, size_t* buffer_size)
    unsigned char* temp_buffer;
    unsigned char* final_buffer;
 
+   if (buffer != NULL)
+   {
+      *buffer = NULL;
+   }
+   if (buffer_size != NULL)
+   {
+      *buffer_size = 0;
+   }
+
+   if (s == NULL || buffer == NULL || buffer_size == NULL)
+   {
+      return 1;
+   }
+
    source_len = strlen(s);
    chunk_size = BUFFER_LENGTH;
 
@@ -375,7 +390,7 @@ pgmoneta_gzip_string(char* s, unsigned char** buffer, size_t* buffer_size)
 
       ret = deflate(&stream, Z_FINISH);
    }
-   while (ret == Z_OK || ret == Z_BUF_ERROR);
+   while (ret == Z_OK || (ret == Z_BUF_ERROR && stream.avail_out == 0));
 
    if (ret != Z_STREAM_END)
    {
@@ -410,6 +425,16 @@ pgmoneta_gunzip_string(unsigned char* compressed_buffer, size_t compressed_size,
    z_stream stream;
    size_t chunk_size;
    size_t total_out = 0;
+
+   if (output_string != NULL)
+   {
+      *output_string = NULL;
+   }
+
+   if (compressed_buffer == NULL || compressed_size == 0 || compressed_size > UINT_MAX || output_string == NULL)
+   {
+      return 1;
+   }
 
    chunk_size = BUFFER_LENGTH;
 
@@ -453,7 +478,7 @@ pgmoneta_gunzip_string(unsigned char* compressed_buffer, size_t compressed_size,
 
       ret = inflate(&stream, Z_NO_FLUSH);
    }
-   while (ret == Z_OK || ret == Z_BUF_ERROR);
+   while (ret == Z_OK || (ret == Z_BUF_ERROR && stream.avail_out == 0));
 
    if (ret != Z_STREAM_END)
    {
