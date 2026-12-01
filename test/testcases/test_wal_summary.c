@@ -254,6 +254,182 @@ cleanup:
    MCTF_FINISH();
 }
 
+static int
+write_synthetic_wal_segment(const char* dir, const char* name, uint16_t magic, uint32_t seg_size,
+                            uint32_t blcksz, uint64_t pageaddr, uint32_t tot_len)
+{
+   char path[MAX_PATH];
+   FILE* f = NULL;
+   char* page = NULL;
+   struct xlog_long_page_header_data* long_hdr = NULL;
+   struct xlog_record* rec = NULL;
+
+   page = calloc(1, blcksz);
+   if (page == NULL)
+   {
+      return 1;
+   }
+
+   long_hdr = (struct xlog_long_page_header_data*)page;
+   long_hdr->std.xlp_magic = magic;
+   long_hdr->std.xlp_info = XLP_LONG_HEADER;
+   long_hdr->std.xlp_tli = 1;
+   long_hdr->std.xlp_pageaddr = pageaddr;
+   long_hdr->std.xlp_rem_len = 0;
+   long_hdr->xlp_sysid = 1;
+   long_hdr->xlp_seg_size = seg_size;
+   long_hdr->xlp_xlog_blcksz = blcksz;
+
+   if (tot_len > 0)
+   {
+      rec = (struct xlog_record*)(page + SIZE_OF_XLOG_LONG_PHD);
+      rec->xl_tot_len = tot_len;
+      rec->xl_rmid = 0;
+      rec->xl_info = 0;
+   }
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/%s", dir, name);
+   f = fopen(path, "wb");
+   if (f == NULL)
+   {
+      free(page);
+      return 1;
+   }
+
+   if (fwrite(page, blcksz, 1, f) != 1)
+   {
+      fclose(f);
+      free(page);
+      return 1;
+   }
+
+   fclose(f);
+   free(page);
+   return 0;
+}
+
+MCTF_TEST_NEGATIVE(test_pgmoneta_wal_summary_error_cleans_partial_record)
+{
+   struct main_configuration* config = NULL;
+   char* wal_dir = NULL;
+   block_ref_table* brt = NULL;
+   const uint32_t seg_size = 8192;
+   const uint32_t blcksz = 8192;
+   uint64_t s_lsn = (uint64_t)seg_size + SIZE_OF_XLOG_LONG_PHD;
+   uint64_t e_lsn = (uint64_t)2 * seg_size + 100;
+
+   pgmoneta_test_setup();
+   pgmoneta_test_config_save();
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration is null");
+
+   config->compression_type = COMPRESSION_NONE;
+   config->common.encryption = ENCRYPTION_NONE;
+   config->common.servers[0].wal_size = seg_size;
+   config->common.servers[0].version = 17;
+
+   wal_dir = pgmoneta_append(wal_dir, TEST_BASE_DIR);
+   wal_dir = pgmoneta_append(wal_dir, "/wal_summary_err_test");
+   pgmoneta_delete_directory(wal_dir);
+   MCTF_ASSERT(pgmoneta_mkdir(wal_dir) == 0, cleanup, "failed to create test wal directory");
+
+   /* Segment 1 has a record spanning past EOF so wal_reader populates partial_record */
+   MCTF_ASSERT(write_synthetic_wal_segment(wal_dir, "000000010000000000000001", WAL_MAGIC_V17,
+                                           seg_size, blcksz, seg_size, blcksz + 64) == 0,
+               cleanup, "failed to write first synthetic WAL segment");
+
+   /* Segment 2 has an invalid magic value so summarize_walfile fails */
+   MCTF_ASSERT(write_synthetic_wal_segment(wal_dir, "000000010000000000000002", 0xDEAD,
+                                           seg_size, blcksz, 2 * seg_size, 0) == 0,
+               cleanup, "failed to write second synthetic WAL segment");
+
+   MCTF_ASSERT(pgmoneta_summarize_wal(0, wal_dir, s_lsn, e_lsn, &brt) != 0,
+               cleanup, "expected pgmoneta_summarize_wal to fail on invalid second segment");
+   MCTF_ASSERT_PTR_NULL(brt, cleanup, "brt should remain NULL on error");
+   MCTF_ASSERT_PTR_NULL(partial_record, cleanup, "partial_record should be freed and reset on error");
+
+cleanup:
+   if (brt != NULL)
+   {
+      pgmoneta_brt_destroy(brt);
+      brt = NULL;
+   }
+   if (wal_dir != NULL)
+   {
+      pgmoneta_delete_directory(wal_dir);
+      free(wal_dir);
+      wal_dir = NULL;
+   }
+   pgmoneta_test_config_restore();
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pgmoneta_wal_summary_preserves_other_server_version)
+{
+   struct main_configuration* config = NULL;
+   struct walfile* wf = NULL;
+   char* wal_dir = NULL;
+   char* wal_path = NULL;
+   block_ref_table* brt = NULL;
+   uint64_t s_lsn = (uint64_t)0x1D * RANDOM_SEG_SIZE + SIZE_OF_XLOG_LONG_PHD;
+   uint64_t e_lsn = s_lsn + 64;
+
+   pgmoneta_test_setup();
+   pgmoneta_test_config_save();
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration is null");
+
+   config->compression_type = COMPRESSION_NONE;
+   config->common.encryption = ENCRYPTION_NONE;
+   config->common.number_of_servers = 2;
+   config->common.servers[0].version = 16;
+   config->common.servers[1].version = 17;
+   config->common.servers[1].wal_size = RANDOM_SEG_SIZE;
+   pgmoneta_snprintf(config->common.servers[1].name, sizeof(config->common.servers[1].name), "secondary");
+
+   wal_dir = pgmoneta_append(wal_dir, TEST_BASE_DIR);
+   wal_dir = pgmoneta_append(wal_dir, "/wal_summary_srv_test");
+   pgmoneta_delete_directory(wal_dir);
+   MCTF_ASSERT(pgmoneta_mkdir(wal_dir) == 0, cleanup, "failed to create test wal directory");
+
+   wf = pgmoneta_test_generate_check_point_shutdown_v17();
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "failed to generate walfile");
+
+   wal_path = pgmoneta_append(wal_path, wal_dir);
+   wal_path = pgmoneta_append(wal_path, RANDOM_WALFILE_NAME);
+   MCTF_ASSERT(pgmoneta_write_walfile(wf, 1, wal_path) == 0, cleanup, "failed to write walfile");
+
+   MCTF_ASSERT(pgmoneta_summarize_wal(1, wal_dir, s_lsn, e_lsn, &brt) == 0,
+               cleanup, "pgmoneta_summarize_wal failed for server 1");
+   MCTF_ASSERT_INT_EQ(config->common.servers[0].version, 16,
+                      cleanup, "summarizing server 1 must not overwrite server 0 version");
+
+cleanup:
+   if (brt != NULL)
+   {
+      pgmoneta_brt_destroy(brt);
+      brt = NULL;
+   }
+   if (wf != NULL)
+   {
+      pgmoneta_destroy_walfile(wf);
+      wf = NULL;
+   }
+   free(wal_path);
+   if (wal_dir != NULL)
+   {
+      pgmoneta_delete_directory(wal_dir);
+      free(wal_dir);
+      wal_dir = NULL;
+   }
+   pgmoneta_test_config_restore();
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 /* Helper functions specific to this test file */
 static int
 pgmoneta_test_server_info_check(int srv)

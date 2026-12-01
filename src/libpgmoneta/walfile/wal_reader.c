@@ -478,9 +478,18 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
       config->common.servers[0].version = pg_version;
       server_config = &config->common.servers[0];
    }
-   else
+   else if (server >= 0 && server < NUMBER_OF_SERVERS)
    {
       server_config = &config->common.servers[server];
+      if (server_config->version == 0)
+      {
+         server_config->version = pg_version;
+      }
+   }
+   else
+   {
+      pgmoneta_log_error("Invalid server index: %d", server);
+      goto error;
    }
 
    uint32_t next_record;

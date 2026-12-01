@@ -44,10 +44,31 @@
 #include <unistd.h>
 
 static char* summary_file_name(uint64_t s_lsn, uint64_t e_lsn);
-static int summarize_walfile(char* path, uint64_t start_lsn, uint64_t end_lsn, block_ref_table* brt);
+static void cleanup_partial_record(void);
+static int summarize_walfile(int srv, char* path, uint64_t start_lsn, uint64_t end_lsn, block_ref_table* brt);
 static int summarize_walfiles(int srv, char* dir_path, uint64_t start_lsn, uint64_t end_lsn, block_ref_table* brt);
 static int check_wal_segments(struct deque* files, uint64_t start_lsn, uint64_t end_lsn, int wal_size);
 static char* get_wal_file_name(char* dir_path, char* file);
+
+static void
+cleanup_partial_record(void)
+{
+   if (partial_record == NULL)
+   {
+      return;
+   }
+
+   if (partial_record->xlog_record != NULL)
+   {
+      free(partial_record->xlog_record);
+   }
+   if (partial_record->data_buffer != NULL)
+   {
+      free(partial_record->data_buffer);
+   }
+   free(partial_record);
+   partial_record = NULL;
+}
 
 /**
  * Handles summarization of arbitary range in a timeline only
@@ -63,6 +84,7 @@ pgmoneta_summarize_wal(int srv, char* dir, uint64_t start_lsn, uint64_t end_lsn,
 {
    char* wal_dir = NULL;
    block_ref_table* brt = NULL;
+   int ret = 0;
 
    /**
     * Iterate through the wal directory and check against start_lsn and end_lsn
@@ -88,44 +110,32 @@ pgmoneta_summarize_wal(int srv, char* dir, uint64_t start_lsn, uint64_t end_lsn,
       goto error;
    }
 
-   partial_record = malloc(sizeof(struct partial_xlog_record));
+   cleanup_partial_record();
+   partial_record = calloc(1, sizeof(struct partial_xlog_record));
    if (partial_record == NULL)
    {
       pgmoneta_log_error("pgmoneta_summarize_wal: failed to allocate the partial record");
       goto error;
    }
-   partial_record->data_buffer_bytes_read = 0;
-   partial_record->xlog_record_bytes_read = 0;
-   partial_record->xlog_record = NULL;
-   partial_record->data_buffer = NULL;
-   partial_record->from_seg = 0;
-   partial_record->lsn = 0;
    /* Look upon the WAL archive directory and summarize the WAL records in the range [start_lsn, end_lsn) */
    if (summarize_walfiles(srv, wal_dir, start_lsn, end_lsn, brt))
    {
       pgmoneta_log_error("Error while reading/describing WAL directory");
       goto error;
    }
-   if (partial_record->xlog_record != NULL)
-   {
-      free(partial_record->xlog_record);
-   }
-   if (partial_record->data_buffer != NULL)
-   {
-      free(partial_record->data_buffer);
-   }
-   free(partial_record);
-   partial_record = NULL;
 
    *b = brt;
-
-   free(wal_dir);
-   return 0;
+   brt = NULL;
+   goto cleanup;
 
 error:
+   ret = 1;
+
+cleanup:
+   cleanup_partial_record();
    free(wal_dir);
    pgmoneta_brt_destroy(brt);
-   return 1;
+   return ret;
 }
 
 int
@@ -197,7 +207,7 @@ summary_file_name(uint64_t s_lsn, uint64_t e_lsn)
 }
 
 static int
-summarize_walfile(char* path, uint64_t start_lsn, uint64_t end_lsn, block_ref_table* brt)
+summarize_walfile(int srv, char* path, uint64_t start_lsn, uint64_t end_lsn, block_ref_table* brt)
 {
    struct walfile* wf = NULL;
    struct deque_iterator* record_iterator = NULL;
@@ -227,7 +237,7 @@ summarize_walfile(char* path, uint64_t start_lsn, uint64_t end_lsn, block_ref_ta
    }
 
    /* Read and Parse the WAL records of this WAL file */
-   if (pgmoneta_read_walfile(-1, to, &wf))
+   if (pgmoneta_read_walfile(srv, to, &wf))
    {
       pgmoneta_log_error("Failed to read WAL file at %s", path);
       goto error;
@@ -278,7 +288,7 @@ summarize_walfiles(int srv, char* dir_path, uint64_t start_lsn, uint64_t end_lsn
 {
    struct deque* files = NULL;
    struct deque_iterator* file_iterator = NULL;
-   char* file_path = malloc(MAX_PATH);
+   char* file_path = NULL;
    char* dlog = NULL;
    int retry_count = 0;
    bool active = false;
@@ -286,6 +296,13 @@ summarize_walfiles(int srv, char* dir_path, uint64_t start_lsn, uint64_t end_lsn
    struct main_configuration* config;
 
    config = (struct main_configuration*)shmem;
+
+   file_path = malloc(MAX_PATH);
+   if (file_path == NULL)
+   {
+      pgmoneta_log_error("WAL summary: failed to allocate file_path buffer");
+      goto error;
+   }
 
 retry1:
    if (atomic_compare_exchange_strong(&config->common.servers[srv].wal_repository, &active, true))
@@ -322,7 +339,11 @@ retry1:
       goto error;
    }
 
-   pgmoneta_deque_iterator_create(files, &file_iterator);
+   if (pgmoneta_deque_iterator_create(files, &file_iterator))
+   {
+      pgmoneta_log_error("WAL summary: failed to create file deque iterator");
+      goto error;
+   }
    while (pgmoneta_deque_iterator_next(file_iterator))
    {
       char* file = (char*)file_iterator->value->data;
@@ -367,7 +388,7 @@ retry1:
 
       pgmoneta_log_debug("WAL file at %s", file_path);
 
-      if (summarize_walfile(file_path, start_lsn, end_lsn, brt))
+      if (summarize_walfile(srv, file_path, start_lsn, end_lsn, brt))
       {
          pgmoneta_log_error("Summarize WAL error: %s (start: %" PRIX64 ", end: %" PRIX64 ")",
                             file_path, start_lsn, end_lsn);
