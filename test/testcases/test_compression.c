@@ -1023,3 +1023,30 @@ cleanup:
    free(data);
    MCTF_FINISH();
 }
+
+MCTF_TEST_NEGATIVE(test_lz4_string_null_and_invalid)
+{
+   unsigned char* compressed = (unsigned char*)0x1;
+   size_t compressed_size = 99;
+   char* decompressed = (char*)0x1;
+   unsigned char invalid_buf[8] = {0, 0, 0, 10, 0xFF, 0xFF, 0xFF, 0xFF};
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4c_string(NULL, &compressed, &compressed_size), 1, cleanup,
+                      "NULL input should fail");
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4c_string("hello", NULL, &compressed_size), 1, cleanup,
+                      "NULL buffer should fail");
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4c_string("hello", &compressed, NULL), 1, cleanup,
+                      "NULL buffer_size should fail");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4d_string(NULL, 8, &decompressed), 1, cleanup,
+                      "NULL compressed_buffer should fail");
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4d_string(invalid_buf, 8, NULL), 1, cleanup,
+                      "NULL output_string should fail");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4d_string(invalid_buf, sizeof(invalid_buf), &decompressed), 1, cleanup,
+                      "corrupt LZ4 payload should fail");
+   MCTF_ASSERT_PTR_NULL(decompressed, cleanup, "decompressed should be NULL on failure");
+
+cleanup:
+   MCTF_FINISH();
+}
