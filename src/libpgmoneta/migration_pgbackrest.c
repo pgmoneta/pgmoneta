@@ -118,6 +118,7 @@ static int migrate_wal_segments(char* workspace, char* source_dir, char* target_
 static int extract_wal_segments(char* password, char* source_dir, char* target_dir);
 static int extract_wal_history(char* password, char* source_history, char* history_name, char* target_dir);
 static bool is_wal_dir(char* dir);
+static int decrypt_or_copy(char* password, char* from, char* to);
 static int extract_wal_file_info(char* file_name, char** seg_name, int* compression);
 static int pgbackrest_handle_pg_wal(uint32_t start_tli, uint32_t stop_tli, char* wal_dir, char* target_backup_data_path, char* wal_start, char* wal_stop, char* lsn_start, char* lsn_stop, struct json* pg_manifest);
 static int write_backup_manifest(char* target_backup_data_path, struct json* pg_manifest);
@@ -274,7 +275,6 @@ load_backup_info(char* source_dir, char* workspace, char** password, struct art*
 {
    char* backup_info_path = NULL;
    char* dest = NULL;
-   size_t password_len = 0;
    struct main_configuration* conf = NULL;
 
    conf = (struct main_configuration*)shmem;
@@ -284,16 +284,8 @@ load_backup_info(char* source_dir, char* workspace, char** password, struct art*
    dest = pgmoneta_append(dest, workspace);
    dest = pgmoneta_append(dest, PGBACKREST_BACKUP_INFO);
 
-   password_len = strlen(conf->muse.source_password);
-
-   // TODO: handle the case where backup is not encrypted
-   pgmoneta_log_info("Decrypting backup info from %s to %s", backup_info_path, dest);
-   if (pgmoneta_cbc_decrypt_salted_file(CBC_DIGEST_DEFAULT,
-                                        false,
-                                        (unsigned char*)conf->muse.source_password,
-                                        password_len,
-                                        backup_info_path,
-                                        dest))
+   pgmoneta_log_info("Extracting backup info from %s to %s", backup_info_path, dest);
+   if (decrypt_or_copy(conf->muse.source_password, backup_info_path, dest))
    {
       pgmoneta_log_error("Failed to decrypt backup info at %s", backup_info_path);
       goto error;
@@ -331,13 +323,7 @@ load_archive_password(char* source_wal_dir, char* workspace_dir, char** password
    // exists one level above the actual archive based on pgbackrest directory structure
    archive_info_path = pgmoneta_format_and_append(archive_info_path, "%s../archive.info", source_wal_dir);
    workspace_path = pgmoneta_format_and_append(workspace_path, "%sarchive.info", workspace_dir);
-   // TODO: handle the case where backup is not encrypted
-   if (pgmoneta_cbc_decrypt_salted_file(CBC_DIGEST_DEFAULT,
-                                        false,
-                                        (unsigned char*)conf->muse.source_password,
-                                        strlen(conf->muse.source_password),
-                                        archive_info_path,
-                                        workspace_path))
+   if (decrypt_or_copy(conf->muse.source_password, archive_info_path, workspace_path))
    {
       pgmoneta_log_error("Failed to decrypt archive info at %s", archive_info_path);
       goto error;
@@ -999,14 +985,8 @@ load_pgbackrest_manifest(char* password, char* source_backup_path, char* workspa
    snprintf(manifest_path, sizeof(manifest_path), "%s%s", source_backup_path, PGBACKREST_BACKUP_MANIFEST);
    snprintf(dest, sizeof(dest), "%s%s", workspace, PGBACKREST_BACKUP_MANIFEST);
 
-   //TODO: handle the case where backup is not encrypted
-   pgmoneta_log_info("decrypting %s to %s", manifest_path, dest);
-   if (pgmoneta_cbc_decrypt_salted_file(CBC_DIGEST_DEFAULT,
-                                        false,
-                                        (unsigned char*)password,
-                                        strlen(password),
-                                        manifest_path,
-                                        dest))
+   pgmoneta_log_info("Extracting %s to %s", manifest_path, dest);
+   if (decrypt_or_copy(password, manifest_path, dest))
    {
       pgmoneta_log_error("Failed to decrypt manifest %s to %s", manifest_path, dest);
       goto error;
@@ -1234,14 +1214,7 @@ migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* ba
 
    if (!pgmoneta_json_contains_key(file_info, PGBACKREST_FILE_REFERENCE))
    {
-      // full file, decrypt and copy to workspace first
-      // TODO: handle non encrypted case
-      if (pgmoneta_cbc_decrypt_salted_file(CBC_DIGEST_DEFAULT,
-                                           false,
-                                           (unsigned char*)manifest->backup_password,
-                                           strlen(manifest->backup_password),
-                                           source_file_path,
-                                           workspace_file_path))
+      if (decrypt_or_copy(manifest->backup_password, source_file_path, workspace_file_path))
       {
          pgmoneta_log_error("Failed to decrypt %s to %s", source_file_path, target_file_path);
          goto error;
@@ -1376,8 +1349,7 @@ migrate_wal_segments(char* workspace, char* source_dir, char* target_dir)
    printf("Migrating WAL segments from %s to %s\n", source_dir, target_dir);
    pgmoneta_log_info("Migrating WAL segments from %s to %s\n", source_dir, target_dir);
 
-   // TODO: handle no encryption case (password may not be present)
-   if (load_archive_password(source_dir, workspace, &password) || password == NULL)
+   if (load_archive_password(source_dir, workspace, &password))
    {
       pgmoneta_log_error("Failed to load archive password");
       goto error;
@@ -1483,12 +1455,7 @@ extract_wal_segments(char* password, char* source_dir, char* target_dir)
 
       final_path = pgmoneta_format_and_append(final_path, "%s%s", target_dir, seg_name);
 
-      if (pgmoneta_cbc_decrypt_salted_file(CBC_DIGEST_DEFAULT,
-                                           false,
-                                           (unsigned char*)password,
-                                           strlen(password),
-                                           path,
-                                           target_path))
+      if (decrypt_or_copy(password, path, target_path))
       {
          pgmoneta_log_error("Failed to decrypt WAL segments");
          goto error;
@@ -1538,14 +1505,8 @@ extract_wal_history(char* password, char* source_history, char* history_name, ch
    char* target_history = NULL;
 
    target_history = pgmoneta_format_and_append(target_history, "%s%s", target_dir, history_name);
-   // TODO: handle the case where backup is not encrypted
-   pgmoneta_log_info("Decrypting archive history from %s to %s", source_history, target_history);
-   if (pgmoneta_cbc_decrypt_salted_file(CBC_DIGEST_DEFAULT,
-                                        false,
-                                        (unsigned char*)password,
-                                        strlen(password),
-                                        source_history,
-                                        target_history))
+   pgmoneta_log_info("Extracting archive history from %s to %s", source_history, target_history);
+   if (decrypt_or_copy(password, source_history, target_history))
    {
       pgmoneta_log_error("Failed to decrypt archive history at %s", source_history);
       goto error;
@@ -1556,6 +1517,22 @@ extract_wal_history(char* password, char* source_history, char* history_name, ch
 error:
    free(target_history);
    return 1;
+}
+
+static int
+decrypt_or_copy(char* password, char* from, char* to)
+{
+   if (password == NULL || strlen(password) == 0)
+   {
+      return pgmoneta_copy_file(from, to, NULL);
+   }
+
+   return pgmoneta_cbc_decrypt_salted_file(CBC_DIGEST_DEFAULT,
+                                           false,
+                                           (unsigned char*)password,
+                                           strlen(password),
+                                           from,
+                                           to);
 }
 
 static bool
