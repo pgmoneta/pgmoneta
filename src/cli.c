@@ -193,7 +193,7 @@ static void
 version(void)
 {
    printf("pgmoneta-cli %s\n", VERSION);
-   exit(1);
+   exit(0);
 }
 
 static void

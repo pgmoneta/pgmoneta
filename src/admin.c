@@ -123,7 +123,7 @@ static void
 version(void)
 {
    printf("pgmoneta-admin %s\n", VERSION);
-   exit(1);
+   exit(0);
 }
 
 static void

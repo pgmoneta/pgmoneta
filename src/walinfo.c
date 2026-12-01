@@ -5080,7 +5080,6 @@ static void
 version(void)
 {
    printf("pgmoneta-walinfo %s\n", VERSION);
-   exit(1);
 }
 
 static void

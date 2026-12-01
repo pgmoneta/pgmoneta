@@ -507,7 +507,7 @@ MCTF_TEST(test_walinfo_cli_version_flag)
 
    MCTF_ASSERT_INT_EQ(pgmoneta_walinfo_cli(NULL, "-V", &output, &exit_code), 0,
                       cleanup, "Failed to execute walinfo CLI with -V");
-   MCTF_ASSERT(exit_code != 0, cleanup, "walinfo -V should exit non-zero");
+   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walinfo -V should exit successfully");
    MCTF_ASSERT(strstr(output, "pgmoneta-walinfo") != NULL, cleanup, "Expected tool name in version output");
    MCTF_ASSERT(strstr(output, VERSION) != NULL, cleanup, "Expected version string in output");
 
