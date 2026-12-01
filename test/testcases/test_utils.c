@@ -2921,3 +2921,18 @@ cleanup:
    pgmoneta_delete_directory(base);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_is_number)
+{
+   MCTF_ASSERT(!pgmoneta_is_number(NULL, 10), cleanup, "NULL should not be a number");
+   MCTF_ASSERT(!pgmoneta_is_number("", 10), cleanup, "empty string should not be a number");
+   MCTF_ASSERT(!pgmoneta_is_number("\n", 10), cleanup, "newline alone should not be a number");
+   MCTF_ASSERT(!pgmoneta_is_number("-\n", 10), cleanup, "minus and newline alone should not be a number");
+   MCTF_ASSERT(!pgmoneta_is_number("\r\n", 16), cleanup, "CRLF alone should not be a hex number");
+   MCTF_ASSERT(pgmoneta_is_number("-123\n", 10), cleanup, "negative digits with trailing newline should be valid");
+   MCTF_ASSERT(pgmoneta_is_number("1aF\r\n", 16), cleanup, "hex digits with CRLF should be valid");
+   MCTF_ASSERT(!pgmoneta_is_number("12a", 10), cleanup, "hex digit in base 10 should fail");
+
+cleanup:
+   MCTF_FINISH();
+}
