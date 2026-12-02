@@ -883,12 +883,11 @@ pgmoneta_create_standby_status_update_message(int64_t received, int64_t flushed,
 }
 
 int
-pgmoneta_create_base_backup_message(int server_version, bool incremental, char* label, bool include_wal,
+pgmoneta_create_base_backup_message(bool incremental, char* label, bool include_wal,
                                     int max_rate,
                                     int compression, int compression_level, bool progress,
                                     struct message** msg)
 {
-   bool use_new_format = server_version >= 15;
    int max_rate_kb = 0;
    char cmd[1024];
    char* options = NULL;
@@ -901,103 +900,66 @@ pgmoneta_create_base_backup_message(int server_version, bool incremental, char* 
    }
 
    memset(&cmd[0], 0, sizeof(cmd));
-   // other options are
-   if (use_new_format)
+   if (incremental)
    {
-      if (incremental)
-      {
-         options = pgmoneta_append(options, "INCREMENTAL, ");
-      }
-      options = pgmoneta_append(options, "LABEL '");
-      options = pgmoneta_append(options, label);
-      options = pgmoneta_append(options, "', ");
+      options = pgmoneta_append(options, "INCREMENTAL, ");
+   }
+   options = pgmoneta_append(options, "LABEL '");
+   options = pgmoneta_append(options, label);
+   options = pgmoneta_append(options, "', ");
 
-      if (include_wal)
-      {
-         options = pgmoneta_append(options, "WAL true, ");
+   if (include_wal)
+   {
+      options = pgmoneta_append(options, "WAL true, ");
 
-         options = pgmoneta_append(options, "WAIT false, ");
-      }
-      else
-      {
-         options = pgmoneta_append(options, "WAL false, ");
-      }
-
-      if (max_rate_kb > 0)
-      {
-         options = pgmoneta_append(options, "MAX_RATE ");
-         options = pgmoneta_append_int(options, max_rate_kb);
-         options = pgmoneta_append(options, ", ");
-      }
-
-      switch (compression)
-      {
-         case COMPRESSION_SERVER_GZIP:
-            options = pgmoneta_append(options, "COMPRESSION 'gzip', ");
-            options = pgmoneta_append(options, "COMPRESSION_DETAIL 'level=");
-            options = pgmoneta_append_int(options, compression_level);
-            options = pgmoneta_append(options, "', ");
-            break;
-         case COMPRESSION_SERVER_ZSTD:
-            options = pgmoneta_append(options, "COMPRESSION 'zstd', ");
-            options = pgmoneta_append(options, "COMPRESSION_DETAIL 'level=");
-            options = pgmoneta_append_int(options, compression_level);
-            options = pgmoneta_append(options, ",workers=4', ");
-            break;
-         case COMPRESSION_SERVER_LZ4:
-            options = pgmoneta_append(options, "COMPRESSION 'lz4', ");
-            options = pgmoneta_append(options, "COMPRESSION_DETAIL 'level=");
-            options = pgmoneta_append_int(options, compression_level);
-            options = pgmoneta_append(options, "', ");
-            break;
-      }
-
-      if (progress)
-      {
-         options = pgmoneta_append(options, "PROGRESS true, ");
-      }
-
-      options = pgmoneta_append(options, "CHECKPOINT 'fast', ");
-
-      options = pgmoneta_append(options, "MANIFEST 'yes', ");
-
-      options = pgmoneta_append(options, "MANIFEST_CHECKSUMS 'SHA512'");
-
-      pgmoneta_snprintf(cmd, sizeof(cmd), "BASE_BACKUP (%s)", options);
+      options = pgmoneta_append(options, "WAIT false, ");
    }
    else
    {
-      options = pgmoneta_append(options, "LABEL '");
-      options = pgmoneta_append(options, label);
-      options = pgmoneta_append(options, "' ");
-
-      if (progress)
-      {
-         options = pgmoneta_append(options, "PROGRESS ");
-      }
-
-      options = pgmoneta_append(options, "FAST ");
-
-      if (include_wal)
-      {
-         options = pgmoneta_append(options, "WAL ");
-
-         options = pgmoneta_append(options, "NOWAIT ");
-      }
-
-      if (max_rate_kb > 0)
-      {
-         options = pgmoneta_append(options, "MAX_RATE ");
-         options = pgmoneta_append_int(options, max_rate_kb);
-         options = pgmoneta_append(options, " ");
-      }
-
-      options = pgmoneta_append(options, "MANIFEST 'yes' ");
-
-      options = pgmoneta_append(options, "MANIFEST_CHECKSUMS 'SHA512'");
-
-      pgmoneta_snprintf(cmd, sizeof(cmd), "BASE_BACKUP %s;", options);
+      options = pgmoneta_append(options, "WAL false, ");
    }
+
+   if (max_rate_kb > 0)
+   {
+      options = pgmoneta_append(options, "MAX_RATE ");
+      options = pgmoneta_append_int(options, max_rate_kb);
+      options = pgmoneta_append(options, ", ");
+   }
+
+   switch (compression)
+   {
+      case COMPRESSION_SERVER_GZIP:
+         options = pgmoneta_append(options, "COMPRESSION 'gzip', ");
+         options = pgmoneta_append(options, "COMPRESSION_DETAIL 'level=");
+         options = pgmoneta_append_int(options, compression_level);
+         options = pgmoneta_append(options, "', ");
+         break;
+      case COMPRESSION_SERVER_ZSTD:
+         options = pgmoneta_append(options, "COMPRESSION 'zstd', ");
+         options = pgmoneta_append(options, "COMPRESSION_DETAIL 'level=");
+         options = pgmoneta_append_int(options, compression_level);
+         options = pgmoneta_append(options, ",workers=4', ");
+         break;
+      case COMPRESSION_SERVER_LZ4:
+         options = pgmoneta_append(options, "COMPRESSION 'lz4', ");
+         options = pgmoneta_append(options, "COMPRESSION_DETAIL 'level=");
+         options = pgmoneta_append_int(options, compression_level);
+         options = pgmoneta_append(options, "', ");
+         break;
+   }
+
+   if (progress)
+   {
+      options = pgmoneta_append(options, "PROGRESS true, ");
+   }
+
+   options = pgmoneta_append(options, "CHECKPOINT 'fast', ");
+
+   options = pgmoneta_append(options, "MANIFEST 'yes', ");
+
+   options = pgmoneta_append(options, "MANIFEST_CHECKSUMS 'SHA512'");
+
+   pgmoneta_snprintf(cmd, sizeof(cmd), "BASE_BACKUP (%s)", options);
 
    if (options != NULL)
    {
@@ -1021,7 +983,7 @@ pgmoneta_create_base_backup_message(int server_version, bool incremental, char* 
 }
 
 int
-pgmoneta_create_replication_slot_message(char* create_slot_name, struct message** msg, int version)
+pgmoneta_create_replication_slot_message(char* create_slot_name, struct message** msg)
 {
    char cmd[1024];
    struct message* m = NULL;
@@ -1029,14 +991,7 @@ pgmoneta_create_replication_slot_message(char* create_slot_name, struct message*
 
    memset(&cmd[0], 0, sizeof(cmd));
 
-   if (version >= 15)
-   {
-      pgmoneta_snprintf(cmd, sizeof(cmd), "CREATE_REPLICATION_SLOT %s PHYSICAL (RESERVE_WAL true);", create_slot_name);
-   }
-   else
-   {
-      pgmoneta_snprintf(cmd, sizeof(cmd), "CREATE_REPLICATION_SLOT %s PHYSICAL RESERVE_WAL;", create_slot_name);
-   }
+   pgmoneta_snprintf(cmd, sizeof(cmd), "CREATE_REPLICATION_SLOT %s PHYSICAL (RESERVE_WAL true);", create_slot_name);
 
    size = 1 + 4 + strlen(cmd) + 1;
 
@@ -2417,106 +2372,6 @@ error:
    free(msg);
    pgmoneta_disconnect(socket);
    pgmoneta_free_query_response(r);
-   return 1;
-}
-
-int
-pgmoneta_receive_manifest_file(int srv, SSL* ssl, int socket, struct stream_buffer* buffer, char* basedir)
-{
-   char tmp_file_path[MAX_PATH];
-   char file_path[MAX_PATH];
-   FILE* file = NULL;
-   struct message* msg = (struct message*)malloc(sizeof(struct message));
-
-   if (msg == NULL)
-   {
-      goto error;
-   }
-
-   memset(msg, 0, sizeof(struct message));
-
-   memset(tmp_file_path, 0, sizeof(tmp_file_path));
-   memset(file_path, 0, sizeof(file_path));
-
-   // Name the manifest with .tmp suffix so that we know backup is invalid if replication is interrupted
-   if (pgmoneta_ends_with(basedir, "/"))
-   {
-      pgmoneta_snprintf(tmp_file_path, sizeof(tmp_file_path), "%sdata/%s", basedir, "backup_manifest.tmp");
-      pgmoneta_snprintf(file_path, sizeof(file_path), "%sdata/%s", basedir, "backup_manifest");
-   }
-   else
-   {
-      pgmoneta_snprintf(tmp_file_path, sizeof(tmp_file_path), "%s/data/%s", basedir, "backup_manifest.tmp");
-      pgmoneta_snprintf(file_path, sizeof(file_path), "%s/data/%s", basedir, "backup_manifest");
-   }
-   if (pgmoneta_fopen_secure(tmp_file_path, "wb", &file))
-   {
-      goto error;
-   }
-
-   // get the copy out response
-   while (msg != NULL && msg->kind != 'H')
-   {
-      if (pgmoneta_consume_copy_stream_start(srv, ssl, socket, buffer, msg) != MESSAGE_STATUS_OK)
-      {
-         goto error;
-      }
-      if (msg->kind == 'E' || msg->kind == 'f')
-      {
-         pgmoneta_log_copyfail_message(msg);
-         pgmoneta_log_error_response_message(msg);
-         goto error;
-      }
-      pgmoneta_consume_copy_stream_end(buffer, msg);
-   }
-
-   while (msg->kind != 'c')
-   {
-      if (pgmoneta_consume_copy_stream_start(srv, ssl, socket, buffer, msg) != MESSAGE_STATUS_OK)
-      {
-         goto error;
-      }
-      if (msg->kind == 'E' || msg->kind == 'f')
-      {
-         pgmoneta_log_copyfail_message(msg);
-         pgmoneta_log_error_response_message(msg);
-         goto error;
-      }
-      if (msg->kind == 'd' && msg->length > 0)
-      {
-         // copy data
-         if (fwrite(msg->data, msg->length, 1, file) != 1)
-         {
-            pgmoneta_log_error("could not write to file %s", file_path);
-            goto error;
-         }
-      }
-      pgmoneta_consume_copy_stream_end(buffer, msg);
-   }
-   /* fclose() writes the last buffer, so a full disk can show up only here */
-   if (fclose(file) != 0)
-   {
-      pgmoneta_log_error("could not write file %s: %s", tmp_file_path, strerror(errno));
-      file = NULL;
-      goto error;
-   }
-   file = NULL;
-   // finish, remove the .tmp suffix
-   if (rename(tmp_file_path, file_path) != 0)
-   {
-      pgmoneta_log_error("could not rename file %s to %s", tmp_file_path, file_path);
-      goto error;
-   }
-   pgmoneta_free_message(msg);
-   return 0;
-
-error:
-   if (file != NULL)
-   {
-      fflush(file);
-      fclose(file);
-   }
-   pgmoneta_free_message(msg);
    return 1;
 }
 

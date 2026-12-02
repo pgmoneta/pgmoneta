@@ -64,7 +64,6 @@ typedef int64_t timestamp_tz;
 #define InvalidXLogRecPtr  0
 #define InvalidBlockNumber ((uint32_t)0xFFFFFFFF)
 #define InvalidBuffer      0
-#define XLOG_PAGE_MAGIC    WAL_MAGIC_V14 /**< WAL version indicator */
 
 /* WAL Magic Numbers */
 #define WAL_MAGIC_V13             0xD106 /**< PostgreSQL 13 WAL magic number */
@@ -89,7 +88,7 @@ typedef int64_t timestamp_tz;
 #define BKPBLOCK_WILL_INIT        0x40 /* Redo will re-init the page */
 #define BKPBLOCK_SAME_REL         0x80 /* rel_file_locator omitted, same as previous */
 #define BKPIMAGE_HAS_HOLE         0x01 /* Page image has a "hole" */
-#define BKPIMAGE_IS_COMPRESSED    0x02 /* Page image is compressed */
+#define BKPIMAGE_APPLY            0x02 /* Page image should be restored during replay */
 #define BKPIMAGE_COMPRESS_PGLZ    0x04
 #define BKPIMAGE_COMPRESS_LZ4     0x08
 #define BKPIMAGE_COMPRESS_ZSTD    0x10
@@ -527,12 +526,11 @@ enhance_description(char* record_desc, uint8_t rmid, uint8_t info);
 /**
  * Checks if the backup image is compressed.
  *
- * @param server_info The server structure for context.
  * @param bimg_info The backup image information to check.
  * @return true if the image is compressed, false otherwise.
  */
 bool
-pgmoneta_wal_is_bkp_image_compressed(uint16_t magic_value, uint8_t bimg_info);
+pgmoneta_wal_is_bkp_image_compressed(uint8_t bimg_info);
 
 /**
  * Describes an array in a formatted string.

@@ -186,17 +186,7 @@ pgmoneta_backup(int client_fd, int server, uint8_t compression, uint8_t encrypti
 
    if (incremental != NULL)
    {
-      backup_incremental = false;
-      if (config->common.servers[server].version < 14)
-      {
-         pgmoneta_log_error("Incremental backup not supported for server %s at version %d",
-                            config->common.servers[server].name, config->common.servers[server].version);
-         goto error;
-      }
-      else
-      {
-         backup_incremental = true;
-      }
+      backup_incremental = true;
    }
 
    if (backup_incremental)

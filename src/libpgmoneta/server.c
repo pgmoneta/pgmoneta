@@ -58,7 +58,6 @@ static int get_block_size(SSL* ssl, int socket, size_t* blocksz);
 static int get_summarize_wal(SSL* ssl, int socket, bool* sw);
 static int get_databases(SSL* ssl, int socket, int srv);
 static int has_predefined_role(SSL* ssl, int socket, char* usr, char* role, bool* has_role);
-static int has_superuser_role(SSL* ssl, int socket, char* usr, bool* is_superuser);
 static int has_execute_privilege(SSL* ssl, int socket, char* usr, char* func_name, bool* has_privilege);
 static int transform_hex_bytea_to_binary(char* hex_bytea, uint8_t** out, int* len);
 static int transform_text_to_label_file_contents(char* text, struct label_file_contents* lf);
@@ -108,6 +107,13 @@ pgmoneta_server_info(int srv, SSL* ssl, int socket)
    pgmoneta_log_debug("%s/version %d.%d", config->common.servers[srv].name,
                       config->common.servers[srv].version, config->common.servers[srv].minor_version);
 
+   if (config->common.servers[srv].version < POSTGRESQL_MIN_VERSION)
+   {
+      pgmoneta_log_error("PostgreSQL %d is not supported for server %s; pgmoneta requires PostgreSQL %d or later",
+                         config->common.servers[srv].version, config->common.servers[srv].name, POSTGRESQL_MIN_VERSION);
+      goto done;
+   }
+
    if (get_primary(ssl, socket, &primary))
    {
       pgmoneta_log_error("Unable to get primary information for %s", config->common.servers[srv].name);
@@ -128,6 +134,12 @@ pgmoneta_server_info(int srv, SSL* ssl, int socket)
    else
    {
       config->common.servers[srv].valid = replica;
+   }
+
+   if (!replica)
+   {
+      pgmoneta_log_error("Server %s need wal_level at replica or logical", config->common.servers[srv].name);
+      goto done;
    }
 
    pgmoneta_log_debug("%s/wal_level %s", config->common.servers[srv].name, config->common.servers[srv].valid ? "Yes" : "No");
@@ -240,11 +252,6 @@ pgmoneta_server_info(int srv, SSL* ssl, int socket)
 done:
 
    pgmoneta_deque_destroy(server_parameters);
-
-   if (!config->common.servers[srv].valid)
-   {
-      pgmoneta_log_error("Server %s need wal_level at replica or logical", config->common.servers[srv].name);
-   }
 }
 
 bool
@@ -259,7 +266,7 @@ pgmoneta_server_valid(int srv)
       return false;
    }
 
-   if (config->common.servers[srv].version == 0)
+   if (config->common.servers[srv].version < POSTGRESQL_MIN_VERSION)
    {
       return false;
    }
@@ -402,9 +409,7 @@ error:
 int
 pgmoneta_server_checkpoint(int srv, SSL* ssl, int socket, uint64_t* c_lsn, uint32_t* tli)
 {
-   int version;
    char* user = NULL;
-   bool is_superuser = false;
    bool has_role = false;
    char* chkpt_lsn = NULL;
    char* timeline = NULL;
@@ -414,36 +419,17 @@ pgmoneta_server_checkpoint(int srv, SSL* ssl, int socket, uint64_t* c_lsn, uint3
 
    config = (struct main_configuration*)shmem;
 
-   /* get postgres version */
-   version = config->common.servers[srv].version;
    user = config->common.servers[srv].username;
 
-   /* Check for 'pg_checkpoint' role for PostgreSQL +15 and 'SUPERUSER' role for PostgreSQL 13/14 */
-   if (version >= 15)
+   if (has_predefined_role(ssl, socket, user, "pg_checkpoint", &has_role))
    {
-      if (has_predefined_role(ssl, socket, user, "pg_checkpoint", &has_role))
-      {
-         goto error;
-      }
-
-      if (!has_role)
-      {
-         pgmoneta_log_warn("Connection user: %s does not have required 'pg_checkpoint' role", user);
-         goto error;
-      }
+      goto error;
    }
-   else
-   {
-      if (has_superuser_role(ssl, socket, user, &is_superuser))
-      {
-         goto error;
-      }
 
-      if (!is_superuser)
-      {
-         pgmoneta_log_warn("Connection user: %s does not have required 'SUPERUSER' role", user);
-         goto error;
-      }
+   if (!has_role)
+   {
+      pgmoneta_log_warn("Connection user: %s does not have required 'pg_checkpoint' role", user);
+      goto error;
    }
 
    /* Force checkpoint in the server */
@@ -583,7 +569,6 @@ error:
 int
 pgmoneta_server_start_backup(int srv, SSL* ssl, int socket, char* label, char** lsn)
 {
-   int version;
    char* user = NULL;
    char* start_backup_lsn = NULL;
    bool has_privilege = false;
@@ -600,38 +585,19 @@ pgmoneta_server_start_backup(int srv, SSL* ssl, int socket, char* label, char** 
    }
 
    user = config->common.servers[srv].username;
-   version = config->common.servers[srv].version;
 
-   if (version >= 15)
+   if (has_execute_privilege(ssl, socket, user, "pg_backup_start(text, boolean)", &has_privilege))
    {
-      if (has_execute_privilege(ssl, socket, user, "pg_backup_start(text, boolean)", &has_privilege))
-      {
-         goto error;
-      }
-
-      if (!has_privilege)
-      {
-         pgmoneta_log_warn("Connection user: %s does not have EXECUTE privilege on 'pg_backup_start(text, boolean)' function", user);
-         goto error;
-      }
-      memset(query, 0, sizeof(query));
-      pgmoneta_snprintf(query, sizeof(query), "SELECT * FROM  pg_backup_start('%s', true);", label);
+      goto error;
    }
-   else
+
+   if (!has_privilege)
    {
-      if (has_execute_privilege(ssl, socket, user, "pg_start_backup(text, boolean, boolean)", &has_privilege))
-      {
-         goto error;
-      }
-
-      if (!has_privilege)
-      {
-         pgmoneta_log_warn("Connection user: %s does not have EXECUTE privilege on 'pg_start_backup(text, boolean, boolean)' function", user);
-         goto error;
-      }
-      memset(query, 0, sizeof(query));
-      pgmoneta_snprintf(query, sizeof(query), "SELECT * FROM  pg_start_backup('%s', true, false);", label);
+      pgmoneta_log_warn("Connection user: %s does not have EXECUTE privilege on 'pg_backup_start(text, boolean)' function", user);
+      goto error;
    }
+   memset(query, 0, sizeof(query));
+   pgmoneta_snprintf(query, sizeof(query), "SELECT * FROM  pg_backup_start('%s', true);", label);
 
    if (query_execute(ssl, socket, query, &response))
    {
@@ -657,7 +623,6 @@ error:
 int
 pgmoneta_server_stop_backup(int srv, SSL* ssl, int socket, char* backup_data, char** lsn, struct label_file_contents* lf)
 {
-   int version;
    char* user = NULL;
    char* stop_backup_lsn = NULL;
    struct label_file_contents label_file = {0};
@@ -680,38 +645,19 @@ pgmoneta_server_stop_backup(int srv, SSL* ssl, int socket, char* backup_data, ch
    }
 
    user = config->common.servers[srv].username;
-   version = config->common.servers[srv].version;
 
-   if (version >= 15)
+   if (has_execute_privilege(ssl, socket, user, "pg_backup_stop(boolean)", &has_privilege))
    {
-      if (has_execute_privilege(ssl, socket, user, "pg_backup_stop(boolean)", &has_privilege))
-      {
-         goto error;
-      }
-
-      if (!has_privilege)
-      {
-         pgmoneta_log_warn("Connection user: %s does not have EXECUTE privilege on 'pg_backup_stop(boolean)' function", user);
-         goto error;
-      }
-      memset(query, 0, sizeof(query));
-      pgmoneta_snprintf(query, sizeof(query), "SELECT * FROM  pg_backup_stop(false);");
+      goto error;
    }
-   else
+
+   if (!has_privilege)
    {
-      if (has_execute_privilege(ssl, socket, user, "pg_stop_backup(boolean, boolean)", &has_privilege))
-      {
-         goto error;
-      }
-
-      if (!has_privilege)
-      {
-         pgmoneta_log_warn("Connection user: %s does not have EXECUTE privilege on 'pg_stop_backup(boolean, boolean)' function", user);
-         goto error;
-      }
-      memset(query, 0, sizeof(query));
-      pgmoneta_snprintf(query, sizeof(query), "SELECT * FROM  pg_stop_backup(false, false);");
+      pgmoneta_log_warn("Connection user: %s does not have EXECUTE privilege on 'pg_backup_stop(boolean)' function", user);
+      goto error;
    }
+   memset(query, 0, sizeof(query));
+   pgmoneta_snprintf(query, sizeof(query), "SELECT * FROM  pg_backup_stop(false);");
 
    if (query_execute(ssl, socket, query, &response))
    {
@@ -1510,73 +1456,6 @@ q:
    if (pgmoneta_compare_string(res, "t"))
    {
       *has_role = true;
-   }
-
-   pgmoneta_free_query_response(response);
-   pgmoneta_free_message(query_msg);
-
-   return 0;
-error:
-
-   pgmoneta_free_query_response(response);
-   pgmoneta_free_message(query_msg);
-
-   return 1;
-}
-
-static int
-has_superuser_role(SSL* ssl, int socket, char* usr, bool* is_superuser)
-{
-   int q = 0;
-   int ret;
-   struct message* query_msg = NULL;
-   struct query_response* response = NULL;
-
-   char res[MISC_LENGTH];
-   char query[MISC_LENGTH];
-
-   memset(query, 0, sizeof(query));
-   pgmoneta_snprintf(query, sizeof(query), "SELECT rolsuper FROM pg_roles WHERE rolname = '%s';", usr);
-
-   ret = pgmoneta_create_query_message(query, &query_msg);
-   if (ret != MESSAGE_STATUS_OK)
-   {
-      goto error;
-   }
-
-q:
-   pgmoneta_query_execute(ssl, socket, query_msg, &response);
-
-   if (!is_valid_response(response))
-   {
-      pgmoneta_free_query_response(response);
-      response = NULL;
-
-      SLEEP(5000000L);
-
-      q++;
-
-      if (q < 5)
-      {
-         goto q;
-      }
-      else
-      {
-         goto error;
-      }
-   }
-
-   memset(&res[0], 0, sizeof(res));
-   pgmoneta_snprintf(&res[0], sizeof(res), "%s", response->tuples->data[0]);
-
-   if (response->number_of_columns != 1)
-   {
-      goto error;
-   }
-
-   if (pgmoneta_compare_string(res, "t"))
-   {
-      *is_superuser = true;
    }
 
    pgmoneta_free_query_response(response);

@@ -38,7 +38,7 @@ release downloads. Or checkout some demos [here](https://mnemosyne-systems.ai/de
 ## Features
 
 - **Full backup** of a PostgreSQL cluster with tablespace support
-- **Incremental backup** for PostgreSQL 14+ (tablespace support for PostgreSQL 17+), intuitive backup chain management
+- **Incremental backup** for PostgreSQL 15+ (tablespace support for PostgreSQL 17+), intuitive backup chain management
 - **Restore** to any saved backup, with point-in-time recovery
 - **WAL streaming** to save Write-Ahead Log (WAL) segments
 - **WAL tools** to inspect Write-Ahead Log (WAL) records, and optionally filter them out

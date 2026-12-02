@@ -28,7 +28,11 @@
 
 #include <pgmoneta.h>
 #include <mctf.h>
+#include <server.h>
+#include <shmem.h>
+#include <tswalutils.h>
 #include <utils.h>
+#include <walfile.h>
 #include <walfile/pg_control.h>
 #include <walfile/rmgr.h>
 #include <walfile/rm_standby.h>
@@ -39,6 +43,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * control_file_data is a union tagged by version, and the accessor picks the
@@ -54,23 +59,22 @@ MCTF_TEST(test_pg_control_page_layout_per_version)
    uint32_t relseg_size = 0;
    uint32_t checksum_version = 0;
 
-   /* The versions sharing the v13 member. */
-   enum control_file_version shared[] = {
-      CONTROL_FILE_V13, CONTROL_FILE_V14, CONTROL_FILE_V15, CONTROL_FILE_V16};
+   /* The versions sharing the v15 member. */
+   enum control_file_version shared[] = {CONTROL_FILE_V15, CONTROL_FILE_V16};
 
    for (size_t i = 0; i < sizeof(shared) / sizeof(shared[0]); i++)
    {
       memset(&cd, 0, sizeof(cd));
       cd.version = shared[i];
-      cd.data.v13.blcksz = 8192;
-      cd.data.v13.relseg_size = 131072;
-      cd.data.v13.data_checksum_version = 1;
+      cd.data.v15.blcksz = 8192;
+      cd.data.v15.relseg_size = 131072;
+      cd.data.v15.data_checksum_version = 1;
 
       pgmoneta_control_data_page_layout(&cd, &blcksz, &relseg_size, &checksum_version);
 
-      MCTF_ASSERT_INT_EQ(blcksz, 8192, cleanup, "wrong block size for a v13 layout");
-      MCTF_ASSERT_INT_EQ(relseg_size, 131072, cleanup, "wrong segment size for a v13 layout");
-      MCTF_ASSERT_INT_EQ(checksum_version, 1, cleanup, "wrong checksum version for a v13 layout");
+      MCTF_ASSERT_INT_EQ(blcksz, 8192, cleanup, "wrong block size for a v15 layout");
+      MCTF_ASSERT_INT_EQ(relseg_size, 131072, cleanup, "wrong segment size for a v15 layout");
+      MCTF_ASSERT_INT_EQ(checksum_version, 1, cleanup, "wrong checksum version for a v15 layout");
    }
 
    memset(&cd, 0, sizeof(cd));
@@ -141,8 +145,8 @@ MCTF_TEST(test_pg_control_page_layout_accepts_null)
    uint32_t blcksz = 0;
 
    memset(&cd, 0, sizeof(cd));
-   cd.version = CONTROL_FILE_V13;
-   cd.data.v13.blcksz = 8192;
+   cd.version = CONTROL_FILE_V15;
+   cd.data.v15.blcksz = 8192;
 
    pgmoneta_control_data_page_layout(&cd, &blcksz, NULL, NULL);
    MCTF_ASSERT_INT_EQ(blcksz, 8192, cleanup, "wrong block size when the rest were not wanted");
@@ -156,38 +160,38 @@ cleanup:
 
 /*
  * The accessor dispatches on version because the union has a member per
- * version. Versions 13 through 18 happen to put the geometry fields in the
+ * version. Versions 15 through 18 happen to put the geometry fields in the
  * same place. PostgreSQL 19's enlarged checkpoint copy moves them, so this
  * test ensures the version dispatch is materially required for beta4.
  */
 MCTF_TEST(test_pg_control_layouts_still_coincide)
 {
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, blcksz),
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, blcksz),
                       offsetof(struct control_file_data_v17, blcksz), cleanup,
-                      "blcksz moved between v13 and v17");
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, blcksz),
+                      "blcksz moved between v15 and v17");
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, blcksz),
                       offsetof(struct control_file_data_v18, blcksz), cleanup,
-                      "blcksz moved between v13 and v18");
+                      "blcksz moved between v15 and v18");
 
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, relseg_size),
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, relseg_size),
                       offsetof(struct control_file_data_v17, relseg_size), cleanup,
-                      "relseg_size moved between v13 and v17");
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, relseg_size),
+                      "relseg_size moved between v15 and v17");
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, relseg_size),
                       offsetof(struct control_file_data_v18, relseg_size), cleanup,
-                      "relseg_size moved between v13 and v18");
+                      "relseg_size moved between v15 and v18");
 
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, data_checksum_version),
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, data_checksum_version),
                       offsetof(struct control_file_data_v17, data_checksum_version), cleanup,
-                      "data_checksum_version moved between v13 and v17");
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, data_checksum_version),
+                      "data_checksum_version moved between v15 and v17");
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, data_checksum_version),
                       offsetof(struct control_file_data_v18, data_checksum_version), cleanup,
-                      "data_checksum_version moved between v13 and v18");
+                      "data_checksum_version moved between v15 and v18");
 
-   MCTF_ASSERT(offsetof(struct control_file_data_v13, blcksz) !=
+   MCTF_ASSERT(offsetof(struct control_file_data_v15, blcksz) !=
                   offsetof(struct control_file_data_v19, blcksz),
                cleanup,
                "blcksz should move in the v19 beta4 layout");
-   MCTF_ASSERT(offsetof(struct control_file_data_v13, data_checksum_version) !=
+   MCTF_ASSERT(offsetof(struct control_file_data_v15, data_checksum_version) !=
                   offsetof(struct control_file_data_v19, data_checksum_version),
                cleanup,
                "data_checksum_version should move in the v19 beta4 layout");
@@ -408,5 +412,87 @@ MCTF_TEST(test_standby_desc_catalog_invalidation)
 
 cleanup:
    free(description);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_server_valid_rejects_below_min_version)
+{
+   void* saved = shmem;
+   struct main_configuration* config = NULL;
+
+   config = calloc(1, sizeof(struct main_configuration));
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration allocation failed");
+   shmem = config;
+
+   config->common.servers[0].valid = true;
+   config->common.servers[0].wal_size = 16 * 1024 * 1024;
+   config->common.servers[0].segment_size = 16 * 1024 * 1024;
+   config->common.servers[0].block_size = 8192;
+
+   config->common.servers[0].version = 14;
+   MCTF_ASSERT(!pgmoneta_server_valid(0), cleanup, "PostgreSQL 14 server was accepted");
+
+   config->common.servers[0].version = POSTGRESQL_MIN_VERSION;
+   MCTF_ASSERT(pgmoneta_server_valid(0), cleanup, "PostgreSQL %d server was rejected", POSTGRESQL_MIN_VERSION);
+
+cleanup:
+   shmem = saved;
+   free(config);
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_walfile_rejects_below_min_version)
+{
+   void* saved = shmem;
+   struct main_configuration* config = NULL;
+   struct walfile* wf = NULL;
+   struct walfile* read_wf = NULL;
+   char dir[] = "/tmp/pgmoneta-pg14-wal-XXXXXX";
+   char path[MAX_PATH];
+   bool dir_created = false;
+
+   memset(path, 0, sizeof(path));
+
+   config = calloc(1, sizeof(struct main_configuration));
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration allocation failed");
+   shmem = config;
+
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(dir), cleanup, "Failed to create temp dir");
+   dir_created = true;
+   pgmoneta_snprintf(path, sizeof(path), "%s%s", dir, RANDOM_WALFILE_NAME);
+
+   wf = pgmoneta_test_generate_check_point_shutdown_v17();
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "Failed to generate WAL");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_write_walfile(wf, -1, path), 0, cleanup, "Failed to write WAL");
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_walfile(-1, path, &read_wf), PGMONETA_WAL_SUCCESS, cleanup,
+                      "PostgreSQL 17 WAL was rejected");
+   pgmoneta_destroy_walfile(read_wf);
+   read_wf = NULL;
+
+   wf->long_phd->std.xlp_magic = WAL_MAGIC_V14;
+   MCTF_ASSERT_INT_EQ(pgmoneta_write_walfile(wf, -1, path), 0, cleanup, "Failed to write WAL");
+   MCTF_ASSERT(pgmoneta_read_walfile(-1, path, &read_wf) != PGMONETA_WAL_SUCCESS, cleanup,
+               "PostgreSQL 14 WAL was accepted");
+
+cleanup:
+   if (read_wf != NULL)
+   {
+      pgmoneta_destroy_walfile(read_wf);
+   }
+   if (wf != NULL)
+   {
+      pgmoneta_destroy_walfile(wf);
+   }
+   if (path[0] != '\0')
+   {
+      unlink(path);
+   }
+   if (dir_created)
+   {
+      rmdir(dir);
+   }
+   shmem = saved;
+   free(config);
    MCTF_FINISH();
 }
