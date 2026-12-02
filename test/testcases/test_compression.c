@@ -1060,3 +1060,81 @@ cleanup:
    free(gz);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_compression_bzip2_string_roundtrip_and_expansion)
+{
+   unsigned char* bz = NULL;
+   size_t bz_size = 0;
+   char* out = NULL;
+   char* large_string = NULL;
+   size_t large_len = 65536;
+   const char* pattern = "{\"server\":\"primary\",\"action\":\"backup\",\"status\":\"ok\"}\n";
+   size_t pattern_len = strlen(pattern);
+   size_t pos = 0;
+
+   /* Normal round-trip */
+   MCTF_ASSERT_INT_EQ(pgmoneta_bzip2_string("Hello pgmoneta bzip2 compression", &bz, &bz_size), 0, cleanup, "bzip2 compression failed");
+   MCTF_ASSERT_PTR_NONNULL(bz, cleanup, "compressed buffer is NULL");
+   MCTF_ASSERT(bz_size > 0, cleanup, "compressed size must be positive");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_bunzip2_string(bz, bz_size, &out), 0, cleanup, "bunzip2 decompression failed");
+   MCTF_ASSERT_PTR_NONNULL(out, cleanup, "decompressed output is NULL");
+   MCTF_ASSERT_STR_EQ(out, "Hello pgmoneta bzip2 compression", cleanup, "decompressed string mismatch");
+   free(out);
+   out = NULL;
+   free(bz);
+   bz = NULL;
+
+   /* High compression ratio requiring buffer expansion (ratio > 20x) */
+   large_string = malloc(large_len + 1);
+   MCTF_ASSERT_PTR_NONNULL(large_string, cleanup, "allocation for large test string failed");
+   while (pos + pattern_len <= large_len)
+   {
+      memcpy(large_string + pos, pattern, pattern_len);
+      pos += pattern_len;
+   }
+   large_string[pos] = '\0';
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_bzip2_string(large_string, &bz, &bz_size), 0, cleanup, "bzip2 compression of large payload failed");
+   MCTF_ASSERT_PTR_NONNULL(bz, cleanup, "compressed buffer is NULL");
+   /* Compression ratio should be high: 64KB repetitive text compresses to < 1KB */
+   MCTF_ASSERT(bz_size * 20 < pos, cleanup, "compression ratio must exceed 20:1 to test buffer expansion");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_bunzip2_string(bz, bz_size, &out), 0, cleanup, "bunzip2 on high-ratio stream failed");
+   MCTF_ASSERT_PTR_NONNULL(out, cleanup, "decompressed output is NULL");
+   MCTF_ASSERT_STR_EQ(out, large_string, cleanup, "high-ratio decompressed content mismatch");
+
+cleanup:
+   free(out);
+   free(bz);
+   free(large_string);
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_compression_bzip2_string_invalid_and_null)
+{
+   unsigned char* bz = NULL;
+   size_t bz_size = 0;
+   char* out = NULL;
+   unsigned char invalid_buf[4] = {0x00, 0x01, 0x02, 0x03};
+
+   /* Parameter validation */
+   MCTF_ASSERT_INT_EQ(pgmoneta_bzip2_string(NULL, &bz, &bz_size), 1, cleanup, "NULL input string to bzip2 must fail");
+   MCTF_ASSERT_INT_EQ(pgmoneta_bzip2_string("test", NULL, &bz_size), 1, cleanup, "NULL output buffer pointer to bzip2 must fail");
+   MCTF_ASSERT_INT_EQ(pgmoneta_bzip2_string("test", &bz, NULL), 1, cleanup, "NULL buffer size pointer to bzip2 must fail");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_bunzip2_string(NULL, 0, &out), 1, cleanup, "NULL buffer must fail");
+   MCTF_ASSERT_PTR_NULL(out, cleanup, "out should remain NULL on NULL buffer");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_bunzip2_string((unsigned char*)"BZh9", 0, &out), 1, cleanup, "zero-length input must fail");
+   MCTF_ASSERT_PTR_NULL(out, cleanup, "out should remain NULL on zero-length input");
+
+   /* Invalid compressed stream */
+   MCTF_ASSERT_INT_EQ(pgmoneta_bunzip2_string(invalid_buf, sizeof(invalid_buf), &out), 1, cleanup, "corrupted bzip2 stream must fail");
+   MCTF_ASSERT_PTR_NULL(out, cleanup, "out should remain NULL on corrupted stream");
+
+cleanup:
+   free(out);
+   free(bz);
+   MCTF_FINISH();
+}

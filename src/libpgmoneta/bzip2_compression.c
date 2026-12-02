@@ -41,6 +41,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -621,8 +622,28 @@ pgmoneta_bzip2_string(char* s, unsigned char** buffer, size_t* buffer_size)
    unsigned int dest_len;
    int bzip2_err;
 
+   if (buffer != NULL)
+   {
+      *buffer = NULL;
+   }
+   if (buffer_size != NULL)
+   {
+      *buffer_size = 0;
+   }
+
+   if (s == NULL || buffer == NULL || buffer_size == NULL)
+   {
+      return 1;
+   }
+
    source_len = strlen(s);
-   dest_len = source_len + (source_len * 0.01) + 600;
+   if (source_len > (size_t)UINT_MAX - (size_t)(source_len * 0.01) - 600)
+   {
+      pgmoneta_log_error("Bzip2: Source string too large");
+      return 1;
+   }
+
+   dest_len = (unsigned int)(source_len + (source_len * 0.01) + 600);
 
    *buffer = (unsigned char*)malloc(dest_len);
    if (!*buffer)
@@ -631,11 +652,12 @@ pgmoneta_bzip2_string(char* s, unsigned char** buffer, size_t* buffer_size)
       return 1;
    }
 
-   bzip2_err = BZ2_bzBuffToBuffCompress((char*)(*buffer), &dest_len, s, source_len, 9, 0, 0);
+   bzip2_err = BZ2_bzBuffToBuffCompress((char*)(*buffer), &dest_len, s, (unsigned int)source_len, 9, 0, 0);
    if (bzip2_err != BZ_OK)
    {
       pgmoneta_log_error("Bzip2: Compress failed");
       free(*buffer);
+      *buffer = NULL;
       return 1;
    }
 
@@ -647,36 +669,101 @@ int
 pgmoneta_bunzip2_string(unsigned char* compressed_buffer, size_t compressed_size, char** output_string)
 {
    int bzip2_err = 0;
-   size_t size = compressed_size * 10 * 2;
+   bz_stream stream;
+   bool initialized = false;
    char* o = NULL;
+   char* new_o = NULL;
+   size_t capacity;
+   size_t total_out = 0;
 
-   *output_string = NULL;
+   if (output_string != NULL)
+   {
+      *output_string = NULL;
+   }
 
-   o = (char*)malloc(size);
+   if (compressed_buffer == NULL || compressed_size == 0 || compressed_size > UINT_MAX || output_string == NULL)
+   {
+      return 1;
+   }
+
+   memset(&stream, 0, sizeof(stream));
+   stream.next_in = (char*)compressed_buffer;
+   stream.avail_in = (unsigned int)compressed_size;
+
+   if (BZ2_bzDecompressInit(&stream, 0, 0) != BZ_OK)
+   {
+      pgmoneta_log_error("Bzip2: Decompress init failed");
+      goto error;
+   }
+   initialized = true;
+
+   capacity = compressed_size < (SIZE_MAX / 4) ? compressed_size * 4 : compressed_size;
+   if (capacity < 8192)
+   {
+      capacity = 8192;
+   }
+
+   o = (char*)malloc(capacity + 1);
    if (o == NULL)
    {
       pgmoneta_log_error("Bzip2: Allocation failed");
       goto error;
    }
 
-   memset(o, 0, size);
-
-   bzip2_err = BZ2_bzBuffToBuffDecompress(o, (unsigned int*)&size, (char*)compressed_buffer, compressed_size, 0, 0);
-
-   if (bzip2_err != BZ_OK)
+   while (true)
    {
-      pgmoneta_log_error("Bzip2: Decompress failed");
-      goto error;
+      size_t avail = capacity - total_out;
+      stream.next_out = o + total_out;
+      stream.avail_out = avail > UINT_MAX ? UINT_MAX : (unsigned int)avail;
+
+      bzip2_err = BZ2_bzDecompress(&stream);
+      total_out = ((size_t)stream.total_out_hi32 << 32) | stream.total_out_lo32;
+
+      if (bzip2_err == BZ_STREAM_END)
+      {
+         break;
+      }
+      if (bzip2_err != BZ_OK)
+      {
+         pgmoneta_log_error("Bzip2: Decompress failed");
+         goto error;
+      }
+
+      if (stream.avail_out == 0)
+      {
+         if (capacity >= SIZE_MAX - 1)
+         {
+            pgmoneta_log_error("Bzip2: Decompression buffer exceeded maximum capacity");
+            goto error;
+         }
+         capacity = capacity > (SIZE_MAX - 1) / 2 ? SIZE_MAX - 1 : capacity * 2;
+         new_o = (char*)realloc(o, capacity + 1);
+         if (new_o == NULL)
+         {
+            pgmoneta_log_error("Bzip2: Allocation failed");
+            goto error;
+         }
+         o = new_o;
+      }
+      else if (stream.avail_in == 0)
+      {
+         pgmoneta_log_error("Bzip2: Decompress failed");
+         goto error;
+      }
    }
 
+   o[total_out] = '\0';
+   BZ2_bzDecompressEnd(&stream);
    *output_string = o;
 
    return 0;
 
 error:
-
+   if (initialized)
+   {
+      BZ2_bzDecompressEnd(&stream);
+   }
    free(o);
-
    return 1;
 }
 
