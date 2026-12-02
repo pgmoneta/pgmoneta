@@ -1246,7 +1246,16 @@ migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* ba
          pgmoneta_log_error("Failed to decrypt %s to %s", source_file_path, target_file_path);
          goto error;
       }
-      if (pgmoneta_decompress_file(workspace_file_path, target_file_path, manifest->compression, NULL))
+      if (manifest->compression == COMPRESSION_NONE)
+      {
+         if (pgmoneta_copy_file(workspace_file_path, target_file_path, NULL))
+         {
+            pgmoneta_log_error("Failed to copy %s -> %s", workspace_file_path, target_file_path);
+            goto error;
+         }
+         pgmoneta_delete_file(workspace_file_path, NULL);
+      }
+      else if (pgmoneta_decompress_file(workspace_file_path, target_file_path, manifest->compression, NULL))
       {
          pgmoneta_log_error("Failed to decompress %s -> %s", workspace_file_path, target_file_path);
          goto error;
@@ -1469,16 +1478,19 @@ extract_wal_segments(char* password, char* source_dir, char* target_dir)
       path = pgmoneta_format_and_append(path, "%s%s", source_dir, entry->d_name);
       target_path = pgmoneta_format_and_append(target_path, "%s%s", target_dir, entry->d_name);
 
-      if (!stat(path, &statbuf))
+      if (stat(path, &statbuf) || !S_ISREG(statbuf.st_mode))
       {
-         if (S_ISREG(statbuf.st_mode))
-         {
-            if (extract_wal_file_info(entry->d_name, &seg_name, &compression))
-            {
-               pgmoneta_log_error("Failed to extract WAL file info from %s", entry->d_name);
-               goto error;
-            }
-         }
+         free(path);
+         free(target_path);
+         path = NULL;
+         target_path = NULL;
+         continue;
+      }
+
+      if (extract_wal_file_info(entry->d_name, &seg_name, &compression))
+      {
+         pgmoneta_log_error("Failed to extract WAL file info from %s", entry->d_name);
+         goto error;
       }
 
       final_path = pgmoneta_format_and_append(final_path, "%s%s", target_dir, seg_name);
@@ -1494,7 +1506,15 @@ extract_wal_segments(char* password, char* source_dir, char* target_dir)
          goto error;
       }
 
-      if (pgmoneta_decompress_file(target_path, final_path, compression, NULL))
+      if (compression == COMPRESSION_NONE)
+      {
+         if (pgmoneta_move_file(target_path, final_path))
+         {
+            pgmoneta_log_error("Failed to move %s to %s", target_path, final_path);
+            goto error;
+         }
+      }
+      else if (pgmoneta_decompress_file(target_path, final_path, compression, NULL))
       {
          pgmoneta_log_error("Failed to decompress %s to %s, compression mode %d", target_path, final_path, compression);
          goto error;
