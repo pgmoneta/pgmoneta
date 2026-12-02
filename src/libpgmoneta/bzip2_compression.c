@@ -677,44 +677,100 @@ int
 pgmoneta_bunzip2_string(unsigned char* compressed_buffer, size_t compressed_size, char** output_string)
 {
    int bzip2_err = 0;
-   size_t size = compressed_size * 10 * 2;
+   bz_stream stream;
+   bool initialized = false;
    char* o = NULL;
+   char* new_o = NULL;
+   size_t capacity;
+   size_t total_out = 0;
 
    if (output_string != NULL)
    {
       *output_string = NULL;
    }
-
-   if (compressed_buffer == NULL || compressed_size == 0 || output_string == NULL)
+   if (compressed_buffer == NULL || compressed_size == 0 || compressed_size > UINT_MAX || output_string == NULL)
    {
       return 1;
    }
 
-   o = (char*)malloc(size);
+   memset(&stream, 0, sizeof(stream));
+   stream.next_in = (char*)compressed_buffer;
+   stream.avail_in = (unsigned int)compressed_size;
+
+   if (BZ2_bzDecompressInit(&stream, 0, 0) != BZ_OK)
+   {
+      pgmoneta_log_error("Bzip2: Decompress init failed");
+      goto error;
+   }
+   initialized = true;
+
+   capacity = compressed_size < (SIZE_MAX / 4) ? compressed_size * 4 : compressed_size;
+   if (capacity < 8192)
+   {
+      capacity = 8192;
+   }
+
+   o = (char*)malloc(capacity + 1);
    if (o == NULL)
    {
       pgmoneta_log_error("Bzip2: Allocation failed");
       goto error;
    }
 
-   memset(o, 0, size);
-
-   bzip2_err = BZ2_bzBuffToBuffDecompress(o, (unsigned int*)&size, (char*)compressed_buffer, compressed_size, 0, 0);
-
-   if (bzip2_err != BZ_OK)
+   while (true)
    {
-      pgmoneta_log_error("Bzip2: Decompress failed");
-      goto error;
+      size_t avail = capacity - total_out;
+      stream.next_out = o + total_out;
+      stream.avail_out = avail > UINT_MAX ? UINT_MAX : (unsigned int)avail;
+
+      bzip2_err = BZ2_bzDecompress(&stream);
+      total_out = ((size_t)stream.total_out_hi32 << 32) | stream.total_out_lo32;
+
+      if (bzip2_err == BZ_STREAM_END)
+      {
+         break;
+      }
+      if (bzip2_err != BZ_OK)
+      {
+         pgmoneta_log_error("Bzip2: Decompress failed");
+         goto error;
+      }
+
+      if (stream.avail_out == 0)
+      {
+         if (capacity >= SIZE_MAX - 1)
+         {
+            pgmoneta_log_error("Bzip2: Decompression buffer exceeded maximum capacity");
+            goto error;
+         }
+         capacity = capacity > (SIZE_MAX - 1) / 2 ? SIZE_MAX - 1 : capacity * 2;
+         new_o = (char*)realloc(o, capacity + 1);
+         if (new_o == NULL)
+         {
+            pgmoneta_log_error("Bzip2: Allocation failed");
+            goto error;
+         }
+         o = new_o;
+      }
+      else if (stream.avail_in == 0)
+      {
+         pgmoneta_log_error("Bzip2: Decompress failed");
+         goto error;
+      }
    }
 
+   o[total_out] = '\0';
+   BZ2_bzDecompressEnd(&stream);
    *output_string = o;
 
    return 0;
 
 error:
-
+   if (initialized)
+   {
+      BZ2_bzDecompressEnd(&stream);
+   }
    free(o);
-
    return 1;
 }
 
