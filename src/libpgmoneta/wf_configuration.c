@@ -170,7 +170,7 @@ configuration_execute(char* name __attribute__((unused)), struct art* nodes)
       data_directory = pgmoneta_append_char(data_directory, '/');
    }
 
-   /* PG14-16 incremental writes plain files and generates the manifest from data/ */
+   /* PG15-16 incremental writes plain files and generates the manifest from data/ */
    if (!plain && pgmoneta_deque_create(false, &files))
    {
       pgmoneta_log_warn("Configuration: Unable to track the configuration files for %s", config->common.servers[server].name);

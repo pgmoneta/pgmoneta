@@ -358,7 +358,6 @@ pgmoneta_create_standby_status_update_message(int64_t received, int64_t flushed,
 
 /**
  * Create a base backup message
- * @param server_version The version of the PostgreSQL server to backup
  * @param incremental If the backup is incremental
  * @param label The label of the backup
  * @param include_wal The indication of whether to also include WAL
@@ -369,7 +368,7 @@ pgmoneta_create_standby_status_update_message(int64_t received, int64_t flushed,
  * @return 0 upon success, otherwise 1
  */
 int
-pgmoneta_create_base_backup_message(int server_version, bool incremental, char* label, bool include_wal,
+pgmoneta_create_base_backup_message(bool incremental, char* label, bool include_wal,
                                     int max_rate,
                                     int compression, int compression_level, bool progress,
                                     struct message** msg);
@@ -378,11 +377,10 @@ pgmoneta_create_base_backup_message(int server_version, bool incremental, char* 
  * Create a replication slot
  * @param create_slot_name The name of the slot
  * @param msg The resulting message
- * @param version The server version
  * @return 0 upon success, otherwise 1
  */
 int
-pgmoneta_create_replication_slot_message(char* create_slot_name, struct message** msg, int version);
+pgmoneta_create_replication_slot_message(char* create_slot_name, struct message** msg);
 
 /**
  * Create a message to search if a replication slot exists
@@ -530,18 +528,6 @@ pgmoneta_consume_copy_stream_end(struct stream_buffer* buffer, struct message* m
  */
 int
 pgmoneta_consume_data_row_messages(int srv, SSL* ssl, int socket, struct stream_buffer* buffer, struct query_response** response);
-
-/**
- * Receive manifest file from the copy stream and write to disk
- * @param srv The server
- * @param ssl The SSL structure
- * @param socket The socket
- * @param buffer The stream buffer
- * @param basedir The base directory for the manifest
- * @return 0 upon success, otherwise 1
- */
-int
-pgmoneta_receive_manifest_file(int srv, SSL* ssl, int socket, struct stream_buffer* buffer, char* basedir);
 
 /**
  * Receive extra file from the server side

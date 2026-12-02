@@ -755,7 +755,7 @@ usage() {
    echo " -t, --test NAME     Run only tests matching NAME"
    echo " -m, --module NAME   Run all tests in module NAME"
    echo " -i, --integration   Run only the storage-engine integration tests (all backends)"
-   echo "Note: TEST_PG_VERSION selects the PostgreSQL version (14, 15, 16, 17, 18 or 19; default 17)"
+   echo "Note: TEST_PG_VERSION selects the PostgreSQL version (15, 16, 17, 18 or 19; default 17)"
    echo "Note: PGMONETA_TEST_PORT overrides the default container port (6432)"
    echo "Note: PGMONETA_TEST_REPLICA_PORT overrides the default replica container port (primary port + 1)"
    echo "Examples:"

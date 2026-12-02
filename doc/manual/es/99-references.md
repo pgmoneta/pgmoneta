@@ -49,8 +49,6 @@
 
 [sample]: https://github.com/pgmoneta/pgmoneta/blob/main/doc/etc/pgmoneta.conf
 
-[D106]: https://github.com/postgres/postgres/commit/c6b92041d38512a4176ed76ad06f713d2e6c01a8
-[D10D]: https://github.com/postgres/postgres/commit/08aa89b326261b669648df97d4f2a6edba22d26a
 [D110]: https://github.com/postgres/postgres/commit/8b1dccd37c71ed2ff016294d8f9053a32b02b19e
 [D113]: https://github.com/postgres/postgres/commit/6af1793954e8c5e753af83c3edb37ed3267dd179
 [D116]: https://github.com/postgres/postgres/commit/402b586d0a9caae9412d25fcf1b91dae45375833

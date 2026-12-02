@@ -82,24 +82,6 @@ struct item_id_data
 };
 
 /**
- * @struct xl_btree_metadata_v13
- * @brief Represents the btree metadata for version 13.
- *
- * This data structure is used to store metadata about a btree for version 13.
- */
-struct xl_btree_metadata_v13
-{
-   uint32_t version;                    /**< Version number. */
-   block_number root;                   /**< Block number of the root. */
-   uint32_t level;                      /**< Level of the btree. */
-   block_number fastroot;               /**< Fast root block number. */
-   uint32_t fastlevel;                  /**< Fast root level. */
-   transaction_id oldest_btpo_xact;     /**< Oldest B-tree page transaction. */
-   double last_cleanup_num_heap_tuples; /**< Number of heap tuples after last cleanup. */
-   bool allequalimage;                  /**< All equal image flag. */
-};
-
-/**
  * @struct xl_btree_metadata_v14
  * @brief Represents the btree metadata for version 14.
  *
@@ -118,7 +100,7 @@ struct xl_btree_metadata_v14
 
 /**
  * @struct xl_btree_metadata
- * @brief A wrapper struct that holds either version 13 or 14 of btree metadata.
+ * @brief A wrapper struct that holds the versioned btree metadata.
  *
  * This structure provides methods to parse and format the metadata.
  */
@@ -128,7 +110,6 @@ struct xl_btree_metadata
    char* (*format)(struct xl_btree_metadata* wrapper, char* buf); /**< Pointer to format function.*/
    union
    {
-      struct xl_btree_metadata_v13 v13; /**< Version 13 of btree metadata.*/
       struct xl_btree_metadata_v14 v14; /**< Version 14 of btree metadata.*/
    } data;                              /**< Union of version-specific metadata.*/
 };
@@ -186,20 +167,6 @@ struct xl_btree_dedup
 };
 
 /**
- * @struct xl_btree_reuse_page_v13
- * @brief Represents a reused page in a B-tree index for version 13.
- *
- * This structure contains information about a reused B-tree page,
- * specifically for PostgreSQL version 13.
- */
-struct xl_btree_reuse_page_v13
-{
-   struct rel_file_node node;         /**< Identifier for a specific relation. */
-   block_number block;                /**< Block number being reused. */
-   transaction_id latest_removed_xid; /**< Transaction ID of the latest removed full transaction. */
-};
-
-/**
  * @struct xl_btree_reuse_page_v15
  * @brief Represents a reused page in a B-tree index for version 15.
  *
@@ -240,7 +207,6 @@ struct xl_btree_reuse_page
    char* (*format)(struct xl_btree_reuse_page* wrapper, char* buf); /**< Function pointer to format the structure.*/
    union
    {
-      struct xl_btree_reuse_page_v13 v13; /**< Version 13 of xl_btree_reuse_page.*/
       struct xl_btree_reuse_page_v15 v15; /**< Version 15 of xl_btree_reuse_page.*/
       struct xl_btree_reuse_page_v16 v16; /**< Version 16 of xl_btree_reuse_page.*/
    } data;                                /**< Union of version-specific xl_btree_reuse_page structures.*/
@@ -261,18 +227,6 @@ struct xl_btree_vacuum
 {
    uint16_t ndeleted; /**< Number of deleted tuples */
    uint16_t nupdated; /**< Number of updated tuples */
-};
-
-/**
- * @struct xl_btree_delete_v13
- * @brief Represents the deletion of btree entries in version 15.
- *
- * This data structure is used for storing the deletion information in btree index logs.
- */
-struct xl_btree_delete_v13
-{
-   transaction_id latest_removed_xid; /**< The latest transaction ID removed by this operation. */
-   uint32_t ndeleted;                 /**< Number of deleted tuples. */
 };
 
 /**
@@ -322,7 +276,6 @@ struct xl_btree_delete
    char* (*format)(struct xl_btree_delete* wrapper, char* buf); /**< Function pointer to format the structure. */
    union
    {
-      struct xl_btree_delete_v13 v13; /**< Version 13 of the structure. */
       struct xl_btree_delete_v15 v15; /**< Version 15 of the structure. */
       struct xl_btree_delete_v16 v16; /**< Version 16 of the structure. */
    } data;                            /**< Union of version-specific structures. */
@@ -366,23 +319,6 @@ struct xl_btree_mark_page_halfdead
 };
 
 /**
- * @struct xl_btree_unlink_page_v13
- * @brief Represents the structure for version 13 of xl_btree_unlink_page.
- *
- * This structure holds information needed to handle a page unlink operation
- * in B-Tree for version 13.
- */
-struct xl_btree_unlink_page_v13
-{
-   block_number leftsib;      /**< Target block's left sibling, if any. */
-   block_number rightsib;     /**< Target block's right sibling. */
-   block_number leafleftsib;  /**< Left sibling of the leaf page. */
-   block_number leafrightsib; /**< Right sibling of the leaf page. */
-   block_number topparent;    /**< Next child down in the branch. */
-   transaction_id btpo_xact;  /**< Value of btpo.xact for use in recovery. */
-};
-
-/**
  * @struct xl_btree_unlink_page_v14
  * @brief Represents the structure for version 14 of xl_btree_unlink_page.
  *
@@ -416,7 +352,6 @@ struct xl_btree_unlink_page
    char* (*format)(struct xl_btree_unlink_page* wrapper, char* buf); /**< Function to format the record as a string.*/
    union
    {
-      struct xl_btree_unlink_page_v13 v13; /**< Version 13 of the structure.*/
       struct xl_btree_unlink_page_v14 v14; /**< Version 14 of the structure.*/
    } data;                                 /**< Union of version-specific structures.*/
 };
@@ -446,14 +381,6 @@ struct xl_btree_newroot
 struct xl_btree_reuse_page* pgmoneta_wal_create_xl_btree_reuse_page(void);
 
 /**
- * Parses a version 13 xl_btree_reuse_page record.
- *
- * @param wrapper Pointer to the wrapper structure.
- * @param rec The raw record data to be parsed.
- */
-void pgmoneta_wal_parse_xl_btree_reuse_page_v13(struct xl_btree_reuse_page* wrapper, void* rec);
-
-/**
  * Parses a version 15 xl_btree_reuse_page record.
  *
  * @param wrapper Pointer to the wrapper structure.
@@ -468,15 +395,6 @@ void pgmoneta_wal_parse_xl_btree_reuse_page_v15(struct xl_btree_reuse_page* wrap
  * @param rec The raw record data to be parsed.
  */
 void pgmoneta_wal_parse_xl_btree_reuse_page_v16(struct xl_btree_reuse_page* wrapper, void* rec);
-
-/**
- * Formats a version 13 xl_btree_reuse_page record.
- *
- * @param wrapper Pointer to the wrapper structure.
- * @param buf The buffer where the formatted string will be stored.
- * @return A pointer to the formatted string.
- */
-char* pgmoneta_wal_format_xl_btree_reuse_page_v13(struct xl_btree_reuse_page* wrapper, char* buf);
 
 /**
  * Formats a version 15 xl_btree_reuse_page record.
@@ -497,14 +415,6 @@ char* pgmoneta_wal_format_xl_btree_reuse_page_v15(struct xl_btree_reuse_page* wr
 char* pgmoneta_wal_format_xl_btree_reuse_page_v16(struct xl_btree_reuse_page* wrapper, char* buf);
 
 /**
- * Parses the v13 version of xl_btree_delete.
- *
- * @param wrapper The wrapper structure.
- * @param rec The raw record to parse.
- */
-void pgmoneta_wal_parse_xl_btree_delete_v13(struct xl_btree_delete* wrapper, void* rec);
-
-/**
  * Parses the v15 version of xl_btree_delete.
  *
  * @param wrapper The wrapper structure.
@@ -519,15 +429,6 @@ void pgmoneta_wal_parse_xl_btree_delete_v15(struct xl_btree_delete* wrapper, voi
  * @param rec The raw record to parse.
  */
 void pgmoneta_wal_parse_xl_btree_delete_v16(struct xl_btree_delete* wrapper, void* rec);
-
-/**
- * Formats the v13 version of xl_btree_delete into a string.
- *
- * @param wrapper The wrapper structure.
- * @param buf The buffer to store the formatted string.
- * @return A pointer to the formatted string.
- */
-char* pgmoneta_wal_format_xl_btree_delete_v13(struct xl_btree_delete* wrapper, char* buf);
 
 /**
  * Formats the v15 version of xl_btree_delete into a string.
@@ -555,29 +456,12 @@ char* pgmoneta_wal_format_xl_btree_delete_v16(struct xl_btree_delete* wrapper, c
 struct xl_btree_metadata* pgmoneta_wal_create_xl_btree_metadata(void);
 
 /**
- * Parses a version 13 xl_btree_metadata record.
- *
- * @param wrapper The wrapper containing the metadata.
- * @param rec The raw record to parse.
- */
-void pgmoneta_wal_parse_xl_btree_metadata_v13(struct xl_btree_metadata* wrapper, char* rec);
-
-/**
  * Parses a version 14 xl_btree_metadata record.
  *
  * @param wrapper The wrapper containing the metadata.
  * @param rec The raw record to parse.
  */
 void pgmoneta_wal_parse_xl_btree_metadata_v14(struct xl_btree_metadata* wrapper, char* rec);
-
-/**
- * Formats a version 13 xl_btree_metadata record as a string.
- *
- * @param wrapper The wrapper containing the metadata.
- * @param buf The buffer to write the formatted string.
- * @return A pointer to the buffer with the formatted string.
- */
-char* pgmoneta_wal_format_xl_btree_metadata_v13(struct xl_btree_metadata* wrapper, char* buf);
 
 /**
  * Formats a version 14 xl_btree_metadata record as a string.
@@ -589,29 +473,12 @@ char* pgmoneta_wal_format_xl_btree_metadata_v13(struct xl_btree_metadata* wrappe
 char* pgmoneta_wal_format_xl_btree_metadata_v14(struct xl_btree_metadata* wrapper, char* buf);
 
 /**
- * Parses a version 13 xl_btree_unlink_page record.
- *
- * @param wrapper The wrapper struct.
- * @param rec The record to parse.
- */
-void pgmoneta_wal_parse_xl_btree_unlink_page_v13(struct xl_btree_unlink_page* wrapper, void* rec);
-
-/**
  * Parses a version 14 xl_btree_unlink_page record.
  *
  * @param wrapper The wrapper struct.
  * @param rec The record to parse.
  */
 void pgmoneta_wal_parse_xl_btree_unlink_page_v14(struct xl_btree_unlink_page* wrapper, void* rec);
-
-/**
- * Formats a version 13 xl_btree_unlink_page record into a string.
- *
- * @param wrapper The wrapper struct.
- * @param buf The buffer to store the formatted string.
- * @return A pointer to the formatted string.
- */
-char* pgmoneta_wal_format_xl_btree_unlink_page_v13(struct xl_btree_unlink_page* wrapper, char* buf);
 
 /**
  * Formats a version 14 xl_btree_unlink_page record into a string.

@@ -239,7 +239,7 @@ basebackup_execute(char* name __attribute__((unused)), struct art* nodes)
 
    progress_enabled = (server >= 0 && pgmoneta_is_progress_enabled(server));
 
-   pgmoneta_create_base_backup_message(config->common.servers[server].version, false, tag, true,
+   pgmoneta_create_base_backup_message(false, tag, true,
                                        max_rate,
                                        config->compression_type, config->compression_level,
                                        progress_enabled, &basebackup_msg);
@@ -268,39 +268,19 @@ basebackup_execute(char* name __attribute__((unused)), struct art* nodes)
 
    pgmoneta_mkdir(backup_base);
 
-   if (config->common.servers[server].version < 15)
+   if (pgmoneta_receive_archive_stream(server, ssl, socket, buffer, backup_base, tablespaces))
    {
-      if (pgmoneta_receive_archive_files(server, ssl, socket, buffer, backup_base, tablespaces))
+      pgmoneta_log_error("Backup: Could not backup %s", config->common.servers[server].name);
+
+      backup->valid = VALID_FALSE;
+      pgmoneta_snprintf(backup->label, sizeof(backup->label), "%s", label);
+      if (pgmoneta_save_info(server_backup, backup))
       {
-         pgmoneta_log_error("Backup: Could not backup %s", config->common.servers[server].name);
-
-         backup->valid = VALID_FALSE;
-         pgmoneta_snprintf(backup->label, sizeof(backup->label), "%s", label);
-         if (pgmoneta_save_info(server_backup, backup))
-         {
-            pgmoneta_log_error("Backup: Could not save backup %s", label);
-            goto error;
-         }
-
+         pgmoneta_log_error("Backup: Could not save backup %s", label);
          goto error;
       }
-   }
-   else
-   {
-      if (pgmoneta_receive_archive_stream(server, ssl, socket, buffer, backup_base, tablespaces))
-      {
-         pgmoneta_log_error("Backup: Could not backup %s", config->common.servers[server].name);
 
-         backup->valid = VALID_FALSE;
-         pgmoneta_snprintf(backup->label, sizeof(backup->label), "%s", label);
-         if (pgmoneta_save_info(server_backup, backup))
-         {
-            pgmoneta_log_error("Backup: Could not save backup %s", label);
-            goto error;
-         }
-
-         goto error;
-      }
+      goto error;
    }
 
    // Receive the final result set, which contains the WAL ending point
