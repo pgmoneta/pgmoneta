@@ -5747,6 +5747,9 @@ pgmoneta_backtrace_string(char** s)
    void* bt[1024];
    char* log_str = NULL;
    size_t bt_size;
+#if defined(HAVE_OSX)
+   char** symbols = NULL;
+#endif
 
    *s = NULL;
 
@@ -5758,6 +5761,7 @@ pgmoneta_backtrace_string(char** s)
 
    log_str = pgmoneta_append(log_str, "Backtrace:\n");
 
+#if defined(HAVE_LINUX)
    // the first element is ___interceptor_backtrace, so we skip it
    for (size_t i = 1; i < bt_size; i++)
    {
@@ -5866,6 +5870,28 @@ pgmoneta_backtrace_string(char** s)
          }
       }
    }
+#elif defined(HAVE_OSX)
+   // calculate_offset() needs /proc/self/maps, so let the system resolve the symbols
+   symbols = backtrace_symbols(bt, bt_size);
+   if (symbols == NULL)
+   {
+      goto error;
+   }
+
+   // the first element is this function, so we skip it
+   for (size_t i = 1; i < bt_size; i++)
+   {
+      log_str = pgmoneta_append(log_str, symbols[i]);
+      log_str = pgmoneta_append(log_str, "\n");
+
+      if (strstr(symbols[i], " main + ") != NULL)
+      {
+         break;
+      }
+   }
+
+   free(symbols);
+#endif
 
    *s = log_str;
 
