@@ -1682,6 +1682,9 @@ enhance_description(char* record_desc, uint8_t rmid, uint8_t info)
             case XLOG_RUNNING_XACTS:
                operation_desc = pgmoneta_format_and_append(NULL, "RUNNING_XACTS %s", record_desc);
                break;
+            case XLOG_INVALIDATIONS:
+               operation_desc = pgmoneta_format_and_append(NULL, "INVALIDATIONS %s", record_desc);
+               break;
             default:
                pgmoneta_copy_string(record_desc, &operation_desc);
                break;
@@ -1741,6 +1744,68 @@ enhance_description(char* record_desc, uint8_t rmid, uint8_t info)
                {
                   pgmoneta_copy_string(record_desc, &operation_desc);
                }
+               break;
+            default:
+               pgmoneta_copy_string(record_desc, &operation_desc);
+               break;
+         }
+         break;
+      }
+      case RM_HEAP2_ID:
+      {
+         uint8_t heap2_info = info & ~XLR_INFO_MASK;
+         char* name = NULL;
+
+         switch (heap2_info & XLOG_HEAP_OPMASK)
+         {
+            case XLOG_HEAP2_REWRITE:
+               name = "REWRITE";
+               break;
+            case XLOG_HEAP2_PRUNE_ON_ACCESS:
+               name = server_config->version >= 17 ? "PRUNE_ON_ACCESS" : "PRUNE";
+               break;
+            case XLOG_HEAP2_PRUNE_VACUUM_SCAN:
+               name = server_config->version >= 17 ? "PRUNE_VACUUM_SCAN" : "VACUUM";
+               break;
+            case XLOG_HEAP2_PRUNE_VACUUM_CLEANUP:
+               name = server_config->version >= 17 ? "PRUNE_VACUUM_CLEANUP" : "FREEZE_PAGE";
+               break;
+            case XLOG_HEAP2_VISIBLE:
+               name = "VISIBLE";
+               break;
+            case XLOG_HEAP2_MULTI_INSERT:
+               name = (heap2_info & XLOG_HEAP_INIT_PAGE) ? "MULTI_INSERT+INIT" : "MULTI_INSERT";
+               break;
+            case XLOG_HEAP2_LOCK_UPDATED:
+               name = "LOCK_UPDATED";
+               break;
+            case XLOG_HEAP2_NEW_CID:
+               name = "NEW_CID";
+               break;
+            default:
+               break;
+         }
+
+         if (name != NULL)
+         {
+            operation_desc = pgmoneta_format_and_append(NULL, "%s %s", name, record_desc);
+         }
+         else
+         {
+            pgmoneta_copy_string(record_desc, &operation_desc);
+         }
+         break;
+      }
+      case RM_SMGR_ID:
+      {
+         uint8_t smgr_info = info & ~XLR_INFO_MASK;
+         switch (smgr_info)
+         {
+            case XLOG_SMGR_CREATE:
+               operation_desc = pgmoneta_format_and_append(NULL, "CREATE %s", record_desc);
+               break;
+            case XLOG_SMGR_TRUNCATE:
+               operation_desc = pgmoneta_format_and_append(NULL, "TRUNCATE %s", record_desc);
                break;
             default:
                pgmoneta_copy_string(record_desc, &operation_desc);
