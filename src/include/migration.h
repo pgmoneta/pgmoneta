@@ -33,28 +33,34 @@
 extern "C" {
 #endif
 
+#include <stdbool.h>
+
 /**
  * Migrate backups from other tools to pgmoneta
  * @param backup_id The source backup ID
  * @param server The server
  * @param workspace The workspace directory
+ * @param dry_run Only check that the backup can be migrated, write nothing
  * @return 0 on success, otherwise 1
  */
 int
-pgmoneta_migrate(char* backup_id, char* server, char* workspace);
+pgmoneta_migrate(char* backup_id, char* server, char* workspace, bool dry_run);
 
 /**
- * Migrate backups from pgbackrest
+ * Migrate backups from pgbackrest. Backups and WAL that are already in the
+ * target base directory are never changed, and a failed migration removes
+ * only what it wrote
  * @param source_data_dir The source backup data directory
  * @param source_wal_dir The source WAL directory
  * @param target_base_dir The target base directory
  * @param backup_id The source backup ID
  * @param server The server
  * @param workspace The workspace directory
- * @return 0 on success, otherwise 1 
+ * @param dry_run Only check that the backup can be migrated, write nothing
+ * @return 0 on success, otherwise 1
  */
 int
-pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* target_base_dir, char* backup_id, char* server, char* workspace);
+pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* target_base_dir, char* backup_id, char* server, char* workspace, bool dry_run);
 
 #ifdef __cplusplus
 }
