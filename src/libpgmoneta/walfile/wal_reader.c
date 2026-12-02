@@ -68,7 +68,7 @@ pgmoneta_wal_get_current_magic(void)
    return current_wal_magic;
 }
 
-static int decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlog_record* record, uint32_t block_size, uint16_t magic_value, xlog_rec_ptr lsn);
+static int decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlog_record* record, uint32_t block_size, xlog_rec_ptr lsn);
 static void record_json(struct decoded_xlog_record* record, uint16_t magic_value, struct xid_timestamp_map* xid_ts_map, struct value** value);
 static bool get_record_block_tag_extended(struct decoded_xlog_record* pRecord, int id, struct rel_file_locator* pLocator, enum fork_number* pNumber, block_number* pInt, buffer* pVoid);
 static int magic_value_to_postgres_version(uint16_t magic_value);
@@ -76,8 +76,8 @@ static int compare_xid_timestamp_entries(struct value* a, struct value* b);
 static void xid_timestamp_entry_destroy(uintptr_t data);
 static void pgmoneta_xid_timestamp_map_sort(struct xid_timestamp_map* map);
 static int add_xid_and_subxacts_to_map(transaction_id main_xid, transaction_id* subxacts, int nsubxacts, timestamp_tz timestamp, struct xid_timestamp_map* map);
-static int process_commit_record(struct xl_xact_commit* xlrec, uint8_t xl_info, transaction_id xid, bool use_v15_parser, struct xid_timestamp_map* map);
-static int process_abort_record(struct xl_xact_abort* xlrec, uint8_t xl_info, transaction_id xid, bool use_v15_parser, struct xid_timestamp_map* map);
+static int process_commit_record(struct xl_xact_commit* xlrec, uint8_t xl_info, transaction_id xid, struct xid_timestamp_map* map);
+static int process_abort_record(struct xl_xact_abort* xlrec, uint8_t xl_info, transaction_id xid, struct xid_timestamp_map* map);
 
 static bool is_included(char* rm, struct deque* rms, uint64_t s_lsn, uint64_t start_lsn, uint64_t e_lsn, uint64_t end_lsn,
                         uint32_t xid, struct deque* xids, char** included_objects, char* rm_desc, uint32_t xl_info, rmgr_id rm_id);
@@ -87,7 +87,6 @@ static bool xlog_record_get_block_tag(struct decoded_xlog_record* record, int bl
                                       block_number* blkno);
 
 static bool summarize_xlog_record(uint8_t info);
-static void summarize_xact_record_l15(struct decoded_xlog_record* record, block_ref_table* brt);
 static void summarize_xact_record_ge15(struct decoded_xlog_record* record, block_ref_table* brt);
 static void summarize_smgr_record(struct decoded_xlog_record* record, block_ref_table* brt);
 static void summarize_dbase_record(struct decoded_xlog_record* record, block_ref_table* brt);
@@ -180,11 +179,6 @@ log_abandoned_record(xlog_rec_ptr lsn, uint16_t xlp_info, int pg_version, char* 
 bool
 is_bimg_apply(uint8_t bimg_info)
 {
-   int BKPIMAGE_APPLY = 0x04;
-   if (server_config->version >= 15)
-   {
-      BKPIMAGE_APPLY = 0x02;
-   }
    return (bimg_info & BKPIMAGE_APPLY) != 0;
 }
 
@@ -213,16 +207,9 @@ magic_value_to_postgres_version(uint16_t magic_value)
 }
 
 bool
-pgmoneta_wal_is_bkp_image_compressed(uint16_t magic_value, uint8_t bimg_info)
+pgmoneta_wal_is_bkp_image_compressed(uint8_t bimg_info)
 {
-   if (magic_value_to_postgres_version(magic_value) >= 15)
-   {
-      return (bimg_info & (BKPIMAGE_COMPRESS_PGLZ | BKPIMAGE_COMPRESS_LZ4 | BKPIMAGE_COMPRESS_ZSTD)) != 0;
-   }
-   else
-   {
-      return ((bimg_info & BKPIMAGE_IS_COMPRESSED) != 0);
-   }
+   return (bimg_info & (BKPIMAGE_COMPRESS_PGLZ | BKPIMAGE_COMPRESS_LZ4 | BKPIMAGE_COMPRESS_ZSTD)) != 0;
 }
 
 static inline int
@@ -444,6 +431,13 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
       pgmoneta_log_error("Invalid PostgreSQL WAL magic number: 0x%04X in file %s",
                          long_header->std.xlp_magic, path);
 
+      goto error;
+   }
+
+   if (pg_version < POSTGRESQL_MIN_VERSION)
+   {
+      pgmoneta_log_error("PostgreSQL %d WAL is not supported in file %s; pgmoneta requires PostgreSQL %d or later",
+                         pg_version, path, POSTGRESQL_MIN_VERSION);
       goto error;
    }
 
@@ -919,7 +913,7 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
          goto error;
       }
 
-      if (decode_xlog_record(buffer, decoded, record, wal_file->long_phd->xlp_xlog_blcksz, wal_file->long_phd->std.xlp_magic, lsn))
+      if (decode_xlog_record(buffer, decoded, record, wal_file->long_phd->xlp_xlog_blcksz, lsn))
       {
          goto error;
       }
@@ -1002,7 +996,7 @@ error:
 }
 
 static int
-decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlog_record* record, uint32_t block_size, uint16_t magic_value, xlog_rec_ptr lsn)
+decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlog_record* record, uint32_t block_size, xlog_rec_ptr lsn)
 {
 #define COPY_HEADER_FIELD(_dst, _size) \
    do                                  \
@@ -1116,7 +1110,7 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
 
             blk->apply_image = is_bimg_apply(blk->bimg_info);
 
-            if (pgmoneta_wal_is_bkp_image_compressed(magic_value, blk->bimg_info))
+            if (pgmoneta_wal_is_bkp_image_compressed(blk->bimg_info))
             {
                if (blk->bimg_info & BKPIMAGE_HAS_HOLE)
                {
@@ -1163,7 +1157,7 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
             /*
              * Cross-check that bimg_len < BLCKSZ if it is compressed.
              */
-            if (pgmoneta_wal_is_bkp_image_compressed(magic_value, blk->bimg_info) &&
+            if (pgmoneta_wal_is_bkp_image_compressed(blk->bimg_info) &&
                 blk->bimg_len == block_size)
             {
                pgmoneta_log_fatal("BKPIMAGE_COMPRESSED set, but block image length %u at %X/%X",
@@ -1176,7 +1170,7 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
              * set nor COMPRESSED().
              */
             if (!(blk->bimg_info & BKPIMAGE_HAS_HOLE) &&
-                !pgmoneta_wal_is_bkp_image_compressed(magic_value, blk->bimg_info) &&
+                !pgmoneta_wal_is_bkp_image_compressed(blk->bimg_info) &&
                 blk->bimg_len != block_size)
             {
                pgmoneta_log_fatal(
@@ -1350,7 +1344,7 @@ get_record_length(struct decoded_xlog_record* record, uint32_t* rec_len, uint32_
 }
 
 char*
-get_record_block_ref_info(char* buf, struct decoded_xlog_record* record, bool pretty, bool detailed_format, uint32_t* fpi_len, uint16_t magic_value)
+get_record_block_ref_info(char* buf, struct decoded_xlog_record* record, bool pretty, bool detailed_format, uint32_t* fpi_len, uint16_t magic_value __attribute__((unused)))
 {
    int block_id;
 
@@ -1421,7 +1415,7 @@ get_record_block_ref_info(char* buf, struct decoded_xlog_record* record, bool pr
                *fpi_len += record->blocks[block_id].bimg_len;
             }
 
-            if (pgmoneta_wal_is_bkp_image_compressed(magic_value, bimg_info))
+            if (pgmoneta_wal_is_bkp_image_compressed(bimg_info))
             {
                char* method;
 
@@ -2119,14 +2113,7 @@ pgmoneta_wal_record_summary(struct decoded_xlog_record* record, uint64_t start_l
    {
       /* Special handling for WAL records with RM_XACT_ID. */
       case 1:
-         if (server_config->version >= 15)
-         {
-            summarize_xact_record_ge15(record, brt);
-         }
-         else
-         {
-            summarize_xact_record_l15(record, brt);
-         }
+         summarize_xact_record_ge15(record, brt);
          break;
       /* Special handling for WAL records with RM_SMGR_ID. */
       case 2:
@@ -2427,65 +2414,6 @@ summarize_xlog_record(uint8_t info)
    return false;
 }
 
-/* summarize an xact record for postgres versions less than 15 */
-static void
-summarize_xact_record_l15(struct decoded_xlog_record* record, block_ref_table* brt)
-{
-   uint8_t info;
-   char* rec = NULL;
-   uint8_t xact_info;
-   struct rel_file_locator rlocator;
-
-   info = XLOG_REC_GET_INFO(record) & ~XLR_INFO_MASK;
-   rec = XLOG_REC_GET_DATA(record);
-   xact_info = info & XLOG_XACT_OPMASK;
-
-   if (xact_info == XLOG_XACT_COMMIT || xact_info == XLOG_XACT_COMMIT_PREPARED)
-   {
-      struct xl_xact_commit* xlrec = (struct xl_xact_commit*)rec;
-
-      struct xl_xact_parsed_commit_v14 parsed;
-      pgmoneta_wal_parse_commit_record_l15(info, xlrec, &parsed);
-      for (int i = 0; i < parsed.nrels; ++i)
-      {
-         enum fork_number forknum;
-         rlocator.spcOid = parsed.xnodes[i].spcNode;
-         rlocator.dbOid = parsed.xnodes[i].dbNode;
-         rlocator.relNumber = parsed.xnodes[i].relNode;
-
-         for (forknum = 0; forknum <= INIT_FORKNUM; ++forknum)
-         {
-            if (forknum != FSM_FORKNUM)
-            {
-               pgmoneta_brt_set_limit_block(brt, &rlocator, forknum, 0);
-            }
-         }
-      }
-   }
-   else if (xact_info == XLOG_XACT_ABORT || xact_info == XLOG_XACT_ABORT_PREPARED)
-   {
-      struct xl_xact_abort* xlrec = (struct xl_xact_abort*)rec;
-
-      struct xl_xact_parsed_abort_v14 parsed;
-      pgmoneta_wal_parse_abort_record_l15(info, xlrec, &parsed);
-      for (int i = 0; i < parsed.nrels; ++i)
-      {
-         enum fork_number forknum;
-         rlocator.spcOid = parsed.xnodes[i].spcNode;
-         rlocator.dbOid = parsed.xnodes[i].dbNode;
-         rlocator.relNumber = parsed.xnodes[i].relNode;
-
-         for (forknum = 0; forknum <= INIT_FORKNUM; ++forknum)
-         {
-            if (forknum != FSM_FORKNUM)
-            {
-               pgmoneta_brt_set_limit_block(brt, &rlocator, forknum, 0);
-            }
-         }
-      }
-   }
-}
-
 /* summarize an xact record for postgres versions greater than or equal to 15 */
 static void
 summarize_xact_record_ge15(struct decoded_xlog_record* record, block_ref_table* brt)
@@ -2702,7 +2630,7 @@ xlog_record_get_block_tag(struct decoded_xlog_record* record, int block_id,
 }
 
 char*
-pgmoneta_wal_encode_xlog_record(struct decoded_xlog_record* decoded, uint16_t magic_value, char* buffer)
+pgmoneta_wal_encode_xlog_record(struct decoded_xlog_record* decoded, uint16_t magic_value __attribute__((unused)), char* buffer)
 {
    uint32_t total_length = 0;
    uint8_t block_id = 0;
@@ -2755,7 +2683,7 @@ pgmoneta_wal_encode_xlog_record(struct decoded_xlog_record* decoded, uint16_t ma
          total_length += sizeof(uint16_t);
          total_length += sizeof(uint8_t);
 
-         if (pgmoneta_wal_is_bkp_image_compressed(magic_value, blk->bimg_info))
+         if (pgmoneta_wal_is_bkp_image_compressed(blk->bimg_info))
          {
             if (blk->bimg_info & BKPIMAGE_HAS_HOLE)
             {
@@ -2880,7 +2808,7 @@ pgmoneta_wal_encode_xlog_record(struct decoded_xlog_record* decoded, uint16_t ma
          memcpy(ptr, &bimg_info, sizeof(uint8_t));
          ptr += sizeof(uint8_t);
 
-         if (pgmoneta_wal_is_bkp_image_compressed(magic_value, blk->bimg_info))
+         if (pgmoneta_wal_is_bkp_image_compressed(blk->bimg_info))
          {
             if (blk->bimg_info & BKPIMAGE_HAS_HOLE)
             {
@@ -3146,38 +3074,22 @@ xid_timestamp_entry_destroy(uintptr_t data)
 
 static int
 process_commit_record(struct xl_xact_commit* xlrec, uint8_t xl_info, transaction_id xid,
-                      bool use_v15_parser, struct xid_timestamp_map* map)
+                      struct xid_timestamp_map* map)
 {
-   if (use_v15_parser)
-   {
-      struct xl_xact_parsed_commit_v15 parsed;
-      pgmoneta_wal_parse_commit_record_ge15(xl_info, xlrec, &parsed);
-      return add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
-   }
-   else
-   {
-      struct xl_xact_parsed_commit_v14 parsed;
-      pgmoneta_wal_parse_commit_record_l15(xl_info, xlrec, &parsed);
-      return add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
-   }
+   struct xl_xact_parsed_commit_v15 parsed;
+
+   pgmoneta_wal_parse_commit_record_ge15(xl_info, xlrec, &parsed);
+   return add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
 }
 
 static int
 process_abort_record(struct xl_xact_abort* xlrec, uint8_t xl_info, transaction_id xid,
-                     bool use_v15_parser, struct xid_timestamp_map* map)
+                     struct xid_timestamp_map* map)
 {
-   if (use_v15_parser)
-   {
-      struct xl_xact_parsed_abort_v15 parsed;
-      pgmoneta_wal_parse_abort_record_ge15(xl_info, xlrec, &parsed);
-      return add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
-   }
-   else
-   {
-      struct xl_xact_parsed_abort_v14 parsed;
-      pgmoneta_wal_parse_abort_record_l15(xl_info, xlrec, &parsed);
-      return add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
-   }
+   struct xl_xact_parsed_abort_v15 parsed;
+
+   pgmoneta_wal_parse_abort_record_ge15(xl_info, xlrec, &parsed);
+   return add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
 }
 
 static int
@@ -3238,12 +3150,10 @@ pgmoneta_process_xid_timestamp(struct decoded_xlog_record* record, struct xid_ti
 
    if (op == XLOG_XACT_COMMIT || op == XLOG_XACT_ABORT)
    {
-      bool use_v15_parser = (server_config == NULL || server_config->version == 0 || server_config->version >= 15);
-
       if (op == XLOG_XACT_COMMIT)
       {
          struct xl_xact_commit* xlrec = (struct xl_xact_commit*)record->main_data;
-         if (process_commit_record(xlrec, record->header.xl_info, xid, use_v15_parser, map))
+         if (process_commit_record(xlrec, record->header.xl_info, xid, map))
          {
             return 1;
          }
@@ -3251,7 +3161,7 @@ pgmoneta_process_xid_timestamp(struct decoded_xlog_record* record, struct xid_ti
       else /* XLOG_XACT_ABORT */
       {
          struct xl_xact_abort* xlrec = (struct xl_xact_abort*)record->main_data;
-         if (process_abort_record(xlrec, record->header.xl_info, xid, use_v15_parser, map))
+         if (process_abort_record(xlrec, record->header.xl_info, xid, map))
          {
             return 1;
          }

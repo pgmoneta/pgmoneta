@@ -169,6 +169,13 @@ pgmoneta_wal(int srv, char** argv)
       goto error;
    }
 
+   if (config->common.servers[srv].version > 0 && config->common.servers[srv].version < POSTGRESQL_MIN_VERSION)
+   {
+      pgmoneta_log_error("PostgreSQL %d is not supported for server %s; pgmoneta requires PostgreSQL %d or later",
+                         config->common.servers[srv].version, config->common.servers[srv].name, POSTGRESQL_MIN_VERSION);
+      goto error;
+   }
+
    usr = -1;
    for (int i = 0; usr == -1 && i < config->common.number_of_users; i++)
    {
@@ -299,22 +306,17 @@ pgmoneta_wal(int srv, char** argv)
    }
    else
    {
-      read_replication = (config->common.servers[srv].version >= 15) ? 1 : 0;
-
       // query the replication slot to get the starting LSN and timeline ID
-      if (read_replication)
+      if (wal_read_replication_slot(ssl, socket,
+                                    config->common.servers[srv].wal_slot,
+                                    config->common.servers[srv].name,
+                                    segsize, &high32, &low32, &timeline))
       {
-         if (wal_read_replication_slot(ssl, socket,
-                                       config->common.servers[srv].wal_slot,
-                                       config->common.servers[srv].name,
-                                       segsize, &high32, &low32, &timeline))
-         {
-            read_replication = 0; // Fallback if not PostgreSQL 15+
-         }
-         else
-         {
-            start_source = WAL_START_SLOT;
-         }
+         read_replication = 0;
+      }
+      else
+      {
+         start_source = WAL_START_SLOT;
       }
 
       // use current xlogpos as last resort

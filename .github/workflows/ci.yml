@@ -116,17 +116,8 @@ jobs:
       matrix:
         compiler: [gcc, clang]
         build_type: [Debug, Release]
-        pg_version: [14, 15, 16, 17, 18, 19]
+        pg_version: [15, 16, 17, 18, 19]
         exclude:
-          - pg_version: 14
-            compiler: gcc
-            build_type: Debug
-          - pg_version: 14
-            compiler: gcc
-            build_type: Release
-          - pg_version: 14
-            compiler: clang
-            build_type: Release
           - pg_version: 15
             compiler: gcc
             build_type: Debug

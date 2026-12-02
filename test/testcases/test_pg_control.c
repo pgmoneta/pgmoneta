@@ -54,23 +54,22 @@ MCTF_TEST(test_pg_control_page_layout_per_version)
    uint32_t relseg_size = 0;
    uint32_t checksum_version = 0;
 
-   /* The versions sharing the v13 member. */
-   enum control_file_version shared[] = {
-      CONTROL_FILE_V13, CONTROL_FILE_V14, CONTROL_FILE_V15, CONTROL_FILE_V16};
+   /* The versions sharing the v15 member. */
+   enum control_file_version shared[] = {CONTROL_FILE_V15, CONTROL_FILE_V16};
 
    for (size_t i = 0; i < sizeof(shared) / sizeof(shared[0]); i++)
    {
       memset(&cd, 0, sizeof(cd));
       cd.version = shared[i];
-      cd.data.v13.blcksz = 8192;
-      cd.data.v13.relseg_size = 131072;
-      cd.data.v13.data_checksum_version = 1;
+      cd.data.v15.blcksz = 8192;
+      cd.data.v15.relseg_size = 131072;
+      cd.data.v15.data_checksum_version = 1;
 
       pgmoneta_control_data_page_layout(&cd, &blcksz, &relseg_size, &checksum_version);
 
-      MCTF_ASSERT_INT_EQ(blcksz, 8192, cleanup, "wrong block size for a v13 layout");
-      MCTF_ASSERT_INT_EQ(relseg_size, 131072, cleanup, "wrong segment size for a v13 layout");
-      MCTF_ASSERT_INT_EQ(checksum_version, 1, cleanup, "wrong checksum version for a v13 layout");
+      MCTF_ASSERT_INT_EQ(blcksz, 8192, cleanup, "wrong block size for a v15 layout");
+      MCTF_ASSERT_INT_EQ(relseg_size, 131072, cleanup, "wrong segment size for a v15 layout");
+      MCTF_ASSERT_INT_EQ(checksum_version, 1, cleanup, "wrong checksum version for a v15 layout");
    }
 
    memset(&cd, 0, sizeof(cd));
@@ -141,8 +140,8 @@ MCTF_TEST(test_pg_control_page_layout_accepts_null)
    uint32_t blcksz = 0;
 
    memset(&cd, 0, sizeof(cd));
-   cd.version = CONTROL_FILE_V13;
-   cd.data.v13.blcksz = 8192;
+   cd.version = CONTROL_FILE_V15;
+   cd.data.v15.blcksz = 8192;
 
    pgmoneta_control_data_page_layout(&cd, &blcksz, NULL, NULL);
    MCTF_ASSERT_INT_EQ(blcksz, 8192, cleanup, "wrong block size when the rest were not wanted");
@@ -156,38 +155,38 @@ cleanup:
 
 /*
  * The accessor dispatches on version because the union has a member per
- * version. Versions 13 through 18 happen to put the geometry fields in the
+ * version. Versions 15 through 18 happen to put the geometry fields in the
  * same place. PostgreSQL 19's enlarged checkpoint copy moves them, so this
  * test ensures the version dispatch is materially required for beta4.
  */
 MCTF_TEST(test_pg_control_layouts_still_coincide)
 {
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, blcksz),
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, blcksz),
                       offsetof(struct control_file_data_v17, blcksz), cleanup,
-                      "blcksz moved between v13 and v17");
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, blcksz),
+                      "blcksz moved between v15 and v17");
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, blcksz),
                       offsetof(struct control_file_data_v18, blcksz), cleanup,
-                      "blcksz moved between v13 and v18");
+                      "blcksz moved between v15 and v18");
 
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, relseg_size),
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, relseg_size),
                       offsetof(struct control_file_data_v17, relseg_size), cleanup,
-                      "relseg_size moved between v13 and v17");
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, relseg_size),
+                      "relseg_size moved between v15 and v17");
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, relseg_size),
                       offsetof(struct control_file_data_v18, relseg_size), cleanup,
-                      "relseg_size moved between v13 and v18");
+                      "relseg_size moved between v15 and v18");
 
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, data_checksum_version),
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, data_checksum_version),
                       offsetof(struct control_file_data_v17, data_checksum_version), cleanup,
-                      "data_checksum_version moved between v13 and v17");
-   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v13, data_checksum_version),
+                      "data_checksum_version moved between v15 and v17");
+   MCTF_ASSERT_INT_EQ(offsetof(struct control_file_data_v15, data_checksum_version),
                       offsetof(struct control_file_data_v18, data_checksum_version), cleanup,
-                      "data_checksum_version moved between v13 and v18");
+                      "data_checksum_version moved between v15 and v18");
 
-   MCTF_ASSERT(offsetof(struct control_file_data_v13, blcksz) !=
+   MCTF_ASSERT(offsetof(struct control_file_data_v15, blcksz) !=
                   offsetof(struct control_file_data_v19, blcksz),
                cleanup,
                "blcksz should move in the v19 beta4 layout");
-   MCTF_ASSERT(offsetof(struct control_file_data_v13, data_checksum_version) !=
+   MCTF_ASSERT(offsetof(struct control_file_data_v15, data_checksum_version) !=
                   offsetof(struct control_file_data_v19, data_checksum_version),
                cleanup,
                "data_checksum_version should move in the v19 beta4 layout");

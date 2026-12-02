@@ -397,21 +397,21 @@ En el archivo header `rmgr.h`, los resource managers se declaran como un enum, c
 
 Cada resource manager implementa la función `rm_desc`, que proporciona una descripción del tipo de record asociado con ese resource manager. En el futuro, serán extendidos para implementar la función `rm_redo` que aplica los cambios a otro servidor.
 
-**Soportando varias estructuras WAL en versiones de PostgreSQL 13 a 19**
+**Soportando varias estructuras WAL en versiones de PostgreSQL 15 a 19**
 
-La estructura WAL ha evolucionado a través de las versiones de PostgreSQL 13 a 19, requiriendo un manejo diferente para cada versión. Para acomodar estas diferencias, hemos implementado un enfoque basado en wrappers, como el factory pattern, para manejar estructuras WAL variables.
+La estructura WAL ha evolucionado a través de las versiones de PostgreSQL 15 a 19, requiriendo un manejo diferente para cada versión. Para acomodar estas diferencias, hemos implementado un enfoque basado en wrappers, como el factory pattern, para manejar estructuras WAL variables.
 
 **Soporte para PostgreSQL 19**: pgmoneta soporta el formato oficial de WAL de PostgreSQL 19, identificado por el magic `0xD122`. Los valores magic de WAL de PostgreSQL 19 exclusivos de desarrollo no están soportados.
 
 Abajo están los commit hashes para los magic values oficialmente soportados en cada versión de PostgreSQL:
 
-1. PostgreSQL 13 - [0xD106][D106]
-2. PostgreSQL 14 - [0xD10D][D10D]
-3. PostgreSQL 15 - [0xD110][D110]
-4. PostgreSQL 16 - [0xD113][D113]
-5. PostgreSQL 17 - [0xD116][D116]
-6. PostgreSQL 18 - [0xD118][D118]
-7. PostgreSQL 19 - [0xD122][D122]
+1. PostgreSQL 15 - [0xD110][D110]
+2. PostgreSQL 16 - [0xD113][D113]
+3. PostgreSQL 17 - [0xD116][D116]
+4. PostgreSQL 18 - [0xD118][D118]
+5. PostgreSQL 19 - [0xD122][D122]
+
+El WAL de PostgreSQL 13 (`0xD106`) y 14 (`0xD10D`) se rechaza con un error indicando que la versión no está soportada.
 
 
 `xl_end_of_recovery` es un ejemplo de cómo manejamos diferentes versiones de estructuras con un wrapper struct y el factory pattern.

@@ -55,7 +55,7 @@ extern "C" {
 #define PGMONETA_HOMEPAGE            "https://pgmoneta.github.io/"
 #define PGMONETA_ISSUES              "https://github.com/pgmoneta/pgmoneta/issues"
 
-#define POSTGRESQL_MIN_VERSION       13
+#define POSTGRESQL_MIN_VERSION       15
 
 #define MAIN_UDS                     ".s.pgmoneta"
 

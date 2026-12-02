@@ -108,9 +108,9 @@ pgmoneta_fips_server(SSL* ssl, int socket, int server, bool* status)
 
       *status = pgmoneta_compare_string(current->data[0], "t");
    }
-   else if (config->common.servers[server].version >= 14)
+   else
    {
-      /* PostgreSQL 14-17: Use pgmoneta_ext_fips() from pgmoneta_ext extension */
+      /* PostgreSQL 15-17: Use pgmoneta_ext_fips() from pgmoneta_ext extension */
       if (!pgmoneta_extension_is_installed(server, "pgmoneta_ext"))
       {
          goto done;

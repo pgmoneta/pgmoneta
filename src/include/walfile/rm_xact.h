@@ -257,30 +257,6 @@ struct xl_xact_abort
 };
 
 /**
- * @struct xl_xact_prepare_v14
- * @brief Represents the prepared transaction record (version 14).
- *
- * This data record is used for the XLOG_XACT_PREPARE operation in version 14.
- */
-struct xl_xact_prepare_v14
-{
-   uint32_t magic;                /**< Format identifier. */
-   uint32_t total_len;            /**< Actual file length. */
-   transaction_id xid;            /**< Original transaction XID. */
-   oid database;                  /**< OID of the database it was in. */
-   timestamp_tz prepared_at;      /**< Time of preparation. */
-   oid owner;                     /**< User running the transaction. */
-   int32_t nsubxacts;             /**< Number of following subxact XIDs. */
-   int32_t ncommitrels;           /**< Number of delete-on-commit rels. */
-   int32_t nabortrels;            /**< Number of delete-on-abort rels. */
-   int32_t ninvalmsgs;            /**< Number of cache invalidation messages. */
-   bool initfileinval;            /**< Does relcache init file need invalidation? */
-   uint16_t gidlen;               /**< Length of the GID - GID follows the header. */
-   xlog_rec_ptr origin_lsn;       /**< LSN of this record at origin node. */
-   timestamp_tz origin_timestamp; /**< Time of prepare at origin node. */
-};
-
-/**
  * @struct xl_xact_prepare_v15
  * @brief Represents the prepared transaction record (version 15).
  *
@@ -318,44 +294,9 @@ struct xl_xact_prepare
    char* (*format)(struct xl_xact_prepare* wrapper, char* rec, char* buf); /**< Formatting function. */
    union
    {
-      struct xl_xact_prepare_v14 v14; /**< Version 14 structure. */
       struct xl_xact_prepare_v15 v15; /**< Version 15 structure. */
    } data;                            /**< Union holding different structure versions. */
 };
-
-/**
- * @struct xl_xact_parsed_commit_v14
- * @brief Represents a parsed commit record from version 14.
- *
- * This structure holds details of a parsed commit operation in the transaction log.
- */
-struct xl_xact_parsed_commit_v14
-{
-   timestamp_tz xact_time; /**< Transaction commit timestamp. */
-   uint32_t xinfo;         /**< Additional commit info flags. */
-
-   oid db_id; /**< Database ID for the transaction. */
-   oid ts_id; /**< Tablespace ID for the transaction. */
-
-   int nsubxacts;            /**< Number of subtransactions. */
-   transaction_id* subxacts; /**< Array of subtransaction IDs. */
-
-   int nrels;                    /**< Number of relations involved. */
-   struct rel_file_node* xnodes; /**< Array of relation file nodes. */
-
-   int nmsgs;                               /**< Number of invalidation messages. */
-   union shared_invalidation_message* msgs; /**< Array of invalidation messages. */
-
-   transaction_id twophase_xid;      /**< 2PC transaction ID. */
-   char twophase_gid[GIDSIZE];       /**< Global ID for 2PC. */
-   int nabortrels;                   /**< Number of relations aborted in 2PC. */
-   struct rel_file_node* abortnodes; /**< Array of aborted relation file nodes. */
-
-   xlog_rec_ptr origin_lsn;       /**< Log sequence number of the origin. */
-   timestamp_tz origin_timestamp; /**< Timestamp of the origin. */
-};
-
-typedef struct xl_xact_parsed_commit_v14 xl_xact_parsed_prepare_v14;
 
 /**
  * @struct xl_xact_parsed_commit_v15
@@ -393,7 +334,7 @@ typedef struct xl_xact_parsed_commit_v15 xl_xact_parsed_prepare_v15;
  * @struct xl_xact_parsed_commit
  * @brief Wrapper structure for different versions of parsed commit records.
  *
- * This structure encapsulates version 14 and version 15 commit records.
+ * This structure encapsulates the versioned commit records.
  */
 struct xl_xact_parsed_commit
 {
@@ -401,31 +342,8 @@ struct xl_xact_parsed_commit
    char* (*format)(struct xl_xact_parsed_commit* wrapper, char* rec, char* buf); /**< Formatting function pointer. */
    union
    {
-      struct xl_xact_parsed_commit_v14 v14; /**< Parsed commit record for version 14. */
       struct xl_xact_parsed_commit_v15 v15; /**< Parsed commit record for version 15. */
    } data;                                  /**< Union of parsed commit records. */
-};
-
-/**
- * @struct xl_xact_parsed_abort_v14
- * @brief Represents a parsed abort transaction in PostgreSQL (v14).
- *
- * This structure is used to store parsed transaction abort data for version 14.
- */
-struct xl_xact_parsed_abort_v14
-{
-   timestamp_tz xact_time;        /**< Transaction commit timestamp. */
-   uint32_t xinfo;                /**< Additional info flags. */
-   oid dbId;                      /**< Database OID. */
-   oid tsId;                      /**< Tablespace OID. */
-   int nsubxacts;                 /**< Number of subtransactions. */
-   transaction_id* subxacts;      /**< Array of subtransaction IDs. */
-   int nrels;                     /**< Number of relations involved. */
-   struct rel_file_node* xnodes;  /**< Array of relation file nodes. */
-   transaction_id twophase_xid;   /**< Two-phase transaction ID. */
-   char twophase_gid[GIDSIZE];    /**< Two-phase transaction GID. */
-   xlog_rec_ptr origin_lsn;       /**< Replication origin LSN. */
-   timestamp_tz origin_timestamp; /**< Replication origin timestamp. */
 };
 
 /**
@@ -457,7 +375,7 @@ struct xl_xact_parsed_abort_v15
  * @brief Wrapper for handling different versions of parsed abort transactions.
  *
  * This structure provides a union for handling different versions of
- * the parsed abort transaction data (v14 and v15).
+ * the parsed abort transaction data.
  */
 struct xl_xact_parsed_abort
 {
@@ -465,7 +383,6 @@ struct xl_xact_parsed_abort
    char* (*format)(struct xl_xact_parsed_abort* wrapper, char* rec, char* buf); /**< Format function pointer. */
    union
    {
-      struct xl_xact_parsed_abort_v14 v14; /**< Parsed abort transaction data for version 14. */
       struct xl_xact_parsed_abort_v15 v15; /**< Parsed abort transaction data for version 15. */
    } data;                                 /**< Union of parsed abort transaction data. */
 };
@@ -481,15 +398,6 @@ char*
 pgmoneta_wal_xact_desc(char* buf, struct decoded_xlog_record* record);
 
 /**
- * Parses a version 14 xl_xact_prepare record.
- *
- * @param wrapper The xl_xact_prepare wrapper.
- * @param rec The record data to parse.
- */
-void
-pgmoneta_wal_parse_xl_xact_prepare_v14(struct xl_xact_prepare* wrapper, void* rec);
-
-/**
  * Parses a version 15 xl_xact_prepare record.
  *
  * @param wrapper The xl_xact_prepare wrapper.
@@ -497,16 +405,6 @@ pgmoneta_wal_parse_xl_xact_prepare_v14(struct xl_xact_prepare* wrapper, void* re
  */
 void
 pgmoneta_wal_parse_xl_xact_prepare_v15(struct xl_xact_prepare* wrapper, void* rec);
-
-/**
- * Formats a version 14 xl_xact_prepare record into a buffer.
- *
- * @param wrapper The xl_xact_prepare wrapper.
- * @param buf The buffer to store the formatted result.
- * @return The formatted buffer.
- */
-char*
-pgmoneta_wal_format_xl_xact_prepare_v14(struct xl_xact_prepare* wrapper, char* rec, char* buf);
 
 /**
  * Formats a version 15 xl_xact_prepare record into a buffer.
@@ -527,15 +425,6 @@ struct xl_xact_parsed_commit*
 pgmoneta_wal_create_xact_parsed_commit(void);
 
 /**
- * Parses a commit record for version 14.
- *
- * @param wrapper The commit wrapper structure to populate.
- * @param rec The raw commit record to parse.
- */
-void
-pgmoneta_wal_parse_xact_commit_v14(struct xl_xact_parsed_commit* wrapper, void* rec);
-
-/**
  * Parses a commit record for version 15.
  *
  * @param wrapper The commit wrapper structure to populate.
@@ -543,16 +432,6 @@ pgmoneta_wal_parse_xact_commit_v14(struct xl_xact_parsed_commit* wrapper, void* 
  */
 void
 pgmoneta_wal_parse_xact_commit_v15(struct xl_xact_parsed_commit* wrapper, void* rec);
-
-/**
- * Parses a commit record for versions less than 15
- *
- * @param info The additional information inside the record
- * @param xlrec The main data of the record
- * @param parsed [out] The parsed contents
- */
-void
-pgmoneta_wal_parse_commit_record_l15(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xact_parsed_commit_v14* parsed);
 
 /**
  * Parses a commit record for versions greater than or equal to 15
@@ -563,16 +442,6 @@ pgmoneta_wal_parse_commit_record_l15(uint8_t info, struct xl_xact_commit* xlrec,
  */
 void
 pgmoneta_wal_parse_commit_record_ge15(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xact_parsed_commit_v15* parsed);
-
-/**
- * Formats a commit record for version 14 into a human-readable string.
- *
- * @param wrapper The commit wrapper structure to format.
- * @param buf The buffer to store the formatted string.
- * @return A pointer to the buffer containing the formatted string.
- */
-char*
-pgmoneta_wal_format_xact_commit_v14(struct xl_xact_parsed_commit* wrapper, char* rec, char* buf);
 
 /**
  * Formats a commit record for version 15 into a human-readable string.
@@ -597,19 +466,6 @@ struct xl_xact_parsed_abort*
 pgmoneta_wal_create_xl_xact_parsed_abort(void);
 
 /**
- * Parse a transaction abort record (v14).
- *
- * This function parses the transaction abort record for version 14 of the
- * WAL and stores the parsed information in the provided xl_xact_parsed_abort
- * structure.
- *
- * @param wrapper Pointer to the xl_xact_parsed_abort structure where the parsed data will be stored.
- * @param rec Pointer to the raw WAL record to be parsed.
- */
-void
-pgmoneta_wal_parse_xl_xact_parsed_abort_v14(struct xl_xact_parsed_abort* wrapper, void* rec);
-
-/**
  * Parse a transaction abort record (v15).
  *
  * This function parses the transaction abort record for version 15 of the
@@ -623,16 +479,6 @@ void
 pgmoneta_wal_parse_xl_xact_parsed_abort_v15(struct xl_xact_parsed_abort* wrapper, void* rec);
 
 /**
- * Parses a abort record for versions less than 15
- *
- * @param info The additional information inside the record
- * @param xlrec The main data of the record
- * @param parsed [out] The parsed contents
- */
-void
-pgmoneta_wal_parse_abort_record_l15(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact_parsed_abort_v14* parsed);
-
-/**
  * Parses a abort record for versions greater than equal to 15
  *
  * @param info The additional information inside the record
@@ -641,20 +487,6 @@ pgmoneta_wal_parse_abort_record_l15(uint8_t info, struct xl_xact_abort* xlrec, s
  */
 void
 pgmoneta_wal_parse_abort_record_ge15(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact_parsed_abort_v15* parsed);
-
-/**
- * Format a transaction abort record (v14) as a string.
- *
- * This function formats the parsed transaction abort record for version 14
- * of the WAL into a human-readable string and stores it in the provided buffer.
- *
- * @param wrapper Pointer to the xl_xact_parsed_abort structure containing the parsed data.
- * @param rec Pointer to the raw WAL record.
- * @param buf Buffer where the formatted string will be stored.
- * @return Pointer to the formatted string.
- */
-char*
-pgmoneta_wal_format_xl_xact_parsed_abort_v14(struct xl_xact_parsed_abort* wrapper, char* rec, char* buf);
 
 /**
  * Format a transaction abort record (v15) as a string.
