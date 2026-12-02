@@ -117,6 +117,7 @@ struct wal_record_ui
    char timestamp[64];
    char description[512];
    char hex_data[512];
+   bool partial;
    bool verified;
    char verification_status[64];
    struct decoded_xlog_record* record; /* Pointer to actual record */
@@ -1014,6 +1015,20 @@ get_simple_record_description(struct decoded_xlog_record* record, uint16_t magic
    return final_desc;
 }
 
+/* Partial placeholders have no initialized decoded fields except partial. */
+static void
+wal_init_partial_record(struct wal_record_ui* rec_ui, struct decoded_xlog_record* record)
+{
+   memset(rec_ui, 0, sizeof(*rec_ui));
+   rec_ui->record = record;
+   rec_ui->partial = true;
+   pgmoneta_snprintf(rec_ui->rmgr, sizeof(rec_ui->rmgr), "Partial");
+   pgmoneta_snprintf(rec_ui->description, sizeof(rec_ui->description),
+                     "Incomplete WAL record: continuation data unavailable");
+   pgmoneta_snprintf(rec_ui->hex_data, sizeof(rec_ui->hex_data), "Unavailable");
+   pgmoneta_snprintf(rec_ui->verification_status, sizeof(rec_ui->verification_status), "Unavailable");
+}
+
 /**
  * Load WAL records from file and prepare for UI display
  * 
@@ -1097,7 +1112,7 @@ wal_interactive_load_records(struct ui_state* state, char* wal_filename)
       struct decoded_xlog_record* record =
          (struct decoded_xlog_record*)iter->value->data;
 
-      if (record == NULL || record->partial)
+      if (record == NULL)
       {
          continue;
       }
@@ -1119,6 +1134,14 @@ wal_interactive_load_records(struct ui_state* state, char* wal_filename)
       }
 
       struct wal_record_ui* rec_ui = &state->records[state->record_count];
+
+      if (record->partial)
+      {
+         wal_init_partial_record(rec_ui, record);
+         state->record_count++;
+         continue;
+      }
+      rec_ui->partial = false;
 
       /* Get resource manager name */
       const char* rmgr_name = pgmoneta_rmgr_get_name(record->header.xl_rmid);
@@ -1236,6 +1259,11 @@ wal_interactive_load_records(struct ui_state* state, char* wal_filename)
 
    for (size_t i = 0; i < state->record_count; i++)
    {
+      if (state->records[i].partial)
+      {
+         continue;
+      }
+
       char* sl = pgmoneta_lsn_to_string(state->records[i].start_lsn);
       char* el = pgmoneta_lsn_to_string(state->records[i].end_lsn);
       if (sl != NULL)
@@ -1344,7 +1372,7 @@ wal_relation_token_matches(struct wal_record_ui* rec, const char* token)
    uint32_t oid_val = 0;
    char token_buf[256];
 
-   if (rec == NULL || token == NULL || strlen(token) == 0)
+   if (rec == NULL || rec->partial || token == NULL || strlen(token) == 0)
    {
       return false;
    }
@@ -1494,6 +1522,13 @@ wal_apply_filters(struct ui_state* state)
       struct wal_record_ui* rec = &state->records[i];
       bool matches = true;
 
+      /* Unknown numeric and relation fields must not match zero or bounds. */
+      if (rec->partial && (state->filters.has_start_lsn || state->filters.has_end_lsn ||
+                           state->filters.has_xid || state->filters.has_relation))
+      {
+         continue;
+      }
+
       if (state->filters.has_rmgr && n_rmgr > 0)
       {
          bool rmgr_ok = false;
@@ -1583,6 +1618,11 @@ wal_apply_filters(struct ui_state* state)
 
    for (size_t i = 0; i < state->record_count; i++)
    {
+      if (state->records[i].partial)
+      {
+         continue;
+      }
+
       char* sl = pgmoneta_lsn_to_string(state->records[i].start_lsn);
       char* el = pgmoneta_lsn_to_string(state->records[i].end_lsn);
       if (sl != NULL)
@@ -2659,7 +2699,13 @@ draw_main_content(struct ui_state* state)
          wattron(state->main_win, A_REVERSE);
       }
 
-      if (state->mode == DISPLAY_MODE_TEXT)
+      if (rec_ui->partial)
+      {
+         mvwprintw(state->main_win, i + 2, 2, "%-*s | %s",
+                   rm_width, rec_ui->rmgr,
+                   state->mode == DISPLAY_MODE_BINARY ? rec_ui->hex_data : rec_ui->description);
+      }
+      else if (state->mode == DISPLAY_MODE_TEXT)
       {
          int col = 2;
 
@@ -2875,6 +2921,17 @@ show_detail_view(struct ui_state* state)
    wattron(detail_win, A_BOLD);
    mvwprintw(detail_win, 1, 2, "WAL Record Details");
    wattroff(detail_win, A_BOLD);
+
+   if (rec_ui->partial)
+   {
+      mvwprintw(detail_win, 3, 2, "%s", rec_ui->description);
+      mvwprintw(detail_win, 5, 2, "Record fields, binary data and verification are unavailable.");
+      mvwprintw(detail_win, height - 2, 2, "Press any key to return...");
+      wrefresh(detail_win);
+      getch();
+      delwin(detail_win);
+      return;
+   }
 
    int row = 3;
 
@@ -3919,6 +3976,11 @@ wal_interactive_verify(struct ui_state* state)
    /* Integrate with pg_waldump */
    for (size_t i = 0; i < state->record_count; i++)
    {
+      if (state->records[i].partial)
+      {
+         continue;
+      }
+
       state->records[i].verified = true;
       pgmoneta_snprintf(state->records[i].verification_status, sizeof(state->records[i].verification_status), "Verified");
    }
@@ -4611,7 +4673,7 @@ wal_interactive_run(struct ui_state* state)
 
          case 'm':
          case 'M':
-            if (state->current_row < state->record_count)
+            if (state->current_row < state->record_count && !state->records[state->current_row].partial)
             {
                state->records[state->current_row].marked = !state->records[state->current_row].marked;
             }
