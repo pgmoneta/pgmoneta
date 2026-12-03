@@ -80,6 +80,7 @@ Hardik Kaurani <hardikkaurani1@gmail.com>
 Karman Singh Talwar <flyingoffkarmansinghtalwar@gmail.com>
 Manish Kumar <manishpatel953249@gmail.com>
 Kunaal Prabhakar Singh Lala <kunaal.lala@outlook.com>
+Ahmed Elsherbiny <ahmedelsherbiny7474@gmail.com>
 ```
 
 ## Committers
