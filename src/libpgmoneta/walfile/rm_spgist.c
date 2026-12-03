@@ -59,11 +59,6 @@ pgmoneta_wal_parse_spg_xlog_vacuum_redirect_v15(struct spg_xlog_vacuum_redirect*
    ptr += sizeof(offset_number);
    memcpy(&wrapper->data.v15.newestRedirectXid, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
-   if (wrapper->data.v15.nToPlaceholder > 0)
-   {
-      memcpy(wrapper->data.v15.offsets, ptr,
-             wrapper->data.v15.nToPlaceholder * sizeof(offset_number));
-   }
 }
 
 void
@@ -78,11 +73,6 @@ pgmoneta_wal_parse_spg_xlog_vacuum_redirect_v16(struct spg_xlog_vacuum_redirect*
    ptr += sizeof(transaction_id);
    memcpy(&wrapper->data.v16.is_catalog_rel, ptr, sizeof(bool));
    ptr += sizeof(bool);
-   if (wrapper->data.v16.n_to_placeholder > 0)
-   {
-      memcpy(wrapper->data.v16.offsets, ptr,
-             wrapper->data.v16.n_to_placeholder * sizeof(offset_number));
-   }
 }
 
 char*
