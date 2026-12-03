@@ -2,7 +2,7 @@
 
 # pgmoneta-muse (beta)
 
-pgmoneta-muse is pgmoneta's backup migrator. It currently supports migrating backups and WAL segments from pgbackrest.
+pgmoneta-muse is pgmoneta's backup migrator. It currently supports migrating backups and WAL segments from pgbackrest and WAL-G.
 
 ## Migration from pgbackrest
 pgmoneta-muse currently supports migrating file level incremental backups and full backups to pgmoneta. 
@@ -45,3 +45,24 @@ source_tool = pgbackrest
 source_data_dir = /home/haoranzhang/workspace/pgbackrest_repo
 source_wal_dir = /home/haoranzhang/workspace/pgbackrest_repo/18-1
 ```
+
+## Migration from WAL-G
+
+Use a local WAL-G repository containing a named full PostgreSQL 15 or later backup and its archived WAL. WAL-G does not need to be installed on the migrator: pgmoneta reads the repository files directly. Use the repository root as `source_data_dir`.
+
+```ini
+[muse]
+source_tool = wal-g
+source_data_dir = /srv/wal-g/primary
+```
+
+```sh
+pgmoneta-muse -c pgmoneta.conf -s primary -b base_000000010000000000000007
+```
+
+Muse validates the backup's completion sentinel and metadata, extracts its LZ4- or Zstandard-compressed tar partitions, and imports the archived WAL needed through the backup's end LSN. The pgmoneta label uses the UTC backup start time. A missing segment or incomplete archive fails the import before the backup becomes visible. An existing backup with the same label is preserved.
+
+This mode supports named full backups, unencrypted local file repositories, a single timeline, and the default tablespace layout. Incremental backups, encrypted source repositories, tablespace relocation, and migration of WAL beyond the end of the backup are not supported.
+
+### Integration test
+With WAL-G, PostgreSQL 15+ tools, lz4 and zstd installed, configure and build pgmoneta, then run `ctest --test-dir build -R '^muse_walg$' --output-on-failure` as an unprivileged user. The test creates temporary source repositories, imports and restores both compression formats, verifies a known row after PostgreSQL starts, and checks rejected inputs and cleanup. WAL-G is used only to create the source repository.
