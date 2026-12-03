@@ -349,14 +349,22 @@ pgmoneta_art_search_typed(struct art* t, char* key, enum value_type* type)
 {
    struct value* val = NULL;
 
+   if (type != NULL)
+   {
+      *type = ValueNone;
+   }
+
    if (t == NULL || key == NULL)
    {
-      return false;
+      return 0;
    }
 
    val = art_search(t, (unsigned char*)key, strlen(key) + 1);
 
-   *type = pgmoneta_value_type(val);
+   if (type != NULL)
+   {
+      *type = pgmoneta_value_type(val);
+   }
 
    return pgmoneta_value_data(val);
 }

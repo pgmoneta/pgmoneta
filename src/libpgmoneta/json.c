@@ -511,9 +511,13 @@ pgmoneta_json_get(struct json* item, char* tag)
 uintptr_t
 pgmoneta_json_get_typed(struct json* item, char* tag, enum value_type* type)
 {
-   if (item == NULL || item->type != JSONItem || tag == NULL || strlen(tag) == 0)
+   if (type != NULL)
    {
       *type = ValueNone;
+   }
+
+   if (item == NULL || item->type != JSONItem || tag == NULL || strlen(tag) == 0)
+   {
       return 0;
    }
    return pgmoneta_art_search_typed(item->elements, tag, type);
