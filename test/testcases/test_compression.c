@@ -1084,3 +1084,108 @@ cleanup:
    free(gz);
    MCTF_FINISH();
 }
+
+MCTF_TEST_NEGATIVE(test_zstd_string_null_and_invalid)
+{
+   unsigned char* compressed = (unsigned char*)0x1;
+   size_t compressed_size = 99;
+   char* decompressed = (char*)0x1;
+   unsigned char invalid_buf[8] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_zstdc_string(NULL, &compressed, &compressed_size), 1, cleanup,
+                      "NULL input should fail");
+   MCTF_ASSERT_PTR_NULL(compressed, cleanup, "compressed should be NULL on NULL input");
+   MCTF_ASSERT_INT_EQ(compressed_size, 0, cleanup, "compressed_size should be 0 on NULL input");
+   MCTF_ASSERT_INT_EQ(pgmoneta_zstdc_string("hello", NULL, &compressed_size), 1, cleanup,
+                      "NULL buffer should fail");
+   MCTF_ASSERT_INT_EQ(pgmoneta_zstdc_string("hello", &compressed, NULL), 1, cleanup,
+                      "NULL buffer_size should fail");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_zstdd_string(NULL, 8, &decompressed), 1, cleanup,
+                      "NULL compressed_buffer should fail");
+   MCTF_ASSERT_PTR_NULL(decompressed, cleanup, "decompressed should be NULL on NULL compressed_buffer");
+   decompressed = (char*)0x1;
+   MCTF_ASSERT_INT_EQ(pgmoneta_zstdd_string(invalid_buf, 0, &decompressed), 1, cleanup,
+                      "zero compressed_size should fail");
+   MCTF_ASSERT_PTR_NULL(decompressed, cleanup, "decompressed should be NULL on zero compressed_size");
+   MCTF_ASSERT_INT_EQ(pgmoneta_zstdd_string(invalid_buf, 8, NULL), 1, cleanup,
+                      "NULL output_string should fail");
+
+   decompressed = (char*)0x1;
+   MCTF_ASSERT_INT_EQ(pgmoneta_zstdd_string(invalid_buf, sizeof(invalid_buf), &decompressed), 1, cleanup,
+                      "invalid ZSTD frame should fail");
+   MCTF_ASSERT_PTR_NULL(decompressed, cleanup, "decompressed should be NULL on failure");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_lz4_string_null_and_invalid)
+{
+   unsigned char* compressed = (unsigned char*)0x1;
+   size_t compressed_size = 99;
+   char* decompressed = (char*)0x1;
+   unsigned char invalid_buf[8] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4c_string(NULL, &compressed, &compressed_size), 1, cleanup,
+                      "NULL input should fail");
+   MCTF_ASSERT_PTR_NULL(compressed, cleanup, "compressed should be NULL on NULL input");
+   MCTF_ASSERT_INT_EQ(compressed_size, 0, cleanup, "compressed_size should be 0 on NULL input");
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4c_string("hello", NULL, &compressed_size), 1, cleanup,
+                      "NULL buffer should fail");
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4c_string("hello", &compressed, NULL), 1, cleanup,
+                      "NULL buffer_size should fail");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4d_string(NULL, 8, &decompressed), 1, cleanup,
+                      "NULL compressed_buffer should fail");
+   MCTF_ASSERT_PTR_NULL(decompressed, cleanup, "decompressed should be NULL on NULL compressed_buffer");
+   decompressed = (char*)0x1;
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4d_string(invalid_buf, 0, &decompressed), 1, cleanup,
+                      "zero compressed_size should fail");
+   MCTF_ASSERT_PTR_NULL(decompressed, cleanup, "decompressed should be NULL on zero compressed_size");
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4d_string(invalid_buf, 8, NULL), 1, cleanup,
+                      "NULL output_string should fail");
+
+   decompressed = (char*)0x1;
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4d_string(invalid_buf, sizeof(invalid_buf), &decompressed), 1, cleanup,
+                      "invalid LZ4 frame should fail");
+   MCTF_ASSERT_PTR_NULL(decompressed, cleanup, "decompressed should be NULL on failure");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_bzip2_string_null_and_invalid)
+{
+   unsigned char* compressed = (unsigned char*)0x1;
+   size_t compressed_size = 99;
+   char* decompressed = (char*)0x1;
+   unsigned char invalid_buf[8] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_bzip2_string(NULL, &compressed, &compressed_size), 1, cleanup,
+                      "NULL input should fail");
+   MCTF_ASSERT_PTR_NULL(compressed, cleanup, "compressed should be NULL on NULL input");
+   MCTF_ASSERT_INT_EQ(compressed_size, 0, cleanup, "compressed_size should be 0 on NULL input");
+   MCTF_ASSERT_INT_EQ(pgmoneta_bzip2_string("hello", NULL, &compressed_size), 1, cleanup,
+                      "NULL buffer should fail");
+   MCTF_ASSERT_INT_EQ(pgmoneta_bzip2_string("hello", &compressed, NULL), 1, cleanup,
+                      "NULL buffer_size should fail");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_bunzip2_string(NULL, 8, &decompressed), 1, cleanup,
+                      "NULL compressed_buffer should fail");
+   MCTF_ASSERT_PTR_NULL(decompressed, cleanup, "decompressed should be NULL on NULL compressed_buffer");
+   decompressed = (char*)0x1;
+   MCTF_ASSERT_INT_EQ(pgmoneta_bunzip2_string(invalid_buf, 0, &decompressed), 1, cleanup,
+                      "zero compressed_size should fail");
+   MCTF_ASSERT_PTR_NULL(decompressed, cleanup, "decompressed should be NULL on zero compressed_size");
+   MCTF_ASSERT_INT_EQ(pgmoneta_bunzip2_string(invalid_buf, 8, NULL), 1, cleanup,
+                      "NULL output_string should fail");
+
+   decompressed = (char*)0x1;
+   MCTF_ASSERT_INT_EQ(pgmoneta_bunzip2_string(invalid_buf, sizeof(invalid_buf), &decompressed), 1, cleanup,
+                      "invalid BZIP2 buffer should fail");
+   MCTF_ASSERT_PTR_NULL(decompressed, cleanup, "decompressed should be NULL on failure");
+
+cleanup:
+   MCTF_FINISH();
+}

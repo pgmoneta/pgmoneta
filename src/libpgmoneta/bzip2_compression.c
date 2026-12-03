@@ -621,6 +621,20 @@ pgmoneta_bzip2_string(char* s, unsigned char** buffer, size_t* buffer_size)
    unsigned int dest_len;
    int bzip2_err;
 
+   if (buffer != NULL)
+   {
+      *buffer = NULL;
+   }
+   if (buffer_size != NULL)
+   {
+      *buffer_size = 0;
+   }
+
+   if (s == NULL || buffer == NULL || buffer_size == NULL)
+   {
+      return 1;
+   }
+
    source_len = strlen(s);
    dest_len = source_len + (source_len * 0.01) + 600;
 
@@ -636,6 +650,7 @@ pgmoneta_bzip2_string(char* s, unsigned char** buffer, size_t* buffer_size)
    {
       pgmoneta_log_error("Bzip2: Compress failed");
       free(*buffer);
+      *buffer = NULL;
       return 1;
    }
 
@@ -650,7 +665,15 @@ pgmoneta_bunzip2_string(unsigned char* compressed_buffer, size_t compressed_size
    size_t size = compressed_size * 10 * 2;
    char* o = NULL;
 
-   *output_string = NULL;
+   if (output_string != NULL)
+   {
+      *output_string = NULL;
+   }
+
+   if (compressed_buffer == NULL || compressed_size == 0 || output_string == NULL)
+   {
+      return 1;
+   }
 
    o = (char*)malloc(size);
    if (o == NULL)

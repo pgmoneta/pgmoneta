@@ -568,6 +568,20 @@ pgmoneta_lz4c_string(char* s, unsigned char** buffer, size_t* buffer_size)
    int compressed_size;
    size_t total_size;
 
+   if (buffer != NULL)
+   {
+      *buffer = NULL;
+   }
+   if (buffer_size != NULL)
+   {
+      *buffer_size = 0;
+   }
+
+   if (s == NULL || buffer == NULL || buffer_size == NULL)
+   {
+      return 1;
+   }
+
    input_size = strlen(s);
    max_compressed_size = LZ4_compressBound(input_size);
 
@@ -589,6 +603,7 @@ pgmoneta_lz4c_string(char* s, unsigned char** buffer, size_t* buffer_size)
    {
       pgmoneta_log_error("LZ4: Input too large");
       free(*buffer);
+      *buffer = NULL;
       return 1;
    }
 
@@ -598,6 +613,7 @@ pgmoneta_lz4c_string(char* s, unsigned char** buffer, size_t* buffer_size)
    {
       pgmoneta_log_error("LZ4: Compress failed");
       free(*buffer);
+      *buffer = NULL;
       return 1;
    }
 
@@ -612,6 +628,16 @@ pgmoneta_lz4d_string(unsigned char* compressed_buffer, size_t compressed_size, c
    int decompressed_size;
    size_t expected_size;
    size_t payload_size;
+
+   if (output_string != NULL)
+   {
+      *output_string = NULL;
+   }
+
+   if (compressed_buffer == NULL || compressed_size == 0 || output_string == NULL)
+   {
+      return 1;
+   }
 
    if (compressed_size < sizeof(uint32_t) + 1)
    {
@@ -650,6 +676,7 @@ pgmoneta_lz4d_string(unsigned char* compressed_buffer, size_t compressed_size, c
    {
       pgmoneta_log_error("LZ4: Decompress failed");
       free(*output_string);
+      *output_string = NULL;
       return 1;
    }
 
