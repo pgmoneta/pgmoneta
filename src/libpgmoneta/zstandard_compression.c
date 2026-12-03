@@ -427,6 +427,14 @@ pgmoneta_zstdc_string(char* s, unsigned char** buffer, size_t* buffer_size)
    size_t max_compressed_size;
    size_t compressed_size;
 
+   if (s == NULL || buffer == NULL || buffer_size == NULL)
+   {
+      return 1;
+   }
+
+   *buffer = NULL;
+   *buffer_size = 0;
+
    input_size = strlen(s);
    max_compressed_size = ZSTD_compressBound(input_size);
 
@@ -442,6 +450,7 @@ pgmoneta_zstdc_string(char* s, unsigned char** buffer, size_t* buffer_size)
    {
       pgmoneta_log_error("ZSTD: Compression error: %s", ZSTD_getErrorName(compressed_size));
       free(*buffer);
+      *buffer = NULL;
       return 1;
    }
 
@@ -455,6 +464,13 @@ pgmoneta_zstdd_string(unsigned char* compressed_buffer, size_t compressed_size, 
 {
    size_t decompressed_size;
    size_t result;
+
+   if (compressed_buffer == NULL || output_string == NULL)
+   {
+      return 1;
+   }
+
+   *output_string = NULL;
 
    decompressed_size = ZSTD_getFrameContentSize(compressed_buffer, compressed_size);
 
@@ -481,6 +497,7 @@ pgmoneta_zstdd_string(unsigned char* compressed_buffer, size_t compressed_size, 
    {
       pgmoneta_log_error("ZSTD: Compression error: %s", ZSTD_getErrorName(result));
       free(*output_string);
+      *output_string = NULL;
       return 1;
    }
 
