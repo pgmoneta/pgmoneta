@@ -347,6 +347,12 @@ pgmoneta_gzip_string(char* s, unsigned char** buffer, size_t* buffer_size)
    }
 
    source_len = strlen(s);
+   if (source_len > UINT_MAX)
+   {
+      pgmoneta_log_error("Gzip: Input is too large");
+      return 1;
+   }
+
    chunk_size = BUFFER_LENGTH;
 
    temp_buffer = (unsigned char*)malloc(chunk_size);
