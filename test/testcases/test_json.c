@@ -430,3 +430,26 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_json_get_typed_null_type)
+{
+   struct json* item = NULL;
+   enum value_type type = ValueString;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!pgmoneta_json_create(&item), cleanup, "json creation failed");
+   MCTF_ASSERT(!pgmoneta_json_put(item, "key1", (uintptr_t)"value1", ValueString), cleanup, "json put failed");
+
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_json_get_typed(NULL, "key1", NULL), 0, cleanup, "get_typed NULL item should return 0");
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_json_get_typed(item, "", NULL), 0, cleanup, "get_typed empty key should return 0");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get_typed(item, "key1", NULL), "value1", cleanup, "get_typed NULL type mismatch");
+
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_json_get_typed(NULL, "key1", &type), 0, cleanup, "get_typed NULL item with type should return 0");
+   MCTF_ASSERT_INT_EQ(type, ValueNone, cleanup, "type should be ValueNone on NULL item");
+
+cleanup:
+   pgmoneta_json_destroy(item);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}

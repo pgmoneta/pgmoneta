@@ -122,9 +122,18 @@ MCTF_TEST(test_art_search)
    MCTF_ASSERT_INT_EQ((int)pgmoneta_art_search_typed(t, "key_none", &type), 0, cleanup, "Search typed key_none should be 0");
    MCTF_ASSERT_INT_EQ(type, ValueNone, cleanup, "Type should be ValueNone");
 
+   type = ValueString;
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_art_search_typed(NULL, "key_none", &type), 0, cleanup, "Search typed NULL tree should be 0");
+   MCTF_ASSERT_INT_EQ(type, ValueNone, cleanup, "Type should be ValueNone on NULL tree");
+
+   type = ValueString;
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_art_search_typed(t, NULL, &type), 0, cleanup, "Search typed NULL key should be 0");
+   MCTF_ASSERT_INT_EQ(type, ValueNone, cleanup, "Type should be ValueNone on NULL key");
+
    MCTF_ASSERT(!pgmoneta_art_insert(t, "key_str", (uintptr_t)"value1", ValueString), cleanup, "Insert key_str failed");
    MCTF_ASSERT(pgmoneta_art_contains_key(t, "key_str"), cleanup, "Contains key_str should be true");
    MCTF_ASSERT_STR_EQ((char*)pgmoneta_art_search(t, "key_str"), "value1", cleanup, "Search key_str mismatch");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_art_search_typed(t, "key_str", NULL), "value1", cleanup, "Search typed with NULL type mismatch");
 
    // inserting string makes a copy
    key_str = pgmoneta_append(key_str, "key_str");
