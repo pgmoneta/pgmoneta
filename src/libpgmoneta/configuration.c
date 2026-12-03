@@ -2068,9 +2068,13 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
                      {
                         config->muse.source_tool = TOOL_PGBACKREST;
                      }
+                     else if (pgmoneta_compare_string(value, "wal-g"))
+                     {
+                        config->muse.source_tool = TOOL_WALG;
+                     }
                      else
                      {
-                        warnx("Unknown source tool: %s, support \"pgbackrest\"", value);
+                        warnx("Unknown source tool: %s, expected pgbackrest or wal-g", value);
                         unknown = true;
                      }
                   }
@@ -2662,7 +2666,8 @@ pgmoneta_validate_muse_configuration(void)
    {
       errx(1, "Unable to find source data directory %s", config->muse.source_data_dir);
    }
-   if (strlen(config->muse.source_wal_dir) == 0 || !pgmoneta_exists(config->muse.source_wal_dir) || !pgmoneta_is_directory(config->muse.source_wal_dir))
+   if (config->muse.source_tool == TOOL_PGBACKREST &&
+       !pgmoneta_is_directory(config->muse.source_wal_dir))
    {
       errx(1, "Unable to find source WAL directory %s", config->muse.source_wal_dir);
    }
@@ -2678,7 +2683,7 @@ pgmoneta_validate_muse_configuration(void)
    {
       errx(1, "Target base directory cannot be sub-directory of source data repository");
    }
-   if (pgmoneta_starts_with(config->base_dir, config->muse.source_wal_dir))
+   if (config->muse.source_tool == TOOL_PGBACKREST && pgmoneta_starts_with(config->base_dir, config->muse.source_wal_dir))
    {
       errx(1, "Target base directory cannot be sub-directory of source WAL repository");
    }

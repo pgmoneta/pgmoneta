@@ -162,3 +162,17 @@ configure_file(
   "${CMAKE_BINARY_DIR}/check.sh"
   COPYONLY
 )
+# WAL-G is only required for generating integration-test repositories.
+find_program(WALG_EXECUTABLE NAMES wal-g)
+find_program(PG_CONFIG_EXECUTABLE NAMES pg_config)
+if(WALG_EXECUTABLE AND PG_CONFIG_EXECUTABLE)
+  execute_process(COMMAND ${PG_CONFIG_EXECUTABLE} --bindir
+    OUTPUT_VARIABLE WALG_PG_BINDIR OUTPUT_STRIP_TRAILING_WHITESPACE)
+  add_test(NAME muse_walg
+    COMMAND ${CMAKE_COMMAND} -E env
+      "WAL_G=${WALG_EXECUTABLE}"
+      "PG_BINDIR=${WALG_PG_BINDIR}"
+      "PGMONETA_BUILD_DIR=${CMAKE_BINARY_DIR}/src"
+      sh ${CMAKE_CURRENT_SOURCE_DIR}/muse-walg.sh)
+  set_tests_properties(muse_walg PROPERTIES LABELS "integration;muse" TIMEOUT 600)
+endif()

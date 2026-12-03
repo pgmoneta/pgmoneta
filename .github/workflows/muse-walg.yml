@@ -1,0 +1,32 @@
+name: WAL-G migration
+on:
+  pull_request:
+    paths:
+      - 'src/libpgmoneta/migration*'
+      - 'src/muse.c'
+      - 'test/muse-walg.sh'
+      - 'test/CMakeLists.txt'
+      - '.github/workflows/muse-walg.yml'
+  workflow_dispatch:
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake gcc make libev-dev libssl-dev libsystemd-dev zlib1g-dev libzstd-dev liblz4-dev libssh-dev libbz2-dev libarchive-dev libyaml-dev libncurses-dev check cppcheck python3-docutils lz4 zstd postgresql-16 postgresql-server-dev-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          curl -fL --retry 3 https://github.com/wal-g/wal-g/releases/download/v3.0.10/wal-g-pg-24.04-amd64 -o /tmp/wal-g
+          echo "481204eec9ca4418be345eea39da8dc6ff9cbcb16c7c259294b50477dc62f377  /tmp/wal-g" | sha256sum -c -
+          sudo install -m 755 /tmp/wal-g /usr/local/bin/wal-g
+      - name: Static analysis
+        run: cppcheck --enable=warning --inline-suppr --error-exitcode=1 --suppress=missingIncludeSystem -I src/include src/libpgmoneta/migration_walg.c
+      - name: Build
+        run: |
+          cmake -S . -B build -DDOCS=FALSE -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build --parallel 4
+      - name: Run WAL-G migration suite
+        run: ctest --test-dir build -R '^muse_walg$' --output-on-failure --no-tests=error
