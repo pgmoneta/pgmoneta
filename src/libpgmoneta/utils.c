@@ -131,88 +131,105 @@ pgmoneta_get_aligned_size(size_t size)
 int
 pgmoneta_extract_username_database(struct message* msg, char** username, char** database, char** appname)
 {
-   int start, end;
-   int counter = 0;
-   signed char c;
-   char** array = NULL;
-   size_t size;
+   size_t length;
+   size_t offset;
+   char* data;
    char* un = NULL;
    char* db = NULL;
    char* an = NULL;
 
-   *username = NULL;
-   *database = NULL;
-   *appname = NULL;
-
-   /* We know where the parameters start, and we know that the message is zero terminated */
-   for (int i = 8; i < msg->length - 1; i++)
+   if (username != NULL)
    {
-      c = pgmoneta_read_byte(msg->data + i);
-      if (c == 0)
-      {
-         counter++;
-      }
+      *username = NULL;
+   }
+   if (database != NULL)
+   {
+      *database = NULL;
+   }
+   if (appname != NULL)
+   {
+      *appname = NULL;
    }
 
-   array = (char**)malloc(sizeof(char*) * counter);
-
-   counter = 0;
-   start = 8;
-   end = 8;
-
-   for (int i = 8; i < msg->length - 1; i++)
+   if (username == NULL || database == NULL || appname == NULL ||
+       msg == NULL || msg->data == NULL || msg->length < 9)
    {
-      c = pgmoneta_read_byte(msg->data + i);
-      end++;
-      if (c == 0)
-      {
-         array[counter] = (char*)malloc(end - start);
-         memset(array[counter], 0, end - start);
-         memcpy(array[counter], msg->data + start, end - start);
-
-         start = end;
-         counter++;
-      }
+      pgmoneta_log_error("Invalid startup message or output pointer");
+      return 1;
    }
 
-   for (int i = 0; i < counter; i++)
+   length = (size_t)msg->length;
+   data = (char*)msg->data;
+   if (data[length - 1] != '\0')
    {
-      if (pgmoneta_compare_string(array[i], "user"))
-      {
-         size = strlen(array[i + 1]) + 1;
-         un = malloc(size);
-         memset(un, 0, size);
-         memcpy(un, array[i + 1], size);
-
-         *username = un;
-      }
-      else if (pgmoneta_compare_string(array[i], "database"))
-      {
-         size = strlen(array[i + 1]) + 1;
-         db = malloc(size);
-         memset(db, 0, size);
-         memcpy(db, array[i + 1], size);
-
-         *database = db;
-      }
-      else if (pgmoneta_compare_string(array[i], "application_name"))
-      {
-         size = strlen(array[i + 1]) + 1;
-         an = malloc(size);
-         memset(an, 0, size);
-         memcpy(an, array[i + 1], size);
-
-         *appname = an;
-      }
+      goto malformed;
    }
 
-   if (*database == NULL)
+   offset = 8;
+   while (offset < length - 1)
    {
-      if (*username != NULL)
+      char* key = data + offset;
+      char* key_end = memchr(key, '\0', length - 1 - offset);
+      char* value;
+      char* value_end;
+      char* copy = NULL;
+
+      if (key_end == NULL || key_end == key)
       {
-         if (pgmoneta_copy_string(*username, database))
+         goto malformed;
+      }
+
+      offset = (size_t)(key_end - data) + 1;
+      if (offset >= length - 1)
+      {
+         goto malformed;
+      }
+
+      value = data + offset;
+      value_end = memchr(value, '\0', length - 1 - offset);
+      if (value_end == NULL)
+      {
+         goto malformed;
+      }
+
+      if (pgmoneta_compare_string(key, "user"))
+      {
+         if (pgmoneta_copy_string(value, &copy))
          {
-            goto error;
+            goto copy_error;
+         }
+         free(un);
+         un = copy;
+      }
+      else if (pgmoneta_compare_string(key, "database"))
+      {
+         if (pgmoneta_copy_string(value, &copy))
+         {
+            goto copy_error;
+         }
+         free(db);
+         db = copy;
+      }
+      else if (pgmoneta_compare_string(key, "application_name"))
+      {
+         if (pgmoneta_copy_string(value, &copy))
+         {
+            goto copy_error;
+         }
+         free(an);
+         an = copy;
+      }
+
+      offset = (size_t)(value_end - data) + 1;
+   }
+
+   if (db == NULL)
+   {
+      if (un != NULL)
+      {
+         if (pgmoneta_copy_string(un, &db))
+         {
+            goto copy_error;
          }
       }
       else
@@ -222,29 +239,27 @@ pgmoneta_extract_username_database(struct message* msg, char** username, char** 
       }
    }
 
+   *username = un;
+   *database = db;
+   *appname = an;
+
    pgmoneta_log_trace("Username: %s", *username);
    pgmoneta_log_trace("Database: %s", *database);
 
-   for (int i = 0; i < counter; i++)
-   {
-      free(array[i]);
-   }
-   free(array);
-
    return 0;
 
+copy_error:
+   pgmoneta_log_error("Could not copy startup message parameter");
+   goto error;
+
+malformed:
+   pgmoneta_log_error("Malformed startup message parameter list");
+   goto error;
+
 error:
-   for (int i = 0; i < counter; i++)
-   {
-      free(array[i]);
-   }
-   free(array);
    free(un);
    free(db);
    free(an);
-   *username = NULL;
-   *database = NULL;
-   *appname = NULL;
 
    return 1;
 }

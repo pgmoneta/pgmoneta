@@ -33,7 +33,7 @@ nullPointerOutOfMemory:src/libpgmoneta/message.c 15
 nullPointerOutOfMemory:src/libpgmoneta/se_azure.c 5
 nullPointerOutOfMemory:src/libpgmoneta/se_s3.c 1
 nullPointerOutOfMemory:src/libpgmoneta/security.c 19
-nullPointerOutOfMemory:src/libpgmoneta/utils.c 29
+nullPointerOutOfMemory:src/libpgmoneta/utils.c 22
 nullPointerOutOfMemory:src/libpgmoneta/vfile_local.c 5
 nullPointerOutOfMemory:src/libpgmoneta/walfile/rm_btree.c 8
 nullPointerOutOfMemory:src/libpgmoneta/walfile/rm_clog.c 2
