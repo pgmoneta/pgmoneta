@@ -657,6 +657,54 @@ pgmoneta_value_compare(struct value* a, struct value* b)
          return strcmp(val_a, val_b);
       }
 
+      case ValueInt8:
+      {
+         int8_t val_a = (int8_t)a->data;
+         int8_t val_b = (int8_t)b->data;
+         return (val_a > val_b) - (val_a < val_b);
+      }
+      case ValueUInt8:
+      {
+         uint8_t val_a = (uint8_t)a->data;
+         uint8_t val_b = (uint8_t)b->data;
+         return (val_a > val_b) - (val_a < val_b);
+      }
+      case ValueInt16:
+      {
+         int16_t val_a = (int16_t)a->data;
+         int16_t val_b = (int16_t)b->data;
+         return (val_a > val_b) - (val_a < val_b);
+      }
+      case ValueUInt16:
+      {
+         uint16_t val_a = (uint16_t)a->data;
+         uint16_t val_b = (uint16_t)b->data;
+         return (val_a > val_b) - (val_a < val_b);
+      }
+      case ValueInt32:
+      {
+         int32_t val_a = (int32_t)a->data;
+         int32_t val_b = (int32_t)b->data;
+         return (val_a > val_b) - (val_a < val_b);
+      }
+      case ValueUInt32:
+      {
+         uint32_t val_a = (uint32_t)a->data;
+         uint32_t val_b = (uint32_t)b->data;
+         return (val_a > val_b) - (val_a < val_b);
+      }
+      case ValueInt64:
+      {
+         int64_t val_a = (int64_t)a->data;
+         int64_t val_b = (int64_t)b->data;
+         return (val_a > val_b) - (val_a < val_b);
+      }
+      case ValueUInt64:
+      {
+         uint64_t val_a = (uint64_t)a->data;
+         uint64_t val_b = (uint64_t)b->data;
+         return (val_a > val_b) - (val_a < val_b);
+      }
       case ValueFloat:
       {
          float val_a = pgmoneta_value_to_float(a->data);
