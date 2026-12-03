@@ -480,3 +480,18 @@ test_obj_destroy_cb(uintptr_t obj)
 {
    test_obj_destroy((struct deque_test_obj*)obj);
 }
+
+MCTF_TEST(test_deque_iterator_null_guards)
+{
+   struct deque_iterator iter = {0};
+
+   MCTF_ASSERT(!pgmoneta_deque_iterator_next(NULL), cleanup, "next(NULL) should return false");
+   MCTF_ASSERT(!pgmoneta_deque_iterator_has_next(NULL), cleanup, "has_next(NULL) should return false");
+   MCTF_ASSERT(!pgmoneta_deque_iterator_next(&iter), cleanup, "next with NULL deque should return false");
+   MCTF_ASSERT(!pgmoneta_deque_iterator_has_next(&iter), cleanup, "has_next with NULL deque should return false");
+   pgmoneta_deque_iterator_remove(NULL);
+   pgmoneta_deque_iterator_remove(&iter);
+
+cleanup:
+   MCTF_FINISH();
+}

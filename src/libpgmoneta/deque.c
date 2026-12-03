@@ -459,7 +459,7 @@ pgmoneta_deque_iterator_remove(struct deque_iterator* iter)
       return;
    }
    iter->cur = deque_remove(iter->deque, iter->cur);
-   if (iter->cur == iter->deque->start)
+   if (iter->cur == NULL || iter->cur == iter->deque->start)
    {
       iter->value = NULL;
       iter->tag = NULL;
@@ -483,7 +483,7 @@ pgmoneta_deque_iterator_destroy(struct deque_iterator* iter)
 bool
 pgmoneta_deque_iterator_next(struct deque_iterator* iter)
 {
-   if (iter == NULL)
+   if (iter == NULL || iter->deque == NULL)
    {
       return false;
    }
@@ -500,7 +500,7 @@ pgmoneta_deque_iterator_next(struct deque_iterator* iter)
 bool
 pgmoneta_deque_iterator_has_next(struct deque_iterator* iter)
 {
-   if (iter == NULL)
+   if (iter == NULL || iter->deque == NULL)
    {
       return false;
    }
