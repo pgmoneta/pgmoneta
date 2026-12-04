@@ -231,6 +231,63 @@ cleanup:
 }
 
 /*
+ * A PostgreSQL 15/16 checkpoint must be read with the CheckPoint layout,
+ * including the padding after full_page_writes and the time field.
+ */
+MCTF_TEST(test_pg16_checkpoint_online_description)
+{
+   struct server srv;
+   struct server* saved = server_config;
+   struct decoded_xlog_record record;
+   struct check_point_v13 checkpoint;
+   uint64_t next_xid = 5898;
+   char* description = NULL;
+
+   memset(&srv, 0, sizeof(srv));
+   srv.version = 16;
+   server_config = &srv;
+
+   memset(&checkpoint, 0, sizeof(checkpoint));
+   checkpoint.this_timeline_id = 1;
+   checkpoint.prev_timeline_id = 1;
+   checkpoint.full_page_writes = true;
+   memcpy(&checkpoint.next_xid, &next_xid, sizeof(next_xid));
+   checkpoint.next_oid = 32072;
+   checkpoint.next_multi = 7;
+   checkpoint.next_multi_offset = 0;
+   checkpoint.oldest_xid = 722;
+   checkpoint.oldest_xid_db = 1;
+   checkpoint.oldest_multi = 1;
+   checkpoint.oldest_multi_db = 1;
+   checkpoint.time = 1;
+   checkpoint.oldest_commit_ts_xid = 3859;
+   checkpoint.newest_commit_ts_xid = 5897;
+   checkpoint.oldest_active_xid = 5898;
+
+   memset(&record, 0, sizeof(record));
+   record.header.xl_rmid = RM_XLOG_ID;
+   record.header.xl_info = XLOG_CHECKPOINT_ONLINE;
+   record.main_data = (char*)&checkpoint;
+   record.main_data_len = sizeof(checkpoint);
+
+   description = pgmoneta_wal_xlog_desc(NULL, &record);
+   MCTF_ASSERT_PTR_NONNULL(description, cleanup, "PostgreSQL 16 checkpoint was not described");
+   MCTF_ASSERT(strstr(description, "xid 0:5898;") != NULL, cleanup, "PostgreSQL 16 checkpoint has the wrong next xid");
+   MCTF_ASSERT(strstr(description, "oid 32072;") != NULL, cleanup, "PostgreSQL 16 checkpoint has the wrong next oid");
+   MCTF_ASSERT(strstr(description, "multi 7;") != NULL, cleanup, "PostgreSQL 16 checkpoint has the wrong next multi");
+   MCTF_ASSERT(strstr(description, "oldest xid 722 ") != NULL, cleanup, "PostgreSQL 16 checkpoint has the wrong oldest xid");
+   MCTF_ASSERT(strstr(description, "commit timestamp xid: 3859/5897;") != NULL, cleanup,
+               "PostgreSQL 16 checkpoint has the wrong commit timestamp xids");
+   MCTF_ASSERT(strstr(description, "oldest running xid 5898;") != NULL, cleanup,
+               "PostgreSQL 16 checkpoint has the wrong oldest running xid");
+
+cleanup:
+   free(description);
+   server_config = saved;
+   MCTF_FINISH();
+}
+
+/*
  * PostgreSQL 19 XLOG_LOGICAL_DECODING_STATUS_CHANGE carries a single bool.
  * xlog_desc() prints "true" or "false" and xlog_identify() names it
  * LOGICAL_DECODING_STATUS_CHANGE.
