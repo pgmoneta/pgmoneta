@@ -80,8 +80,7 @@ Solicita un chunk binario del archivo de relación desde el servidor. Toma como 
 Bajo el capó, esta API llama a la función admin `pg_read_binary_file(text, bigint, bigint, boolean)` que retorna los datos en formato `bytea`. La API también es responsable de serializar el `bytea` entrante a binario.
 
 Permisos: 
-- pg_read_server_files | SUPERUSER (PostgreSQL +11)
-- SUPERUSER (de otra forma)
+- pg_read_server_files | SUPERUSER
 
 Nota: el usuario de la conexión debe ser otorgado el permiso `EXECUTE` en la función `pg_read_binary_file(text, bigint, bigint, boolean)`
 
@@ -90,8 +89,7 @@ Nota: el usuario de la conexión debe ser otorgado el permiso `EXECUTE` en la fu
 Fuerza un checkpoint en el cluster. Bajo el capó, primero llama al comando `CHECKPOINT;` y luego recupera el checkpoint LSN ejecutando `SELECT checkpoint_lsn, timeline_id FROM pg_control_checkpoint();`. Útil mientras se realizan backups/incremental backups.
 
 Permisos:
-- pg_checkpoint | SUPERUSER (PostgreSQL 15+)
-- SUPERUSER (PostgreSQL 13/14)
+- pg_checkpoint | SUPERUSER
 
 **pgmoneta_server_file_stat**
 
@@ -126,9 +124,9 @@ Nota: el usuario de la conexión debe ser otorgado el permiso `EXECUTE` en la fu
 Acepta una etiqueta de backup como entrada e invoca `do_pg_backup_start()` internamente, esto marca el inicio de un backup. Retorna un LSN que representa el punto de inicio del backup.
 
 Permisos:
-- Predeterminado (para todos los PostgreSQL 14+)
+- Predeterminado (todas las versiones de PostgreSQL soportadas)
 
-Nota: el usuario de la conexión debe ser otorgado el permiso `EXECUTE` en la función `pg_backup_start(text, boolean)` para PostgreSQL versión 15+ y `pg_start_backup(text, boolean, boolean)` para PostgreSQL versión < 15.
+Nota: el usuario de la conexión debe ser otorgado el permiso `EXECUTE` en la función `pg_backup_start(text, boolean)`.
 
 **pgmoneta_server_backup_stop**
 
@@ -144,6 +142,6 @@ Contenido del archivo de label (retornado por esta API):
 - START TIME
 
 Permisos:
-- Predeterminado (para todos los PostgreSQL 14+)
+- Predeterminado (todas las versiones de PostgreSQL soportadas)
 
-Nota: el usuario de la conexión debe ser otorgado el permiso `EXECUTE` en la función `pg_backup_stop(boolean)` para PostgreSQL versión 15+ y `pg_stop_backup(boolean, boolean)` para PostgreSQL versión < 15.
+Nota: el usuario de la conexión debe ser otorgado el permiso `EXECUTE` en la función `pg_backup_stop(boolean)`.

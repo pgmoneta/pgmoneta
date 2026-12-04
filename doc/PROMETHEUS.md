@@ -266,7 +266,7 @@ Is FIPS mode enabled on the PostgreSQL server
 
 **Detection method varies by PostgreSQL version:**
 
-**PostgreSQL 14-17:**
+**PostgreSQL 15-17:**
 - Uses `pgmoneta_ext_fips()` from the pgmoneta_ext extension
 - Requires pgmoneta_ext to be installed (optional, returns 0 if not installed)
 

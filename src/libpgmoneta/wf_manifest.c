@@ -143,7 +143,7 @@ manifest_execute(char* name __attribute__((unused)), struct art* nodes)
    }
    manifest_orig = pgmoneta_append(manifest_orig, "backup_manifest");
 
-   /* create manifest file manually for incremental backups for PostgreSQL version 14-16 */
+   /* create manifest file manually for incremental backups for PostgreSQL version 15-16 */
    if (incremental && config->common.servers[server].version < 17)
    {
       if (pgmoneta_generate_manifest(1, 0, backup_data, backup, &m, server, nodes))

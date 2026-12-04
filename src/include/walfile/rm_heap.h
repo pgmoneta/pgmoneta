@@ -297,35 +297,6 @@ struct xl_heap_prune_v15
 };
 
 /**
- * @struct xl_heap_prune_v14
- * @brief Represents a prune operation in the heap (version 14).
- *
- * Contains transaction ID for the latest removed tuple, number of redirected and dead tuples.
- */
-struct xl_heap_prune_v14
-{
-   transaction_id latestRemovedXid; /**< Latest removed XID. */
-   uint16_t nredirected;            /**< Number of redirected tuples. */
-   uint16_t ndead;                  /**< Number of dead tuples. */
-   /* OFFSET NUMBERS are in the block reference 0 */
-};
-
-/**
- * @struct xl_heap_clean_v13
- * @brief Represents a cleaning operation in the heap (version 13).
- *
- * Similar to prune but named differently.
- * Contains transaction ID for the latest removed tuple, number of redirected and dead tuples.
- */
-struct xl_heap_clean_v13
-{
-   transaction_id latestRemovedXid; /**< Latest removed XID. */
-   uint16_t nredirected;            /**< Number of redirected tuples. */
-   uint16_t ndead;                  /**< Number of dead tuples. */
-   /* OFFSET NUMBERS are in the block reference 0 */
-};
-
-/**
  * @struct xl_heap_prune
  * @brief Wrapper structure to handle different versions of prune operations in the heap.
  *
@@ -341,8 +312,6 @@ struct xl_heap_prune
       struct xl_heap_prune_v17 v17; /**< Prune operation for version 17 */
       struct xl_heap_prune_v16 v16; /**< Prune operation for version 16 */
       struct xl_heap_prune_v15 v15; /**< Prune operation for version 15 */
-      struct xl_heap_prune_v14 v14; /**< Prune operation for version 14 */
-      struct xl_heap_clean_v13 v13; /**< Prune operation for version 13 (named clean) */
    } data;                          /**< Version-specific prune data */
 };
 
@@ -539,22 +508,6 @@ void xl_heap_prune_parse_v16(struct xl_heap_prune* wrapper, void* rec);
 void xl_heap_prune_parse_v15(struct xl_heap_prune* wrapper, void* rec);
 
 /**
- * @brief Parses a version 14 prune record.
- *
- * @param wrapper The wrapper structure containing the record data.
- * @param rec The record to parse.
- */
-void xl_heap_prune_parse_v14(struct xl_heap_prune* wrapper, void* rec);
-
-/**
- * @brief Parses a version 13 clean record.
- *
- * @param wrapper The wrapper structure containing the record data.
- * @param rec The record to parse.
- */
-void xl_heap_prune_parse_v13(struct xl_heap_prune* wrapper, void* rec);
-
-/**
  * @brief Formats a version 17 prune record.
  *
  * @param wrapper The wrapper structure containing the record data.
@@ -581,24 +534,6 @@ char* xl_heap_prune_format_v16(struct xl_heap_prune* wrapper, char* buf);
  * @return A pointer to the formatted string.
  */
 char* xl_heap_prune_format_v15(struct xl_heap_prune* wrapper, char* buf);
-
-/**
- * @brief Formats a version 14 prune record.
- *
- * @param wrapper The wrapper structure containing the record data.
- * @param buf The buffer to store the formatted string.
- * @return A pointer to the formatted string.
- */
-char* xl_heap_prune_format_v14(struct xl_heap_prune* wrapper, char* buf);
-
-/**
- * @brief Formats a version 13 clean record.
- *
- * @param wrapper The wrapper structure containing the record data.
- * @param buf The buffer to store the formatted string.
- * @return A pointer to the formatted string.
- */
-char* xl_heap_prune_format_v13(struct xl_heap_prune* wrapper, char* buf);
 
 /**
  * @brief Describes a heap operation from a decoded XLOG record.

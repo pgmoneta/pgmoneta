@@ -21,7 +21,7 @@ El tipo de dato `Bool` soporta los siguientes valores: `on`, `yes`, `1`, `true`,
 
 Consulta una [configuración de ejemplo](./etc/pgmoneta.conf) para ejecutar `pgmoneta` en `localhost`.
 
-Ten en cuenta que se requiere PostgreSQL 13+, así como tener `wal_level` en nivel `replica` o `logical`.
+Ten en cuenta que se requiere PostgreSQL 15+, así como tener `wal_level` en nivel `replica` o `logical`.
 
 ### pgmoneta
 
