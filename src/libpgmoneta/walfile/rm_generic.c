@@ -35,8 +35,16 @@
 char*
 pgmoneta_wal_generic_desc(char* buf, struct decoded_xlog_record* record)
 {
-   pointer ptr = XLOG_REC_GET_DATA(record),
-           end = ptr + XLOG_REC_GET_DATA_LEN(record);
+   pointer ptr;
+   pointer end;
+
+   if (XLOG_REC_GET_DATA_LEN(record) == 0)
+   {
+      return buf;
+   }
+
+   ptr = XLOG_REC_GET_DATA(record);
+   end = ptr + XLOG_REC_GET_DATA_LEN(record);
 
    while (ptr < end)
    {
