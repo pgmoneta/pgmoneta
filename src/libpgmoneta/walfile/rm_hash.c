@@ -68,11 +68,6 @@ pgmoneta_wal_parse_xl_hash_vacuum_one_page_v16(struct xl_hash_vacuum_one_page* w
    ptr += sizeof(uint16_t);
    memcpy(&wrapper->data.v16.is_catalog_rel, ptr, sizeof(bool));
    ptr += sizeof(bool);
-   if (wrapper->data.v16.ntuples > 0)
-   {
-      memcpy(wrapper->data.v16.offsets, ptr,
-             wrapper->data.v16.ntuples * sizeof(offset_number));
-   }
 }
 
 char*
