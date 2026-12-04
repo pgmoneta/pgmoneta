@@ -31,6 +31,7 @@
 #include <utils.h>
 #include <walfile/pg_control.h>
 #include <walfile/rmgr.h>
+#include <walfile/rm_generic.h>
 #include <walfile/rm_standby.h>
 #include <walfile/rm_xlog.h>
 #include <walfile/wal_reader.h>
@@ -405,6 +406,28 @@ MCTF_TEST(test_standby_desc_catalog_invalidation)
    MCTF_ASSERT_PTR_NONNULL(description, cleanup, "invalidations were not described");
    MCTF_ASSERT_STR_EQ(description, "desc; inval msgs: catalog 1259 relcache 16384", cleanup,
                       "catalog invalidation is missing from the description");
+
+cleanup:
+   free(description);
+   MCTF_FINISH();
+}
+
+/*
+ * A Generic WAL record whose changes are all in a full-page image has no main
+ * data. Describing it must not do pointer arithmetic on the NULL main data.
+ */
+MCTF_TEST(test_generic_desc_without_main_data)
+{
+   struct decoded_xlog_record record;
+   char* description = NULL;
+
+   memset(&record, 0, sizeof(record));
+   record.header.xl_rmid = RM_GENERIC_ID;
+   record.main_data = NULL;
+   record.main_data_len = 0;
+
+   description = pgmoneta_wal_generic_desc(NULL, &record);
+   MCTF_ASSERT(description == NULL, cleanup, "Generic record without main data must not be described");
 
 cleanup:
    free(description);
