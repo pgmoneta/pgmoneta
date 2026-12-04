@@ -2881,6 +2881,50 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST_NEGATIVE(test_utils_extract_username_database_missing_value)
+{
+   struct message* msg = NULL;
+   char* username = NULL;
+   char* database = NULL;
+   char* appname = NULL;
+   int res = 0;
+   void* p = NULL;
+
+   msg = (struct message*)calloc(1, sizeof(struct message));
+   MCTF_ASSERT_PTR_NONNULL(msg, cleanup, "message allocation failed");
+   msg->data = calloc(1, 14);
+   MCTF_ASSERT_PTR_NONNULL(msg->data, cleanup, "message data allocation failed");
+   p = msg->data;
+
+   /* A startup packet with a user key but no value, followed by its terminator. */
+   pgmoneta_write_int32(p, 14);
+   p += 4;
+   pgmoneta_write_int32(p, 196608);
+   p += 4;
+   pgmoneta_write_string(p, "user");
+   p += 5;
+   pgmoneta_write_byte(p, 0);
+   p += 1;
+   msg->length = (char*)p - (char*)msg->data;
+
+   res = pgmoneta_extract_username_database(msg, &username, &database, &appname);
+   MCTF_ASSERT_INT_EQ(res, 1, cleanup, "incomplete startup parameter should be rejected");
+   MCTF_ASSERT_PTR_NULL(username, cleanup, "username should remain NULL");
+   MCTF_ASSERT_PTR_NULL(database, cleanup, "database should remain NULL");
+   MCTF_ASSERT_PTR_NULL(appname, cleanup, "appname should remain NULL");
+
+cleanup:
+   free(username);
+   free(database);
+   free(appname);
+   if (msg != NULL)
+   {
+      free(msg->data);
+      free(msg);
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_utils_copy_directory_exclusions)
 {
    char base[] = "test_copy_dir_excl";
