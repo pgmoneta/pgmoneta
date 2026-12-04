@@ -171,7 +171,8 @@ pgmoneta_zstandardd_file(char* from, char* to)
    size_t zout_size = 0;
    void* zout = NULL;
 
-   if (pgmoneta_ends_with(from, ".zstd"))
+   /* pgBackRest names its files .zst */
+   if (pgmoneta_ends_with(from, ".zstd") || pgmoneta_ends_with(from, ".zst"))
    {
       zin_size = ZSTD_DStreamInSize();
       zin = malloc(zin_size);
@@ -213,6 +214,7 @@ pgmoneta_zstandardd_file(char* from, char* to)
    }
    else
    {
+      pgmoneta_log_error("ZSTD: Unsupported file suffix for %s", from);
       goto error;
    }
 

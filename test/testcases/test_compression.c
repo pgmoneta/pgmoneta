@@ -640,6 +640,30 @@ write_test_input(char* path, char* data, size_t size)
    return fclose(f) != 0;
 }
 
+MCTF_TEST(test_compression_zstd_zst_suffix)
+{
+   /* pgmoneta-muse decompresses pgBackRest files, which end in .zst */
+   char* input = "test_zstd_zst_suffix";
+   char* expected = "test_zstd_zst_suffix.expected";
+   char* zst = "test_zstd_zst_suffix.zst";
+   char* output = "test_zstd_zst_suffix.out";
+   char data[] = "pgBackRest names its zstd files .zst";
+
+   MCTF_ASSERT_INT_EQ(write_test_input(input, data, sizeof(data)), 0, cleanup, "could not write %s", input);
+   MCTF_ASSERT_INT_EQ(write_test_input(expected, data, sizeof(data)), 0, cleanup, "could not write %s", expected);
+   MCTF_ASSERT_INT_EQ(pgmoneta_zstandardc_file(input, zst), 0, cleanup, "zstd compression failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_decompress_file(zst, output, COMPRESSION_CLIENT_ZSTD, NULL), 0, cleanup,
+                      "decompressing a .zst file failed");
+   MCTF_ASSERT(pgmoneta_compare_files(expected, output), cleanup, "decompressed file differs");
+
+cleanup:
+   remove(input);
+   remove(expected);
+   remove(zst);
+   remove(output);
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_compress_directory_skips_symlinked_directories)
 {
    /* like a backup's data/pg_tblspc/<oid> -> tblspc_<name>/, the link target
