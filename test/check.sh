@@ -121,7 +121,7 @@ cleanup() {
    echo "Shutdown pgmoneta"
    if [[ -f "/tmp/pgmoneta.localhost.pid" ]]; then
      if [[ -f "$CONFIGURATION_DIRECTORY/pgmoneta_cli.conf" ]]; then
-       $EXECUTABLE_DIRECTORY/pgmoneta-cli -c $CONFIGURATION_DIRECTORY/pgmoneta_cli.conf shutdown
+       "$EXECUTABLE_DIRECTORY/pgmoneta-cli" -c "$CONFIGURATION_DIRECTORY/pgmoneta_cli.conf" shutdown
        sleep 5
      fi
      if [[ -f "/tmp/pgmoneta.localhost.pid" ]]; then
@@ -135,8 +135,8 @@ cleanup() {
    ipcs -m 2>/dev/null | awk '/^0x0/ {print $2}' | xargs -r -I {} ipcrm -m {} 2>/dev/null || true
 
    echo "Clean Test Resources"
-   if [[ -d $PGMONETA_ROOT_DIR ]]; then
-      if [[ -d $BASE_DIR ]]; then
+   if [[ -d "$PGMONETA_ROOT_DIR" ]]; then
+      if [[ -d "$BASE_DIR" ]]; then
         chmod -R u+rwx "$BASE_DIR" 2>/dev/null || true
         rm -Rf "$BASE_DIR"
       fi
@@ -144,41 +144,41 @@ cleanup() {
       if ls "$COVERAGE_DIR"/*.profraw >/dev/null 2>&1; then
        if command -v llvm-profdata >/dev/null 2>&1 && command -v llvm-cov >/dev/null 2>&1; then
          echo "Generating coverage report, expect error when the binary is not covered at all"
-         llvm-profdata merge -sparse $COVERAGE_DIR/*.profraw -o $COVERAGE_DIR/coverage.profdata 2>/dev/null || true
+         llvm-profdata merge -sparse "$COVERAGE_DIR/"*.profraw -o "$COVERAGE_DIR/coverage.profdata" 2>/dev/null || true
 
          echo "Generating $COVERAGE_DIR/coverage-report-libpgmoneta.txt"
-         llvm-cov report $EXECUTABLE_DIRECTORY/libpgmoneta.so \
-           --instr-profile=$COVERAGE_DIR/coverage.profdata \
-           --format=text > $COVERAGE_DIR/coverage-report-libpgmoneta.txt 2>/dev/null || true
+         llvm-cov report "$EXECUTABLE_DIRECTORY/libpgmoneta.so" \
+           --instr-profile="$COVERAGE_DIR/coverage.profdata" \
+           --format=text > "$COVERAGE_DIR/coverage-report-libpgmoneta.txt" 2>/dev/null || true
          echo "Generating $COVERAGE_DIR/coverage-report-pgmoneta.txt"
-         llvm-cov report $EXECUTABLE_DIRECTORY/pgmoneta \
-           --instr-profile=$COVERAGE_DIR/coverage.profdata \
-           --format=text > $COVERAGE_DIR/coverage-report-pgmoneta.txt 2>/dev/null || true
+         llvm-cov report "$EXECUTABLE_DIRECTORY/pgmoneta" \
+           --instr-profile="$COVERAGE_DIR/coverage.profdata" \
+           --format=text > "$COVERAGE_DIR/coverage-report-pgmoneta.txt" 2>/dev/null || true
         echo "Generating $COVERAGE_DIR/coverage-report-pgmoneta-cli.txt"
-        llvm-cov report $EXECUTABLE_DIRECTORY/pgmoneta-cli \
-           --instr-profile=$COVERAGE_DIR/coverage.profdata \
-           --format=text > $COVERAGE_DIR/coverage-report-pgmoneta-cli.txt 2>/dev/null || true
+        llvm-cov report "$EXECUTABLE_DIRECTORY/pgmoneta-cli" \
+           --instr-profile="$COVERAGE_DIR/coverage.profdata" \
+           --format=text > "$COVERAGE_DIR/coverage-report-pgmoneta-cli.txt" 2>/dev/null || true
         echo "Generating $COVERAGE_DIR/coverage-report-pgmoneta-admin.txt"
-        llvm-cov report $EXECUTABLE_DIRECTORY/pgmoneta-admin \
-           --instr-profile=$COVERAGE_DIR/coverage.profdata \
-           --format=text > $COVERAGE_DIR/coverage-report-pgmoneta-admin.txt 2>/dev/null || true
+        llvm-cov report "$EXECUTABLE_DIRECTORY/pgmoneta-admin" \
+           --instr-profile="$COVERAGE_DIR/coverage.profdata" \
+           --format=text > "$COVERAGE_DIR/coverage-report-pgmoneta-admin.txt" 2>/dev/null || true
 
          echo "Generating $COVERAGE_DIR/coverage-libpgmoneta.txt"
-         llvm-cov show $EXECUTABLE_DIRECTORY/libpgmoneta.so \
-           --instr-profile=$COVERAGE_DIR/coverage.profdata \
-           --format=text > $COVERAGE_DIR/coverage-libpgmoneta.txt 2>/dev/null || true
+         llvm-cov show "$EXECUTABLE_DIRECTORY/libpgmoneta.so" \
+           --instr-profile="$COVERAGE_DIR/coverage.profdata" \
+           --format=text > "$COVERAGE_DIR/coverage-libpgmoneta.txt" 2>/dev/null || true
          echo "Generating $COVERAGE_DIR/coverage-pgmoneta.txt"
-         llvm-cov show $EXECUTABLE_DIRECTORY/pgmoneta \
-           --instr-profile=$COVERAGE_DIR/coverage.profdata \
-           --format=text > $COVERAGE_DIR/coverage-pgmoneta.txt 2>/dev/null || true
+         llvm-cov show "$EXECUTABLE_DIRECTORY/pgmoneta" \
+           --instr-profile="$COVERAGE_DIR/coverage.profdata" \
+           --format=text > "$COVERAGE_DIR/coverage-pgmoneta.txt" 2>/dev/null || true
         echo "Generating $COVERAGE_DIR/coverage-pgmoneta-cli.txt"
-        llvm-cov show $EXECUTABLE_DIRECTORY/pgmoneta-cli \
-           --instr-profile=$COVERAGE_DIR/coverage.profdata \
-           --format=text > $COVERAGE_DIR/coverage-pgmoneta-cli.txt 2>/dev/null || true
+        llvm-cov show "$EXECUTABLE_DIRECTORY/pgmoneta-cli" \
+           --instr-profile="$COVERAGE_DIR/coverage.profdata" \
+           --format=text > "$COVERAGE_DIR/coverage-pgmoneta-cli.txt" 2>/dev/null || true
         echo "Generating $COVERAGE_DIR/coverage-pgmoneta-admin.txt"
-        llvm-cov show $EXECUTABLE_DIRECTORY/pgmoneta-admin \
-           --instr-profile=$COVERAGE_DIR/coverage.profdata \
-           --format=text > $COVERAGE_DIR/coverage-pgmoneta-admin.txt 2>/dev/null || true
+        llvm-cov show "$EXECUTABLE_DIRECTORY/pgmoneta-admin" \
+           --instr-profile="$COVERAGE_DIR/coverage.profdata" \
+           --format=text > "$COVERAGE_DIR/coverage-pgmoneta-admin.txt" 2>/dev/null || true
          echo "Coverage --> $COVERAGE_DIR"
        else
          echo "Coverage tools (llvm-profdata, llvm-cov) not found, skipping coverage report generation"
@@ -217,21 +217,21 @@ cleanup() {
 build_postgresql_image() {
   echo "Building the PostgreSQL $PG_VERSION image $IMAGE_NAME"
   CUR_DIR=$(pwd)
-  cd $TEST_PG_DIRECTORY
+  cd "$TEST_PG_DIRECTORY"
   set +e
   make clean
   set -e
   make build
-  cd $CUR_DIR
+  cd "$CUR_DIR"
 }
 
 cleanup_postgresql_image() {
   set +e
   echo "Cleanup of the PostgreSQL $PG_VERSION image $IMAGE_NAME"
   CUR_DIR=$(pwd)
-  cd $TEST_PG_DIRECTORY
+  cd "$TEST_PG_DIRECTORY"
   make clean
-  cd $CUR_DIR
+  cd "$CUR_DIR"
   set -e
 }
 
@@ -287,10 +287,10 @@ start_postgresql() {
   echo "Setting up PostgreSQL $PG_VERSION directory"
   set +e
   $SUDO rm -Rf /conf /pgconf /pgdata /pgwal
-  $SUDO cp -R $TEST_PG_DIRECTORY/root /
+  $SUDO cp -R "$TEST_PG_DIRECTORY/root" / || exit 1
   $SUDO ls /root
   $SUDO mkdir -p /conf /pgconf /pgdata /pgwal /pglog
-  $SUDO cp -R $TEST_PG_DIRECTORY/conf/* /conf/
+  $SUDO cp -R "$TEST_PG_DIRECTORY/conf/"* /conf/ || exit 1
   $SUDO ls /conf
   $SUDO chown -R postgres:postgres /conf /pgconf /pgdata /pgwal /pglog
   $SUDO chmod -R 777 /conf /pgconf /pgdata /pgwal /pglog /root
@@ -312,9 +312,9 @@ start_postgresql() {
   export PG_REPL_PASSWORD=${PG_REPL_PASSWORD}
 
   if [ "$(id -u)" -eq 0 ]; then
-    runuser -m -u postgres -- /root/usr/bin/run-postgresql-local
+    runuser -m -u postgres -- /root/usr/bin/run-postgresql-local || exit 1
   else
-    sudo -E -u postgres /root/usr/bin/run-postgresql-local
+    sudo -E -u postgres /root/usr/bin/run-postgresql-local || exit 1
   fi
   set -e
 }
@@ -324,7 +324,7 @@ start_postgresql_replica_local() {
   echo "Replica port is set to: $REPLICA_PORT"
 
   set +e
-  $SUDO cp -R $TEST_PG_DIRECTORY/root /
+  $SUDO cp -R "$TEST_PG_DIRECTORY/root" / || exit 1
   $SUDO mkdir -p /pgdata_replica
   $SUDO chown -R postgres:postgres /pgdata_replica
   $SUDO chmod 700 /pgdata_replica
@@ -459,16 +459,16 @@ remove_postgresql_replica_container() {
 }
 
 pgmoneta_initialize_configuration() {
-  touch $CONFIGURATION_DIRECTORY/pgmoneta.conf $CONFIGURATION_DIRECTORY/pgmoneta_users.conf $CONFIGURATION_DIRECTORY/pgmoneta_cli.conf 
+  touch "$CONFIGURATION_DIRECTORY/pgmoneta.conf" "$CONFIGURATION_DIRECTORY/pgmoneta_users.conf" "$CONFIGURATION_DIRECTORY/pgmoneta_cli.conf" 
   echo "Creating pgmoneta.conf, pgmoneta_users.conf and pgmoneta_cli.conf inside $CONFIGURATION_DIRECTORY ... ok"
-  cat <<EOF >$CONFIGURATION_DIRECTORY/pgmoneta_cli.conf
+  cat <<EOF >"$CONFIGURATION_DIRECTORY/pgmoneta_cli.conf"
 # CLI configuration
 unix_socket_dir = /tmp/
 log_type = file
 log_level = info
 log_path = $LOG_DIR/pgmoneta-cli.log
 EOF
-   cat <<EOF >$CONFIGURATION_DIRECTORY/pgmoneta.conf
+   cat <<EOF >"$CONFIGURATION_DIRECTORY/pgmoneta.conf"
 # Main configuration
 [pgmoneta]
 host = localhost
@@ -504,7 +504,7 @@ hot_standby = $HOT_STANDBY_DIRECTORY
 hot_standby_overrides = $HOT_STANDBY_DIRECTORY/overrides
 EOF
    if [[ "$PG_VERSION" -ge $PG_REPLICA_MIN_VERSION ]]; then
-   cat <<EOF >>$CONFIGURATION_DIRECTORY/pgmoneta.conf
+   cat <<EOF >>"$CONFIGURATION_DIRECTORY/pgmoneta.conf"
 # replica configuration
 [replica]
 host = localhost
@@ -515,13 +515,13 @@ workers = 4
 EOF
    fi
    echo "Add test configuration to pgmoneta.conf ... ok"
-   if [[ ! -e $HOME/.pgmoneta/master.key ]]; then
-     $EXECUTABLE_DIRECTORY/pgmoneta-admin master-key -P $PG_REPL_PASSWORD
+   if [[ ! -e "$HOME/.pgmoneta/master.key" ]]; then
+     "$EXECUTABLE_DIRECTORY/pgmoneta-admin" master-key -P $PG_REPL_PASSWORD
    fi
-   $EXECUTABLE_DIRECTORY/pgmoneta-admin -f $CONFIGURATION_DIRECTORY/pgmoneta_users.conf -U $PG_REPL_USER_NAME -P $PG_REPL_PASSWORD user add
+   "$EXECUTABLE_DIRECTORY/pgmoneta-admin" -f "$CONFIGURATION_DIRECTORY/pgmoneta_users.conf" -U $PG_REPL_USER_NAME -P $PG_REPL_PASSWORD user add
    echo "Add user $PG_REPL_USER_NAME to pgmoneta_users.conf file ... ok"
    echo "Keep a sample pgmoneta configuration"
-   cp $CONFIGURATION_DIRECTORY/pgmoneta.conf $CONFIGURATION_DIRECTORY/pgmoneta.conf.sample
+   cp "$CONFIGURATION_DIRECTORY/pgmoneta.conf" "$CONFIGURATION_DIRECTORY/pgmoneta.conf.sample"
    echo ""
 }
 
@@ -615,10 +615,10 @@ do_setup() {
   mkdir -p "$PGMONETA_ROOT_DIR"
   mkdir -p "$LOG_DIR" "$PG_LOG_DIR" "$COVERAGE_DIR" "$BASE_DIR" "$RETROSPECT_DIR" "$HOT_STANDBY_DIRECTORY"
   mkdir -p "$RESTORE_DIRECTORY" "$BACKUP_DIRECTORY" "$CONFIGURATION_DIRECTORY" "$WORKSPACE_DIRECTORY" "$RESOURCE_DIRECTORY" "$PGCONF_DIRECTORY"
-  cp -R "$PROJECT_DIRECTORY/test/resource" $BASE_DIR
-  cp -R $TEST_PG_DIRECTORY/conf/* $PGCONF_DIRECTORY/
-  chmod -R 777 $PG_LOG_DIR
-  chmod -R 777 $PGCONF_DIRECTORY
+  cp -R "$PROJECT_DIRECTORY/test/resource" "$BASE_DIR"
+  cp -R "$TEST_PG_DIRECTORY/conf/"* "$PGCONF_DIRECTORY/"
+  chmod -R 777 "$PG_LOG_DIR"
+  chmod -R 777 "$PGCONF_DIRECTORY"
 
   if need_compile; then
     echo "Building pgmoneta (binaries missing or sources changed)"
@@ -666,7 +666,7 @@ execute_testcases() {
    if pgrep -f pgmoneta >/dev/null 2>&1 || [[ -f "/tmp/pgmoneta.localhost.pid" ]]; then
       echo "Clean up any existing pgmoneta processes"
       if [[ -f "/tmp/pgmoneta.localhost.pid" ]]; then
-         $EXECUTABLE_DIRECTORY/pgmoneta-cli -c $CONFIGURATION_DIRECTORY/pgmoneta.conf shutdown 2>/dev/null || true
+         "$EXECUTABLE_DIRECTORY/pgmoneta-cli" -c "$CONFIGURATION_DIRECTORY/pgmoneta.conf" shutdown 2>/dev/null || true
          sleep 3
       fi
       if pgrep -f pgmoneta >/dev/null 2>&1; then
@@ -683,13 +683,13 @@ execute_testcases() {
    fi
    
    echo "Starting pgmoneta server in daemon mode"
-   $EXECUTABLE_DIRECTORY/pgmoneta -c $CONFIGURATION_DIRECTORY/pgmoneta.conf -u $CONFIGURATION_DIRECTORY/pgmoneta_users.conf -d
+   "$EXECUTABLE_DIRECTORY/pgmoneta" -c "$CONFIGURATION_DIRECTORY/pgmoneta.conf" -u "$CONFIGURATION_DIRECTORY/pgmoneta_users.conf" -d
    echo "Wait for pgmoneta to be ready"
    sleep 10
    
    for i in {1..5}; do
       if [[ -f "/tmp/pgmoneta.localhost.pid" ]]; then
-         if $EXECUTABLE_DIRECTORY/pgmoneta-cli -c $CONFIGURATION_DIRECTORY/pgmoneta_cli.conf status details >/dev/null 2>&1; then
+         if "$EXECUTABLE_DIRECTORY/pgmoneta-cli" -c "$CONFIGURATION_DIRECTORY/pgmoneta_cli.conf" status details >/dev/null 2>&1; then
             echo "pgmoneta server started ... ok"
             break
          fi
@@ -697,7 +697,7 @@ execute_testcases() {
       if [[ $i -eq 5 ]]; then
          echo "pgmoneta server not started ... not ok"
          echo "Checking logs:"
-         tail -20 $LOG_DIR/pgmoneta.log 2>/dev/null || echo "Log file not found"
+         tail -20 "$LOG_DIR/pgmoneta.log" 2>/dev/null || echo "Log file not found"
          exit 1
       fi
       sleep 2
@@ -705,7 +705,7 @@ execute_testcases() {
 
    echo "Wait for WAL streaming to be ready"
    for i in {1..5}; do
-     OUTPUT=$($EXECUTABLE_DIRECTORY/pgmoneta-cli -c $CONFIGURATION_DIRECTORY/pgmoneta_cli.conf status details -F json 2>/dev/null)
+     OUTPUT=$("$EXECUTABLE_DIRECTORY/pgmoneta-cli" -c "$CONFIGURATION_DIRECTORY/pgmoneta_cli.conf" status details -F json 2>/dev/null)
      TRUE_COUNT=$(echo "$OUTPUT" | grep -c '"WalStreaming": true')
      FALSE_COUNT=$(echo "$OUTPUT" | grep -c '"WalStreaming": false')
         if [ "$FALSE_COUNT" -eq 0 ] && [ "$TRUE_COUNT" -gt 0 ]; then
@@ -715,7 +715,7 @@ execute_testcases() {
       if [[ $i -eq 5 ]]; then
          echo "WAL streaming not ready ... not ok"
          echo "Checking logs:"
-         tail -20 $LOG_DIR/pgmoneta.log 2>/dev/null || echo "Log file not found"
+         tail -20 "$LOG_DIR/pgmoneta.log" 2>/dev/null || echo "Log file not found"
          exit 1
       fi
       echo "Waiting for WAL streaming to be ready"
@@ -732,7 +732,7 @@ execute_testcases() {
       elif [[ -n "${MODULE_FILTER:-}" ]]; then
          TEST_FILTER_ARGS=(-m "$MODULE_FILTER")
       fi
-      $TEST_DIRECTORY/pgmoneta-test "${TEST_FILTER_ARGS[@]}"
+      "$TEST_DIRECTORY/pgmoneta-test" "${TEST_FILTER_ARGS[@]}"
       if [[ $? -ne 0 ]]; then
          exit 1
       fi
@@ -877,21 +877,23 @@ if [[ "$SUBCOMMAND" == "setup" ]]; then
 fi
 if [[ "$SUBCOMMAND" == "clean" ]]; then
    detect_container_engine
-   rm -Rf $COVERAGE_DIR
+   rm -Rf "$COVERAGE_DIR"
    cleanup
    cleanup_postgresql_image
-   rm -Rf $PGMONETA_ROOT_DIR
+   rm -Rf "$PGMONETA_ROOT_DIR"
    exit 0
 fi
 if [[ "$SUBCOMMAND" == "ci" ]]; then
    MODE="ci"
    PORT=5432
    export PGMONETA_TEST_LOCAL_RESTORE=1
-   trap cleanup EXIT SIGINT
+   trap cleanup EXIT
+   trap 'exit 130' INT TERM
    run_tests
    exit 0
 fi
 # Default: run tests (full suite or with -t/-m filter)
 detect_container_engine
-trap cleanup EXIT SIGINT
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 run_tests
