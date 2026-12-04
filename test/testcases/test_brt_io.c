@@ -35,6 +35,8 @@
 #include <utils.h>
 #include <walfile/wal_reader.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 static void relation_fork_init(int spcoid, int dboid, int relnum, enum fork_number forknum, struct rel_file_locator* r, enum fork_number* frk);
 static int consecutive_mark_block_modified(block_ref_table* brt, struct rel_file_locator* rlocator, enum fork_number frk, block_number blkno, int n);
@@ -150,6 +152,166 @@ MCTF_TEST(test_pgmoneta_brt_get_blocks_stop_beyond_nchunks)
 cleanup:
    free(blocks);
    pgmoneta_brt_destroy(brt);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pgmoneta_brt_read_across_buffer_boundary)
+{
+   int nblocks = 0;
+   int base_count = MAX_ENTRIES_PER_CHUNK + 1;
+   uint32_t nchunks = 10;
+   block_ref_table* brt = NULL;
+   block_ref_table* read_brt = NULL;
+   block_ref_table* brt_many = NULL;
+   block_ref_table* read_many = NULL;
+   block_number* blocks = NULL;
+   struct rel_file_locator rlocator;
+   enum fork_number frk;
+   block_ref_table_entry* entry = NULL;
+   char* path = NULL;
+
+   pgmoneta_test_setup();
+
+   path = get_backup_summary_path();
+   path = pgmoneta_append(path, "tmp.summary");
+
+   /* Part 1: single relation with 10 bitmap chunks (~81 KB > 64 KB buffer) */
+   MCTF_ASSERT(!pgmoneta_brt_create_empty(&brt), cleanup, "BRT creation failed");
+   relation_fork_init(1663, 234, 345, MAIN_FORKNUM, &rlocator, &frk);
+
+   for (uint32_t c = 0; c < nchunks; c++)
+   {
+      MCTF_ASSERT(!consecutive_mark_block_modified(brt, &rlocator, frk, c * BLOCKS_PER_CHUNK, base_count),
+                  cleanup, "Mark modified failed");
+   }
+   /* Ensure chunk 6's final bit is set while chunk 7's tail stays 0 */
+   MCTF_ASSERT(!pgmoneta_brt_mark_block_modified(brt, &rlocator, frk, 6 * BLOCKS_PER_CHUNK + BLOCKS_PER_CHUNK - 1),
+               cleanup, "Mark tail block failed");
+
+   MCTF_ASSERT(!brt_write(brt), cleanup, "BRT write failed");
+   pgmoneta_brt_destroy(brt);
+   brt = NULL;
+
+   MCTF_ASSERT(!brt_read(&read_brt), cleanup, "BRT read failed");
+   entry = pgmoneta_brt_get_entry(read_brt, &rlocator, frk, NULL);
+   MCTF_ASSERT_PTR_NONNULL(entry, cleanup, "Entry not found after BRT read");
+
+   blocks = calloc(BLOCKS_PER_CHUNK, sizeof(block_number));
+   MCTF_ASSERT_PTR_NONNULL(blocks, cleanup, "Allocation failed");
+
+   for (uint32_t c = 0; c < nchunks; c++)
+   {
+      int expected_count = (c == 6) ? base_count + 1 : base_count;
+      block_number start_blk = c * BLOCKS_PER_CHUNK;
+      block_number stop_blk = (c + 1) * BLOCKS_PER_CHUNK;
+
+      nblocks = 0;
+      MCTF_ASSERT(!pgmoneta_brt_entry_get_blocks(entry, start_blk, stop_blk, blocks, BLOCKS_PER_CHUNK, &nblocks),
+                  cleanup, "Get blocks failed");
+      MCTF_ASSERT_INT_EQ(nblocks, expected_count, cleanup, "Chunk block count mismatch across 64 KB boundary");
+      MCTF_ASSERT_INT_EQ(blocks[0], start_blk, cleanup, "Chunk first block mismatch across 64 KB boundary");
+      if (c != 6)
+      {
+         MCTF_ASSERT_INT_EQ(blocks[nblocks - 1], start_blk + base_count - 1, cleanup,
+                            "Chunk last block mismatch across 64 KB boundary");
+      }
+      else
+      {
+         MCTF_ASSERT_INT_EQ(blocks[nblocks - 1], start_blk + BLOCKS_PER_CHUNK - 1, cleanup,
+                            "Chunk 6 tail block mismatch");
+      }
+   }
+
+   /* Part 2: 2500 relations (~70 KB > 64 KB) so serialized relation headers cross the buffer boundary */
+   MCTF_ASSERT(!pgmoneta_brt_create_empty(&brt_many), cleanup, "Multi-relation BRT creation failed");
+   for (uint32_t i = 1; i <= 2500; i++)
+   {
+      relation_fork_init(1663, 234, (int)i, MAIN_FORKNUM, &rlocator, &frk);
+      MCTF_ASSERT(!pgmoneta_brt_mark_block_modified(brt_many, &rlocator, frk, i % 100),
+                  cleanup, "Mark modified failed for multi-relation BRT");
+   }
+
+   MCTF_ASSERT(!brt_write(brt_many), cleanup, "Multi-relation BRT write failed");
+   pgmoneta_brt_destroy(brt_many);
+   brt_many = NULL;
+
+   MCTF_ASSERT(!brt_read(&read_many), cleanup, "Multi-relation BRT read failed");
+   MCTF_ASSERT_INT_EQ((int)read_many->table->size, 2500, cleanup, "Multi-relation BRT entry count mismatch");
+
+   for (uint32_t i = 1; i <= 2500; i++)
+   {
+      relation_fork_init(1663, 234, (int)i, MAIN_FORKNUM, &rlocator, &frk);
+      entry = pgmoneta_brt_get_entry(read_many, &rlocator, frk, NULL);
+      MCTF_ASSERT_PTR_NONNULL(entry, cleanup, "Relation entry missing after BRT read");
+
+      nblocks = 0;
+      MCTF_ASSERT(!pgmoneta_brt_entry_get_blocks(entry, 0, BLOCKS_PER_CHUNK, blocks, BLOCKS_PER_CHUNK, &nblocks),
+                  cleanup, "Get blocks failed for multi-relation BRT");
+      MCTF_ASSERT_INT_EQ(nblocks, 1, cleanup, "Unexpected block count for relation entry");
+      MCTF_ASSERT_INT_EQ(blocks[0], i % 100, cleanup, "Unexpected block number for relation entry");
+   }
+
+cleanup:
+   free(blocks);
+   pgmoneta_brt_destroy(brt);
+   pgmoneta_brt_destroy(read_brt);
+   pgmoneta_brt_destroy(brt_many);
+   pgmoneta_brt_destroy(read_many);
+   if (path != NULL)
+   {
+      remove(path);
+      free(path);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pgmoneta_brt_read_truncated_file)
+{
+   block_ref_table* brt = NULL;
+   block_ref_table* read_brt = NULL;
+   struct rel_file_locator rlocator;
+   enum fork_number frk;
+   char* path = NULL;
+
+   pgmoneta_test_setup();
+
+   path = get_backup_summary_path();
+   path = pgmoneta_append(path, "tmp.summary");
+
+   MCTF_ASSERT(!pgmoneta_brt_create_empty(&brt), cleanup, "BRT creation failed");
+   relation_fork_init(1663, 234, 345, MAIN_FORKNUM, &rlocator, &frk);
+   MCTF_ASSERT(!consecutive_mark_block_modified(brt, &rlocator, frk, 0, 4), cleanup, "Mark modified failed");
+   MCTF_ASSERT(!brt_write(brt), cleanup, "BRT write failed");
+   pgmoneta_brt_destroy(brt);
+   brt = NULL;
+
+   /* Truncate mid-entry after magic header */
+   MCTF_ASSERT_INT_EQ(truncate(path, (off_t)(sizeof(uint32_t) + 8)), 0, cleanup, "truncate failed");
+   MCTF_ASSERT(pgmoneta_brt_read(path, &read_brt) != 0, cleanup, "Truncated entry BRT read should fail");
+   MCTF_ASSERT_PTR_NULL(read_brt, cleanup, "Failed BRT read should keep output NULL");
+
+   /* Rebuild and truncate mid-chunk data */
+   MCTF_ASSERT(!pgmoneta_brt_create_empty(&brt), cleanup, "BRT creation failed");
+   MCTF_ASSERT(!consecutive_mark_block_modified(brt, &rlocator, frk, 0, 4), cleanup, "Mark modified failed");
+   MCTF_ASSERT(!brt_write(brt), cleanup, "BRT write failed");
+   pgmoneta_brt_destroy(brt);
+   brt = NULL;
+
+   MCTF_ASSERT_INT_EQ(truncate(path, (off_t)(sizeof(uint32_t) + sizeof(block_ref_table_serialized_entry) + sizeof(uint16_t) + 2)),
+                      0, cleanup, "truncate mid-chunk failed");
+   MCTF_ASSERT(pgmoneta_brt_read(path, &read_brt) != 0, cleanup, "Truncated chunk BRT read should fail");
+   MCTF_ASSERT_PTR_NULL(read_brt, cleanup, "Failed BRT read should keep output NULL");
+
+cleanup:
+   pgmoneta_brt_destroy(brt);
+   pgmoneta_brt_destroy(read_brt);
+   if (path != NULL)
+   {
+      remove(path);
+      free(path);
+   }
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
