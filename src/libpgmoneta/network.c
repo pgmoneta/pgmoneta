@@ -181,6 +181,12 @@ pgmoneta_bind_unix_socket(char* directory, char* file, int* fd)
       directory = pgmoneta_get_tmpdir();
    }
 
+   if (strlen(directory) + 1 + strlen(file) >= sizeof(addr.sun_path))
+   {
+      pgmoneta_log_error("pgmoneta_bind_unix_socket: path too long: %s/%s", directory, file);
+      goto error;
+   }
+
    memset(&buf, 0, sizeof(buf));
    pgmoneta_snprintf(&buf[0], sizeof(buf), "%s", directory);
 
