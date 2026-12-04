@@ -1027,13 +1027,23 @@ cleanup:
 MCTF_TEST_NEGATIVE(test_compression_gunzip_string_truncated_and_empty)
 {
    unsigned char truncated_hdr[] = {0x1f, 0x8b, 0x08, 0x00};
-   unsigned char* gz = NULL;
+   static unsigned char stale_gz[] = {0};
+   unsigned char* gz = stale_gz;
    size_t gz_size = 0;
    char* out = NULL;
 
+   gz_size = sizeof(stale_gz);
    MCTF_ASSERT_INT_EQ(pgmoneta_gzip_string(NULL, &gz, &gz_size), 1, cleanup, "NULL input string to gzip must fail");
+   MCTF_ASSERT_PTR_NULL(gz, cleanup, "gzip output buffer should be reset on NULL input");
+   MCTF_ASSERT(gz_size == 0, cleanup, "gzip output size should be reset on NULL input");
+
+   gz_size = sizeof(stale_gz);
    MCTF_ASSERT_INT_EQ(pgmoneta_gzip_string("test", NULL, &gz_size), 1, cleanup, "NULL output buffer pointer to gzip must fail");
+   MCTF_ASSERT(gz_size == 0, cleanup, "gzip output size should be reset on NULL output buffer pointer");
+
+   gz = stale_gz;
    MCTF_ASSERT_INT_EQ(pgmoneta_gzip_string("test", &gz, NULL), 1, cleanup, "NULL buffer size pointer to gzip must fail");
+   MCTF_ASSERT_PTR_NULL(gz, cleanup, "gzip output buffer should be reset on NULL output size pointer");
 
    MCTF_ASSERT_INT_EQ(pgmoneta_gunzip_string(NULL, 0, &out), 1, cleanup, "NULL buffer must fail");
    MCTF_ASSERT_PTR_NULL(out, cleanup, "out should remain NULL on NULL buffer");
@@ -1057,6 +1067,9 @@ MCTF_TEST_NEGATIVE(test_compression_gunzip_string_truncated_and_empty)
 
 cleanup:
    free(out);
-   free(gz);
+   if (gz != stale_gz)
+   {
+      free(gz);
+   }
    MCTF_FINISH();
 }
