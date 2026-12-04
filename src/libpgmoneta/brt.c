@@ -43,13 +43,13 @@ static block_ref_table_entry* brt_lookup(block_ref_table* brt, block_ref_table_k
 static void brt_set_limit_block(block_ref_table_entry* entry, block_number limit_block);
 static int brt_mark_block_modified(block_ref_table_entry* entry, block_number blocknum);
 
-static void brt_write(FILE* f, block_ref_table_buffer* buffer, void* data, int length);
-static int brt_read(FILE* f, struct block_ref_table_reader* reader, void* data, int length);
-static void brt_file_terminate(FILE* f, block_ref_table_buffer* buffer);
-static void brt_flush(FILE* f, block_ref_table_buffer* buffer);
+static int brt_write(FILE* f, block_ref_table_buffer* buffer, void* data, size_t length);
+static int brt_read(FILE* f, struct block_ref_table_reader* reader, void* data, size_t length);
+static int brt_file_terminate(FILE* f, block_ref_table_buffer* buffer);
+static int brt_flush(FILE* f, block_ref_table_buffer* buffer);
 
-static bool brt_read_next_relation(FILE* f, struct block_ref_table_reader* reader, struct rel_file_locator* rlocator, enum fork_number* forknum, block_number* limit_block);
-static unsigned brt_reader_get_blocks(FILE* f, struct block_ref_table_reader* reader, block_number* blocks, int nblocks);
+static bool brt_read_next_relation(FILE* f, struct block_ref_table_reader* reader, struct rel_file_locator* rlocator, enum fork_number* forknum, block_number* limit_block, bool* error);
+static unsigned brt_reader_get_blocks(FILE* f, struct block_ref_table_reader* reader, block_number* blocks, int nblocks, bool* error);
 
 int
 pgmoneta_brt_create_empty(block_ref_table** brt)
@@ -305,7 +305,10 @@ pgmoneta_brt_write(block_ref_table* brt, char* file_path)
    memset(buffer, 0, sizeof(block_ref_table_buffer));
 
    /* Write the magic number first */
-   brt_write(file, buffer, &magic, sizeof(uint32_t));
+   if (brt_write(file, buffer, &magic, sizeof(uint32_t)))
+   {
+      goto error;
+   }
 
    if (brt->table->size > 0)
    {
@@ -349,7 +352,10 @@ pgmoneta_brt_write(block_ref_table* brt, char* file_path)
          block_ref_table_key key = {0};
 
          /* Write the serialized entry itself. */
-         brt_write(file, buffer, sentry, sizeof(block_ref_table_serialized_entry));
+         if (brt_write(file, buffer, sentry, sizeof(block_ref_table_serialized_entry)))
+         {
+            goto error;
+         }
 
          /* Look up the original entry so we can access the chunks. */
          memcpy(&key.rlocator, &sentry->rlocator, sizeof(struct rel_file_locator));
@@ -359,7 +365,10 @@ pgmoneta_brt_write(block_ref_table* brt, char* file_path)
          /* Write the untruncated portion of the chunk length array. */
          if (sentry->nchunks != 0)
          {
-            brt_write(file, buffer, brtentry->chunk_usage, sentry->nchunks * sizeof(uint16_t));
+            if (brt_write(file, buffer, brtentry->chunk_usage, sentry->nchunks * sizeof(uint16_t)))
+            {
+               goto error;
+            }
          }
 
          /* Write the contents of each chunk. */
@@ -369,13 +378,19 @@ pgmoneta_brt_write(block_ref_table* brt, char* file_path)
             {
                continue;
             }
-            brt_write(file, buffer, brtentry->chunk_data[j], brtentry->chunk_usage[j] * sizeof(uint16_t));
+            if (brt_write(file, buffer, brtentry->chunk_data[j], brtentry->chunk_usage[j] * sizeof(uint16_t)))
+            {
+               goto error;
+            }
          }
       }
    }
 
-   // /* Write out appropriate terminator and flush buffer. */
-   brt_file_terminate(file, buffer);
+   /* Write out appropriate terminator and flush buffer. */
+   if (brt_file_terminate(file, buffer))
+   {
+      goto error;
+   }
 
    fflush(file);
    fclose(file);
@@ -405,8 +420,16 @@ pgmoneta_brt_read(char* file_path, block_ref_table** brt)
    unsigned nblocks;
    struct block_ref_table_reader* reader = NULL;
    uint32_t magic;
+   bool err = false;
 
-   file = fopen(file_path, "r");
+   if (file_path == NULL || brt == NULL)
+   {
+      return 1;
+   }
+
+   *brt = NULL;
+
+   file = fopen(file_path, "rb");
    if (file == NULL)
    {
       return 1; // Error opening file
@@ -433,7 +456,7 @@ pgmoneta_brt_read(char* file_path, block_ref_table** brt)
       goto error;
    }
 
-   while (brt_read_next_relation(file, reader, &rlocator, &forknum, &limit_block))
+   while (brt_read_next_relation(file, reader, &rlocator, &forknum, &limit_block, &err))
    {
       if (pgmoneta_brt_set_limit_block(b, &rlocator, forknum, limit_block))
       {
@@ -443,7 +466,11 @@ pgmoneta_brt_read(char* file_path, block_ref_table** brt)
       /* Read blocks in chunks */
       while (1)
       {
-         nblocks = brt_reader_get_blocks(file, reader, blocks, BLOCKS_PER_READ);
+         nblocks = brt_reader_get_blocks(file, reader, blocks, BLOCKS_PER_READ, &err);
+         if (err)
+         {
+            goto error;
+         }
          if (nblocks == 0)
          {
             break;
@@ -459,8 +486,14 @@ pgmoneta_brt_read(char* file_path, block_ref_table** brt)
       }
    }
 
+   if (err)
+   {
+      goto error;
+   }
+
    *brt = b;
    fclose(file);
+   free(reader->chunk_size);
    free(reader);
    return 0;
 error:
@@ -469,7 +502,11 @@ error:
       fclose(file);
    }
    pgmoneta_brt_destroy(b);
-   free(reader);
+   if (reader != NULL)
+   {
+      free(reader->chunk_size);
+      free(reader);
+   }
    return 1;
 }
 
@@ -825,35 +862,48 @@ static bool
 brt_read_next_relation(FILE* f, struct block_ref_table_reader* reader,
                        struct rel_file_locator* rlocator,
                        enum fork_number* forknum,
-                       block_number* limit_block)
+                       block_number* limit_block,
+                       bool* error)
 {
-   block_ref_table_serialized_entry sentry;
+   block_ref_table_serialized_entry sentry = {0};
    block_ref_table_serialized_entry zentry = {0};
 
    /* Read serialized entry. */
-   brt_read(f, reader, &sentry, sizeof(block_ref_table_serialized_entry));
+   if (brt_read(f, reader, &sentry, sizeof(block_ref_table_serialized_entry)))
+   {
+      *error = true;
+      return false;
+   }
 
    if (memcmp(&sentry, &zentry, sizeof(block_ref_table_serialized_entry)) == 0)
    {
-      if (reader->chunk_size != NULL)
-      {
-         free(reader->chunk_size);
-      }
+      free(reader->chunk_size);
+      reader->chunk_size = NULL;
       return false;
    }
 
    /* Read chunk size array. */
-   if (reader->chunk_size != NULL)
+   free(reader->chunk_size);
+   reader->chunk_size = NULL;
+   if (sentry.nchunks > 0)
    {
-      free(reader->chunk_size);
+      reader->chunk_size = (uint16_t*)malloc((size_t)sentry.nchunks * sizeof(uint16_t));
+      if (reader->chunk_size == NULL)
+      {
+         *error = true;
+         return false;
+      }
+      if (brt_read(f, reader, reader->chunk_size, (size_t)sentry.nchunks * sizeof(uint16_t)))
+      {
+         *error = true;
+         return false;
+      }
    }
-   reader->chunk_size = (uint16_t*)malloc(sentry.nchunks * sizeof(uint16_t));
-   brt_read(f, reader, reader->chunk_size,
-            sentry.nchunks * sizeof(uint16_t));
 
    /* Set up for chunk scan. */
    reader->total_chunks = sentry.nchunks;
    reader->consumed_chunks = 0;
+   reader->chunk_position = 0;
 
    /* Return data to caller. */
    memcpy(rlocator, &sentry.rlocator, sizeof(struct rel_file_locator));
@@ -865,7 +915,8 @@ brt_read_next_relation(FILE* f, struct block_ref_table_reader* reader,
 static unsigned
 brt_reader_get_blocks(FILE* f, struct block_ref_table_reader* reader,
                       block_number* blocks,
-                      int nblocks)
+                      int nblocks,
+                      bool* error)
 {
    int blocks_found = 0;
    uint16_t next_chunk_size;
@@ -933,9 +984,18 @@ brt_reader_get_blocks(FILE* f, struct block_ref_table_reader* reader,
        * underlying file.
        */
       next_chunk_size = reader->chunk_size[reader->consumed_chunks];
+      if (next_chunk_size > MAX_ENTRIES_PER_CHUNK)
+      {
+         *error = true;
+         return 0;
+      }
       if (next_chunk_size > 0)
       {
-         brt_read(f, reader, reader->chunk_data, next_chunk_size * sizeof(uint16_t));
+         if (brt_read(f, reader, reader->chunk_data, (size_t)next_chunk_size * sizeof(uint16_t)))
+         {
+            *error = true;
+            return 0;
+         }
       }
       ++reader->consumed_chunks;
       reader->chunk_position = 0;
@@ -1015,66 +1075,99 @@ brt_comparator(const void* a, const void* b)
    return 0;
 }
 
-static void
+static int
 brt_flush(FILE* f, block_ref_table_buffer* buffer)
 {
    size_t bytes_written = 0;
+   size_t written = 0;
+
    while (bytes_written < (size_t)buffer->used)
    {
-      bytes_written += fwrite(buffer->data, sizeof(char), buffer->used, f);
+      written = fwrite(buffer->data + bytes_written, sizeof(char), (size_t)buffer->used - bytes_written, f);
+      if (written == 0)
+      {
+         return 1;
+      }
+      bytes_written += written;
    }
-   fflush(f);
+   if (fflush(f) != 0)
+   {
+      return 1;
+   }
 
    buffer->used = 0;
+   return 0;
 }
 
-static void
-brt_write(FILE* f, block_ref_table_buffer* buffer, void* data, int length)
+static int
+brt_write(FILE* f, block_ref_table_buffer* buffer, void* data, size_t length)
 {
    size_t bytes_written = 0;
+   size_t written = 0;
    size_t buffer_size = sizeof(buffer->data);
 
-   /* If the new data can't fit into the buffer, flush the buffer. */
-   if ((size_t)(buffer->used + length) > buffer_size)
+   if (length == 0)
    {
-      brt_flush(f, buffer);
+      return 0;
+   }
+
+   /* If the new data can't fit into the buffer, flush the buffer. */
+   if ((size_t)buffer->used + length > buffer_size)
+   {
+      if (brt_flush(f, buffer))
+      {
+         return 1;
+      }
    }
 
    /* If the new data would fill the buffer, or more, write it directly. */
-   if ((size_t)length >= buffer_size)
+   if (length >= buffer_size)
    {
-      while (bytes_written < (size_t)length)
+      while (bytes_written < length)
       {
-         bytes_written += fwrite((char*)data, sizeof(char), length, f);
+         written = fwrite((char*)data + bytes_written, sizeof(char), length - bytes_written, f);
+         if (written == 0)
+         {
+            return 1;
+         }
+         bytes_written += written;
       }
-      fflush(f);
-      return;
+      if (fflush(f) != 0)
+      {
+         return 1;
+      }
+      return 0;
    }
 
    /* Otherwise, copy the new data into the buffer. */
    memcpy(&buffer->data[buffer->used], data, length);
-   buffer->used += length;
+   buffer->used += (int)length;
+   return 0;
 }
 
 static int
-brt_read(FILE* f, struct block_ref_table_reader* reader, void* data, int length)
+brt_read(FILE* f, struct block_ref_table_reader* reader, void* data, size_t length)
 {
    block_ref_table_buffer* buffer = &reader->buffer;
    size_t buffer_size = sizeof(buffer->data);
-   int bytes_to_copy, bytes_read;
+   size_t bytes_to_copy = 0;
+   size_t bytes_read = 0;
+   char* out = (char*)data;
 
    while (length > 0)
    {
       if (buffer->cursor < buffer->used) /* There is data in the buffer to read */
       {
-         bytes_to_copy = MIN(length, buffer->used - buffer->cursor);
-         memcpy(data, &buffer->data[buffer->cursor], bytes_to_copy);
-         buffer->cursor += bytes_to_copy;
+         bytes_to_copy = MIN(length, (size_t)(buffer->used - buffer->cursor));
+         memcpy(out, &buffer->data[buffer->cursor], bytes_to_copy);
+         out += bytes_to_copy;
+         buffer->cursor += (int)bytes_to_copy;
          length -= bytes_to_copy;
       }
-      else if ((size_t)length >= buffer_size) /* Read directly in this case */
+      else if (length >= buffer_size) /* Read directly in this case */
       {
-         bytes_read = fread(data, sizeof(char), length, f);
+         bytes_read = fread(out, sizeof(char), length, f);
+         out += bytes_read;
          length -= bytes_read;
          if (bytes_read == 0)
          {
@@ -1083,7 +1176,7 @@ brt_read(FILE* f, struct block_ref_table_reader* reader, void* data, int length)
       }
       else /* Refill the buffer */
       {
-         buffer->used = fread(&buffer->data[0], sizeof(char), buffer_size, f);
+         buffer->used = (int)fread(&buffer->data[0], sizeof(char), buffer_size, f);
          buffer->cursor = 0;
          if (buffer->used == 0)
          {
@@ -1094,12 +1187,19 @@ brt_read(FILE* f, struct block_ref_table_reader* reader, void* data, int length)
    return 0;
 }
 
-static void
+static int
 brt_file_terminate(FILE* f, block_ref_table_buffer* buffer)
 {
    block_ref_table_serialized_entry zentry = {0};
    /* Write a sentinel indicating that there are no more entries. */
-   brt_write(f, buffer, &zentry, sizeof(block_ref_table_serialized_entry));
+   if (brt_write(f, buffer, &zentry, sizeof(block_ref_table_serialized_entry)))
+   {
+      return 1;
+   }
    /* Flush any leftover data out of our buffer. */
-   brt_flush(f, buffer);
+   if (brt_flush(f, buffer))
+   {
+      return 1;
+   }
+   return 0;
 }
