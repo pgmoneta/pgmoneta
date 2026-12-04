@@ -6118,20 +6118,11 @@ void*
 pgmoneta_allocate_aligned(size_t size, size_t alignment)
 {
    void* ptr = NULL;
-#if defined(__linux__)
    if (posix_memalign(&ptr, alignment, size) != 0)
    {
       pgmoneta_log_error("Failed to allocate aligned memory: size=%zu alignment=%zu", size, alignment);
       return NULL;
    }
-#else
-   /* On non-Linux platforms, use regular malloc */
-   ptr = malloc(size);
-   if (ptr == NULL)
-   {
-      pgmoneta_log_error("Failed to allocate memory: size=%zu", size);
-   }
-#endif
    return ptr;
 }
 
