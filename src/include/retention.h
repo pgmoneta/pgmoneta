@@ -34,6 +34,7 @@ extern "C" {
 #endif
 
 #include <pgmoneta.h>
+#include <info.h>
 
 #include <stdlib.h>
 
@@ -43,6 +44,23 @@ extern "C" {
  */
 void
 pgmoneta_retention(char** argv);
+
+/**
+ * Mark backups to keep according to the retention policy at a reference time.
+ * @param server The server index in the shared configuration
+ * @param reference_time The reference time, interpreted in the local timezone
+ * @param retention_days The daily retention interval
+ * @param retention_weeks The number of weeks, or -1 to disable
+ * @param retention_months The number of months, or -1 to disable
+ * @param retention_years The number of years, or -1 to disable
+ * @param number_of_backups The number of backups
+ * @param backups The backups ordered from oldest to newest
+ * @param retention_keep The allocated keep flags, freed by the caller, or NULL on allocation failure
+ */
+void
+pgmoneta_mark_retention(int server, time_t reference_time, int retention_days,
+                        int retention_weeks, int retention_months, int retention_years,
+                        int number_of_backups, struct backup** backups, bool** retention_keep);
 
 #ifdef __cplusplus
 }

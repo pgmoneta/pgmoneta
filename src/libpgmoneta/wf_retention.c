@@ -30,6 +30,7 @@
 #include <pgmoneta.h>
 #include <delete.h>
 #include <logging.h>
+#include <retention.h>
 #include <utils.h>
 #include <workflow.h>
 
@@ -46,8 +47,6 @@ static char* retention_name(void);
 static int retention_setup(char*, struct art*);
 static int retention_execute(char*, struct art*);
 static int retention_teardown(char*, struct art*);
-static void mark_retention(int server, int retention_days, int retention_weeks, int retention_months,
-                           int retention_years, int number_of_backups, struct backup** backups, bool** retention_flags);
 
 struct workflow*
 pgmoneta_create_retention(void)
@@ -156,8 +155,8 @@ retention_execute(char* name __attribute__((unused)), struct art* nodes)
 
       if (number_of_backups > 0)
       {
-         mark_retention(i, retention_days, retention_weeks, retention_months,
-                        retention_years, number_of_backups, backups, &retention_keep);
+         pgmoneta_mark_retention(i, time(NULL), retention_days, retention_weeks, retention_months,
+                                 retention_years, number_of_backups, backups, &retention_keep);
          for (int j = 0; retention_keep != NULL && j < number_of_backups; j++)
          {
             if (!retention_keep[j])
@@ -255,9 +254,9 @@ retention_teardown(char* name __attribute__((unused)), struct art* nodes)
    return 0;
 }
 
-static void
-mark_retention(int server, int retention_days, int retention_weeks, int retention_months,
-               int retention_years, int number_of_backups, struct backup** backups, bool** retention_keep)
+void
+pgmoneta_mark_retention(int server, time_t reference_time, int retention_days, int retention_weeks, int retention_months,
+                        int retention_years, int number_of_backups, struct backup** backups, bool** retention_keep)
 {
    bool* keep = NULL;
    time_t t;
@@ -280,7 +279,7 @@ mark_retention(int server, int retention_days, int retention_weeks, int retentio
    {
       keep[i] = false;
    }
-   t = time(NULL);
+   t = reference_time;
    memset(&check_date[0], 0, sizeof(check_date));
    // retention for nearest days, always happen, so no need to check
    time_t tmp_time = t;
@@ -310,11 +309,15 @@ mark_retention(int server, int retention_days, int retention_weeks, int retentio
       int k = number_of_backups - 1;
       for (int j = 0; j < retention_weeks; j++)
       {
-         // push the time a week back
-         tmp_time = t - (j * 7 * 24 * 60 * 60);
-         time_info = localtime(&tmp_time);
-         // tm_wday starts with Sunday, wind tmp_time to the nearest Monday
-         tmp_time = tmp_time - ((time_info->tm_wday + 6) % 7) * 24 * 60 * 60;
+         /* Select Mondays by calendar date: fixed-length days can cross
+          * midnight when the UTC offset changes. Normalize at noon. */
+         struct tm monday = *localtime(&t);
+         monday.tm_mday -= j * 7 + (monday.tm_wday + 6) % 7;
+         monday.tm_hour = 12;
+         monday.tm_min = 0;
+         monday.tm_sec = 0;
+         monday.tm_isdst = -1;
+         tmp_time = mktime(&monday);
          time_info = localtime(&tmp_time);
          // scan will resume from where it left off in the previous loop
          // and try to find the first backup whose date with the new Monday
