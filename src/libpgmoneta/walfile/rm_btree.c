@@ -203,11 +203,15 @@ pgmoneta_wal_format_xl_btree_reuse_page_v16(struct xl_btree_reuse_page* wrapper,
       goto error;
    }
 
-   buf = pgmoneta_format_and_append(buf, "rel %s/%s/%s; snapshot_conflict_horizon_id %u:%u",
+   buf = pgmoneta_format_and_append(buf, "rel: %s/%s/%s, snapshotConflictHorizon: %u:%u",
                                     spcname, dbname,
                                     relname,
                                     EPOCH_FROM_FULL_TRANSACTION_ID(xlrec->snapshot_conflict_horizon_id),
                                     XID_FROM_FULL_TRANSACTION_ID(xlrec->snapshot_conflict_horizon_id));
+   if (server_config->version >= 17)
+   {
+      buf = pgmoneta_format_and_append(buf, ", isCatalogRel: %c", xlrec->is_catalog_rel ? 'T' : 'F');
+   }
 
    free(dbname);
    free(spcname);
@@ -303,9 +307,13 @@ char*
 pgmoneta_wal_format_xl_btree_delete_v16(struct xl_btree_delete* wrapper, char* buf)
 {
    struct xl_btree_delete_v16* xlrec = &wrapper->data.v16;
-   buf = pgmoneta_format_and_append(buf, "snapshot_conflict_horizon_id %u; ndeleted %u; nupdated %u",
+   buf = pgmoneta_format_and_append(buf, "snapshotConflictHorizon: %u, ndeleted: %u, nupdated: %u",
                                     xlrec->snapshot_conflict_horizon,
                                     xlrec->ndeleted, xlrec->nupdated);
+   if (server_config->version >= 17)
+   {
+      buf = pgmoneta_format_and_append(buf, ", isCatalogRel: %c", xlrec->is_catalog_rel ? 'T' : 'F');
+   }
    return buf;
 }
 
@@ -354,7 +362,7 @@ char*
 pgmoneta_wal_format_xl_btree_metadata_v14(struct xl_btree_metadata* wrapper, char* buf)
 {
    struct xl_btree_metadata_v14* xlrec = &wrapper->data.v14;
-   buf = pgmoneta_format_and_append(buf, "last_cleanup_num_delpages: %u",
+   buf = pgmoneta_format_and_append(buf, server_config->version >= 16 ? "last_cleanup_num_delpages: %u" : "last_cleanup_num_delpages %u",
                                     xlrec->last_cleanup_num_delpages);
    return buf;
 }
@@ -435,6 +443,19 @@ char*
 pgmoneta_wal_format_xl_btree_unlink_page_v14(struct xl_btree_unlink_page* wrapper, char* buf)
 {
    struct xl_btree_unlink_page_v14* xlrec = &wrapper->data.v14;
+
+   if (server_config->version >= 16)
+   {
+      buf = pgmoneta_format_and_append(buf, "left: %u, right: %u, level: %u, safexid: %u:%u, ",
+                                       xlrec->leftsib, xlrec->rightsib, xlrec->level,
+                                       EPOCH_FROM_FULL_TRANSACTION_ID(xlrec->safexid),
+                                       XID_FROM_FULL_TRANSACTION_ID(xlrec->safexid));
+      buf = pgmoneta_format_and_append(buf, "leafleft: %u, leafright: %u, leaftopparent: %u",
+                                       xlrec->leafleftsib, xlrec->leafrightsib,
+                                       xlrec->leaftopparent);
+      return buf;
+   }
+
    buf = pgmoneta_format_and_append(buf, "left %u; right %u; level %u; safexid %u:%u; ",
                                     xlrec->leftsib, xlrec->rightsib, xlrec->level,
                                     EPOCH_FROM_FULL_TRANSACTION_ID(xlrec->safexid),
@@ -455,7 +476,8 @@ pgmoneta_wal_delvacuum_desc(char* buf, char* block_data, uint16_t ndeleted, uint
    /* Output deleted page offset number array */
    buf = pgmoneta_format_and_append(buf, ", deleted:");
    deletedoffsets = (offset_number*)block_data;
-   buf = pgmoneta_wal_array_desc(buf, deletedoffsets, sizeof(offset_number), ndeleted);
+   buf = pgmoneta_wal_array_desc(buf, deletedoffsets, sizeof(offset_number), ndeleted,
+                                 pgmoneta_wal_offset_elem_desc, NULL);
 
    /*
     * Output updates as an array of "update objects", where each element
@@ -509,11 +531,61 @@ pgmoneta_wal_delvacuum_desc(char* buf, char* block_data, uint16_t ndeleted, uint
    return buf;
 }
 
+static char*
+btree_desc_v15(char* buf, uint8_t info, char* rec)
+{
+   switch (info)
+   {
+      case XLOG_BTREE_INSERT_LEAF:
+      case XLOG_BTREE_INSERT_UPPER:
+      case XLOG_BTREE_INSERT_META:
+      case XLOG_BTREE_INSERT_POST:
+         return pgmoneta_format_and_append(buf, "off %u", ((struct xl_btree_insert*)rec)->offnum);
+      case XLOG_BTREE_SPLIT_L:
+      case XLOG_BTREE_SPLIT_R:
+      {
+         struct xl_btree_split* xlrec = (struct xl_btree_split*)rec;
+
+         return pgmoneta_format_and_append(buf, "level %u, firstrightoff %d, newitemoff %d, postingoff %d",
+                                           xlrec->level, xlrec->firstrightoff,
+                                           xlrec->newitemoff, xlrec->postingoff);
+      }
+      case XLOG_BTREE_DEDUP:
+         return pgmoneta_format_and_append(buf, "nintervals %u", ((struct xl_btree_dedup*)rec)->nintervals);
+      case XLOG_BTREE_VACUUM:
+      {
+         struct xl_btree_vacuum* xlrec = (struct xl_btree_vacuum*)rec;
+
+         return pgmoneta_format_and_append(buf, "ndeleted %u; nupdated %u", xlrec->ndeleted, xlrec->nupdated);
+      }
+      case XLOG_BTREE_MARK_PAGE_HALFDEAD:
+      {
+         struct xl_btree_mark_page_halfdead* xlrec = (struct xl_btree_mark_page_halfdead*)rec;
+
+         return pgmoneta_format_and_append(buf, "topparent %u; leaf %u; left %u; right %u",
+                                           xlrec->topparent, xlrec->leafblk, xlrec->leftblk, xlrec->rightblk);
+      }
+      case XLOG_BTREE_NEWROOT:
+         return pgmoneta_format_and_append(buf, "lev %u", ((struct xl_btree_newroot*)rec)->level);
+   }
+   return NULL;
+}
+
 char*
 pgmoneta_wal_btree_desc(char* buf, struct decoded_xlog_record* record)
 {
    char* rec = record->main_data;
    uint8_t info = record->header.xl_info & ~XLR_INFO_MASK;
+
+   if (server_config->version < 16)
+   {
+      char* v15 = btree_desc_v15(buf, info, rec);
+
+      if (v15 != NULL)
+      {
+         return v15;
+      }
+   }
 
    switch (info)
    {
@@ -562,6 +634,12 @@ pgmoneta_wal_btree_desc(char* buf, struct decoded_xlog_record* record)
          struct xl_btree_delete* xlrec = pgmoneta_wal_create_xl_btree_delete();
          xlrec->parse(xlrec, rec);
          buf = xlrec->format(xlrec, buf);
+         if (server_config->version >= 16 && XLogRecHasBlockData(record, 0))
+         {
+            buf = pgmoneta_wal_delvacuum_desc(buf, pgmoneta_wal_get_record_block_data(record, 0, NULL),
+                                              xlrec->data.v16.ndeleted, xlrec->data.v16.nupdated,
+                                              record->block_size);
+         }
          free(xlrec);
          break;
       }
@@ -609,63 +687,4 @@ pgmoneta_wal_btree_desc(char* buf, struct decoded_xlog_record* record)
       }
    }
    return buf;
-}
-
-char*
-pgmoneta_wal_btree_identify(uint8_t info)
-{
-   {
-      char* id = NULL;
-
-      switch (info & ~XLR_INFO_MASK)
-      {
-         case XLOG_BTREE_INSERT_LEAF:
-            id = "INSERT_LEAF";
-            break;
-         case XLOG_BTREE_INSERT_UPPER:
-            id = "INSERT_UPPER";
-            break;
-         case XLOG_BTREE_INSERT_META:
-            id = "INSERT_META";
-            break;
-         case XLOG_BTREE_SPLIT_L:
-            id = "SPLIT_L";
-            break;
-         case XLOG_BTREE_SPLIT_R:
-            id = "SPLIT_R";
-            break;
-         case XLOG_BTREE_INSERT_POST:
-            id = "INSERT_POST";
-            break;
-         case XLOG_BTREE_DEDUP:
-            id = "DEDUP";
-            break;
-         case XLOG_BTREE_VACUUM:
-            id = "VACUUM";
-            break;
-         case XLOG_BTREE_DELETE:
-            id = "DELETE";
-            break;
-         case XLOG_BTREE_MARK_PAGE_HALFDEAD:
-            id = "MARK_PAGE_HALFDEAD";
-            break;
-         case XLOG_BTREE_UNLINK_PAGE:
-            id = "UNLINK_PAGE";
-            break;
-         case XLOG_BTREE_UNLINK_PAGE_META:
-            id = "UNLINK_PAGE_META";
-            break;
-         case XLOG_BTREE_NEWROOT:
-            id = "NEWROOT";
-            break;
-         case XLOG_BTREE_REUSE_PAGE:
-            id = "REUSE_PAGE";
-            break;
-         case XLOG_BTREE_META_CLEANUP:
-            id = "META_CLEANUP";
-            break;
-      }
-
-      return id;
-   }
 }

@@ -42,6 +42,7 @@ typedef signed char int8; /**< Signed 8-bit integer. */
 #define SHAREDINVALSMGR_ID     (-3)
 #define SHAREDINVALRELMAP_ID   (-4)
 #define SHAREDINVALSNAPSHOT_ID (-5)
+#define SHAREDINVALRELSYNC_ID  (-6)
 
 /**
  * @struct shared_inval_catcache_msg
@@ -140,6 +141,17 @@ struct shared_inval_snapshot_msg
 };
 
 /**
+ * @struct shared_inval_relsync_msg
+ * @brief Relation sync cache invalidation message (PostgreSQL 18 and later).
+ */
+struct shared_inval_relsync_msg
+{
+   int8 id;   /**< Type field --- must be first */
+   oid dbid;  /**< Database ID */
+   oid relid; /**< Relation ID, or 0 for the whole relation sync cache */
+};
+
+/**
  * @union shared_invalidation_message
  * @brief Union of all shared invalidation message types.
  *
@@ -161,6 +173,7 @@ union shared_invalidation_message
    struct shared_inval_smgr_msg sm;     /**< Storage manager invalidation message */
    struct shared_inval_relmap_msg rm;   /**< Relation mapping invalidation message */
    struct shared_inval_snapshot_msg sn; /**< Snapshot invalidation message */
+   struct shared_inval_relsync_msg rs;  /**< Relation sync cache invalidation message */
 };
 
 #ifdef __cplusplus
