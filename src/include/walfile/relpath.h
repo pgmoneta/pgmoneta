@@ -69,6 +69,16 @@ char*
 pgmoneta_wal_get_relation_path(oid dbNode, oid spcNode, oid relNode, int backendId, enum fork_number forkNumber);
 
 /**
+ * @brief Get the name of a relation fork, as PostgreSQL prints it.
+ *
+ * @param forkNumber Fork number (e.g., `MAIN_FORKNUM`, `FSM_FORKNUM`).
+ *
+ * @return "main", "fsm", "vm" or "init", or "unknown" for an invalid fork number.
+ */
+const char*
+pgmoneta_wal_get_fork_name(enum fork_number forkNumber);
+
+/**
  * @brief Get the tablespace version directory.
  *
  * This function retrieves the directory where the tablespace version is stored.

@@ -67,7 +67,6 @@ pgmoneta_wal_parse_xl_hash_vacuum_one_page_v16(struct xl_hash_vacuum_one_page* w
    memcpy(&wrapper->data.v16.ntuples, ptr, sizeof(uint16_t));
    ptr += sizeof(uint16_t);
    memcpy(&wrapper->data.v16.is_catalog_rel, ptr, sizeof(bool));
-   ptr += sizeof(bool);
 }
 
 char*
@@ -84,9 +83,13 @@ char*
 pgmoneta_wal_format_xl_hash_vacuum_one_page_v16(struct xl_hash_vacuum_one_page* wrapper, char* buf)
 {
    struct xl_hash_vacuum_one_page_v16* xlrec = &wrapper->data.v16;
-   buf = pgmoneta_format_and_append(buf, "ntuples %d, snapshot_conflict_horizon_id %u",
+   buf = pgmoneta_format_and_append(buf, "ntuples %d, snapshotConflictHorizon %u",
                                     xlrec->ntuples,
                                     xlrec->snaphost_conflict_horizon);
+   if (server_config->version >= 17)
+   {
+      buf = pgmoneta_format_and_append(buf, ", isCatalogRel %c", xlrec->is_catalog_rel ? 'T' : 'F');
+   }
    return buf;
 }
 
@@ -102,6 +105,12 @@ pgmoneta_wal_hash_desc(char* buf, struct decoded_xlog_record* record)
       {
          struct xl_hash_init_meta_page* xlrec = (struct xl_hash_init_meta_page*)rec;
 
+         if (server_config->version >= 19)
+         {
+            buf = pgmoneta_format_and_append(buf, "num_tuples %g, procid %u, fillfactor %d",
+                                             xlrec->num_tuples, xlrec->procid, xlrec->ffactor);
+            break;
+         }
          buf = pgmoneta_format_and_append(buf, "num_tuples %g, fillfactor %d",
                                           xlrec->num_tuples, xlrec->ffactor);
          break;
@@ -132,6 +141,14 @@ pgmoneta_wal_hash_desc(char* buf, struct decoded_xlog_record* record)
       {
          struct xl_hash_split_allocate_page* xlrec = (struct xl_hash_split_allocate_page*)rec;
 
+         if (server_config->version >= 19)
+         {
+            buf = pgmoneta_format_and_append(buf, "new_bucket %u, old_bucket_flag %u, new_bucket_flag %u, meta_page_masks_updated %c, issplitpoint_changed %c",
+                                             xlrec->new_bucket, xlrec->old_bucket_flag, xlrec->new_bucket_flag,
+                                             (xlrec->flags & XLH_SPLIT_META_UPDATE_MASKS) ? 'T' : 'F',
+                                             (xlrec->flags & XLH_SPLIT_META_UPDATE_SPLITPOINT) ? 'T' : 'F');
+            break;
+         }
          buf = pgmoneta_format_and_append(buf, "new_bucket %u, meta_page_masks_updated %c, issplitpoint_changed %c",
                                           xlrec->new_bucket,
                                           (xlrec->flags & XLH_SPLIT_META_UPDATE_MASKS) ? 'T' : 'F',
@@ -159,6 +176,14 @@ pgmoneta_wal_hash_desc(char* buf, struct decoded_xlog_record* record)
       {
          struct xl_hash_squeeze_page* xlrec = (struct xl_hash_squeeze_page*)rec;
 
+         if (server_config->version >= 19)
+         {
+            buf = pgmoneta_format_and_append(buf, "prevblkno %u, nextblkno %u, ntups %d, is_primary %c, is_previous %c",
+                                             xlrec->prevblkno, xlrec->nextblkno, xlrec->ntups,
+                                             xlrec->is_prim_bucket_same_wrt ? 'T' : 'F',
+                                             xlrec->is_prev_bucket_same_wrt ? 'T' : 'F');
+            break;
+         }
          buf = pgmoneta_format_and_append(buf, "prevblkno %u, nextblkno %u, ntups %d, is_primary %c",
                                           xlrec->prevblkno,
                                           xlrec->nextblkno,

@@ -83,6 +83,20 @@ desc_recompress_leaf(char* buf, struct gin_xlog_recompress_data_leaf* insertData
    return buf;
 }
 
+static char*
+fpi_desc(char* buf, struct decoded_xlog_record* record)
+{
+   if (server_config->version >= 19)
+   {
+      return buf;
+   }
+   if (XLOG_REC_BLOCK_IMAGE_APPLY(record, 0))
+   {
+      return pgmoneta_format_and_append(buf, " (full page image)");
+   }
+   return pgmoneta_format_and_append(buf, " (full page image, for WAL verification)");
+}
+
 char*
 pgmoneta_wal_gin_desc(char* buf, struct decoded_xlog_record* record)
 {
@@ -116,14 +130,7 @@ pgmoneta_wal_gin_desc(char* buf, struct decoded_xlog_record* record)
          }
          if (XLogRecHasBlockImage(record, 0))
          {
-            if (XLOG_REC_BLOCK_IMAGE_APPLY(record, 0))
-            {
-               buf = pgmoneta_format_and_append(buf, " (full page image)");
-            }
-            else
-            {
-               buf = pgmoneta_format_and_append(buf, " (full page image, for WAL verification)");
-            }
+            buf = fpi_desc(buf, record);
          }
          else
          {
@@ -160,6 +167,11 @@ pgmoneta_wal_gin_desc(char* buf, struct decoded_xlog_record* record)
          buf = pgmoneta_format_and_append(buf, " isdata: %c isleaf: %c",
                                           (xlrec->flags & GIN_INSERT_ISDATA) ? 'T' : 'F',
                                           (xlrec->flags & GIN_INSERT_ISLEAF) ? 'T' : 'F');
+         if (server_config->version >= 19 && xlrec->leftChildBlkno != InvalidBlockNumber)
+         {
+            buf = pgmoneta_format_and_append(buf, " children: %u/%u",
+                                             xlrec->leftChildBlkno, xlrec->rightChildBlkno);
+         }
       }
       break;
       case XLOG_GIN_VACUUM_PAGE:
@@ -169,14 +181,7 @@ pgmoneta_wal_gin_desc(char* buf, struct decoded_xlog_record* record)
       {
          if (XLogRecHasBlockImage(record, 0))
          {
-            if (XLOG_REC_BLOCK_IMAGE_APPLY(record, 0))
-            {
-               buf = pgmoneta_format_and_append(buf, " (full page image)");
-            }
-            else
-            {
-               buf = pgmoneta_format_and_append(buf, " (full page image, for WAL verification)");
-            }
+            buf = fpi_desc(buf, record);
          }
          else
          {
@@ -191,10 +196,32 @@ pgmoneta_wal_gin_desc(char* buf, struct decoded_xlog_record* record)
          /* no further information */
          break;
       case XLOG_GIN_UPDATE_META_PAGE:
-         /* no further information */
+         if (server_config->version >= 19)
+         {
+            struct gin_xlog_update_meta* xlrec = (struct gin_xlog_update_meta*)rec;
+
+            buf = pgmoneta_format_and_append(buf, "ntuples: %d", xlrec->ntuples);
+            if (xlrec->prevTail != InvalidBlockNumber)
+            {
+               buf = pgmoneta_format_and_append(buf, " prevTail: %u", xlrec->prevTail);
+            }
+            if (xlrec->newRightlink != InvalidBlockNumber)
+            {
+               buf = pgmoneta_format_and_append(buf, " newRightlink: %u", xlrec->newRightlink);
+            }
+         }
          break;
       case XLOG_GIN_INSERT_LISTPAGE:
-         /* no further information */
+         if (server_config->version >= 19)
+         {
+            struct gin_xlog_insert_list_page* xlrec = (struct gin_xlog_insert_list_page*)rec;
+
+            buf = pgmoneta_format_and_append(buf, "ntuples: %d", xlrec->ntuples);
+            if (xlrec->rightlink != InvalidBlockNumber)
+            {
+               buf = pgmoneta_format_and_append(buf, " rightlink: %u", xlrec->rightlink);
+            }
+         }
          break;
       case XLOG_GIN_DELETE_LISTPAGE:
          buf = pgmoneta_format_and_append(buf, "ndeleted: %d",

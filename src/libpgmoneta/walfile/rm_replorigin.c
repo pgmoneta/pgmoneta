@@ -44,7 +44,7 @@ pgmoneta_wal_replorigin_desc(char* buf, struct decoded_xlog_record* record)
 
          xlrec = (struct xl_replorigin_set*)rec;
 
-         buf = pgmoneta_format_and_append(buf, "set %u; lsn %X/%X; force: %d",
+         buf = pgmoneta_format_and_append(buf, server_config->version >= 19 ? "set %u; lsn %X/%08X; force: %d" : "set %u; lsn %X/%X; force: %d",
                                           xlrec->node_id,
                                           LSN_FORMAT_ARGS(xlrec->remote_lsn),
                                           xlrec->force);
