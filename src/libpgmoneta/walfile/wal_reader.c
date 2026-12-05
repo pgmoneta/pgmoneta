@@ -72,6 +72,9 @@ static int decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded,
 static void record_json(struct decoded_xlog_record* record, uint16_t magic_value, struct xid_timestamp_map* xid_ts_map, struct value** value);
 static bool get_record_block_tag_extended(struct decoded_xlog_record* pRecord, int id, struct rel_file_locator* pLocator, enum fork_number* pNumber, block_number* pInt, buffer* pVoid);
 static int magic_value_to_postgres_version(uint16_t magic_value);
+static int parse_wal_file(char* path, int server, uint32_t start, uint32_t* end, struct walfile* wal_file);
+static void partial_record_clear(void);
+static void partial_record_settle(struct partial_xlog_record* carried, bool restore);
 static int compare_xid_timestamp_entries(struct value* a, struct value* b);
 static void xid_timestamp_entry_destroy(uintptr_t data);
 static void pgmoneta_xid_timestamp_map_sort(struct xid_timestamp_map* map);
@@ -358,8 +361,48 @@ pgmoneta_validate_wal_filename(char* path, char** base_filename, xlog_seg_no* se
    return 0;
 }
 
+static void
+partial_record_clear(void)
+{
+   if (partial_record == NULL)
+   {
+      return;
+   }
+   free(partial_record->data_buffer);
+   free(partial_record->xlog_record);
+   memset(partial_record, 0, sizeof(*partial_record));
+}
+
+static void
+partial_record_settle(struct partial_xlog_record* carried, bool restore)
+{
+   if (restore)
+   {
+      partial_record_clear();
+      *partial_record = *carried;
+   }
+   else
+   {
+      free(carried->xlog_record);
+      free(carried->data_buffer);
+   }
+   memset(carried, 0, sizeof(*carried));
+}
+
 int
 pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
+{
+   return parse_wal_file(path, server, 0, NULL, wal_file);
+}
+
+int
+pgmoneta_wal_parse_wal_file_from(char* path, int server, uint32_t start, uint32_t* end, struct walfile* wal_file)
+{
+   return parse_wal_file(path, server, start, end, wal_file);
+}
+
+static int
+parse_wal_file(char* path, int server, uint32_t start, uint32_t* end, struct walfile* wal_file)
 {
 #define MALLOC(pointer, size)                                                  \
    pointer = malloc(size);                                                     \
@@ -389,6 +432,11 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
    FILE* file = NULL;
    struct xlog_page_header_data cont_header;
    bool abandoned = false;
+   bool growing = pgmoneta_ends_with(path, ".partial");
+   struct partial_xlog_record carried = {0};
+   bool has_carried = false;
+   bool carried_done = false;
+   uint32_t last_end = start;
 
    /* Allocate partial_record if not already allocated */
    if (partial_record == NULL)
@@ -549,7 +597,44 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
       partial_record->lsn = 0;
    }
 
-   if (long_header->std.xlp_rem_len > 0)
+   if (start > 0)
+   {
+      partial_record_clear();
+   }
+   else if (growing && (partial_record->xlog_record != NULL || partial_record->data_buffer != NULL))
+   {
+      /* the continuation may not be written yet: keep the tail until the record is complete */
+      carried = *partial_record;
+      carried.xlog_record = NULL;
+      carried.data_buffer = NULL;
+      if (partial_record->xlog_record != NULL)
+      {
+         MALLOC(carried.xlog_record, SIZE_OF_XLOG_RECORD);
+         memcpy(carried.xlog_record, partial_record->xlog_record, SIZE_OF_XLOG_RECORD);
+      }
+      if (partial_record->data_buffer != NULL)
+      {
+         MALLOC(carried.data_buffer, partial_record->data_buffer_bytes_read);
+         memcpy(carried.data_buffer, partial_record->data_buffer, partial_record->data_buffer_bytes_read);
+      }
+      has_carried = true;
+   }
+
+   if (start > 0)
+   {
+      if (start % MAXIMUM_ALIGNOF != 0 || start < SIZE_OF_XLOG_LONG_PHD || start > (uint32_t)wal_segz_bytes)
+      {
+         pgmoneta_log_error("Invalid WAL parse start offset %u in file %s", start, path);
+         goto error;
+      }
+      next_record = start;
+      page_number = start / wal_file->long_phd->xlp_xlog_blcksz;
+      if (start % wal_file->long_phd->xlp_xlog_blcksz == 0)
+      {
+         page_number--;
+      }
+   }
+   else if (long_header->std.xlp_rem_len > 0)
    {
       next_record = continuation_end_offset(long_header->std.xlp_rem_len,
                                             long_header->xlp_xlog_blcksz,
@@ -660,6 +745,12 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
          /* At the segment end this read hits EOF and the tail is saved below */
          if (read_short_page_header(file, &cont_header) == 0)
          {
+            if (growing && cont_header.xlp_magic == 0)
+            {
+               free(temp_buffer);
+               temp_buffer = NULL;
+               goto finish;
+            }
             if (!is_continuation_page(cont_header.xlp_info, cont_header.xlp_rem_len))
             {
                log_abandoned_record(rec_start + base, cont_header.xlp_info, pg_version, path);
@@ -743,6 +834,12 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
          record = NULL;
          break;
       }
+      if (record->xl_tot_len < SIZE_OF_XLOG_RECORD && growing)
+      {
+         free(record);
+         record = NULL;
+         break;
+      }
       if (record->xl_tot_len < SIZE_OF_XLOG_RECORD)
       {
          /*
@@ -820,9 +917,21 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
                pgmoneta_log_error("Error: Failed to read the complete data");
                goto error;
             }
+            if (growing && cont_header.xlp_magic == 0)
+            {
+               free(record);
+               record = NULL;
+               free(buffer);
+               buffer = NULL;
+               goto finish;
+            }
             page_number++;
             if (!is_continuation_page(cont_header.xlp_info, cont_header.xlp_rem_len))
             {
+               if (initialized)
+               {
+                  carried_done = true;
+               }
                log_abandoned_record(lsn, cont_header.xlp_info, pg_version, path);
                next_record = page_number * wal_file->long_phd->xlp_xlog_blcksz + SIZE_OF_XLOG_SHORT_PHD;
                abandoned = true;
@@ -877,10 +986,10 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
 
          if (computed_crc != record->xl_crc)
          {
-            if (pgmoneta_ends_with(path, ".partial"))
+            if (growing)
             {
-               pgmoneta_log_warn("wal_reader: record at %X/%X in %s failed CRC validation (stored %08X, computed %08X); unwritten tail of a growing segment, deferring to a later parse",
-                                 LSN_FORMAT_ARGS(lsn), path, record->xl_crc, computed_crc);
+               pgmoneta_log_debug("wal_reader: record at %X/%X in %s failed CRC validation (stored %08X, computed %08X); unwritten tail of a growing segment, deferring to a later parse",
+                                  LSN_FORMAT_ARGS(lsn), path, record->xl_crc, computed_crc);
                free(record);
                record = NULL;
                free(buffer);
@@ -903,6 +1012,10 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
        * since ftell is the physical end of the record data.
        */
       next_record = MAXALIGN(ftell(file));
+      if (initialized)
+      {
+         carried_done = true;
+      }
       initialized = false;
 
       /*
@@ -956,6 +1069,7 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
             goto error;
          }
          decoded = NULL;
+         last_end = next_record;
       }
       free(buffer);
       buffer = NULL;
@@ -986,6 +1100,12 @@ finish:
    free(lsn_array);
    lsn_array = NULL;
 
+   partial_record_settle(&carried, has_carried && !carried_done);
+   if (end != NULL)
+   {
+      *end = last_end;
+   }
+
    fclose(file);
    return 0;
 
@@ -1001,6 +1121,8 @@ error:
 
    free(lsn_array);
    lsn_array = NULL;
+
+   partial_record_settle(&carried, has_carried && !carried_done);
 
    if (file != NULL)
    {
