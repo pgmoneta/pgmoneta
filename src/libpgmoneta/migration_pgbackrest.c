@@ -41,14 +41,18 @@
 
 // system
 #include <assert.h>
+#include <bzlib.h>
 #include <csv.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <libgen.h>
+#include <lz4frame.h>
 #include <stdio.h>
 #include <time.h>
+#include <zlib.h>
+#include <zstd.h>
 
 #define PGBACKREST_BACKUP_INFO      "backup.info"
 #define PGBACKREST_BACKUP_MANIFEST  "backup.manifest"
@@ -60,6 +64,9 @@
 #define PGBACKREST_WAL_CHECKSUM_LEN 40
 #define PG_WAL_DIR                  "pg_wal/"
 #define HISTORY_SUFFIX              ".history"
+#define PGBACKREST_BLOCK_INCR_EXT   ".pgbi"
+#define PGBACKREST_BLOCK_SIZE_UNIT  8192
+#define PGBACKREST_CHECKSUM_SIZE    6
 
 struct pgbackrest_backup_info
 {
@@ -83,8 +90,21 @@ struct pgbackrest_manifest
    char* backup_password;
    uint64_t db_system_id;
    uint64_t db_version;
+   bool bundle_raw;
+   char** references;
+   int number_of_references;
    struct art* files;
    struct art* directories;
+};
+
+struct block_map_item
+{
+   unsigned int reference;
+   uint64_t super_block_size;
+   uint64_t bundle_id;
+   uint64_t offset;
+   uint64_t size;
+   uint64_t block;
 };
 
 struct timeline_history
@@ -110,7 +130,16 @@ static void pgbackrest_manifest_destroy(struct pgbackrest_manifest* manifest);
 static int pgbackrest_manifest_validate(struct pgbackrest_manifest* manifest);
 static int load_pgbackrest_manifest(char* password, char* source_backup_path, char* workspace, struct pgbackrest_manifest** manifest);
 static int parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest);
-static int migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* backup_info, struct pgbackrest_manifest* manifest, struct json* pg_manifest, char* target_data_dir, char* relative_path, char* source_root_dir, char* target_root_dir, char* workspace_root_dir, struct csv_writer* writer);
+static int migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* backup_info, struct pgbackrest_manifest* manifest, struct json* pg_manifest, char* target_data_dir, char* relative_path, char* source_dir, char* source_root_dir, char* target_root_dir, char* workspace_root_dir, struct csv_writer* writer);
+static int parse_references(char* value, struct pgbackrest_manifest* manifest);
+static int read_repo_range(char* path, uint64_t offset, uint64_t size, unsigned char** data);
+static int decrypt_repo_data(struct pgbackrest_manifest* manifest, bool raw, unsigned char* in, size_t in_size, unsigned char** out, size_t* out_size);
+static int decompress_buffer(int compression, unsigned char* in, size_t in_size, unsigned char* out, size_t out_size);
+static int decode_repo_data(struct pgbackrest_manifest* manifest, bool raw, unsigned char* in, size_t in_size, size_t out_size, unsigned char** out);
+static int extract_bundled_file(struct pgbackrest_manifest* manifest, char* source_dir, char* label, struct json* file_info, char* target_file_path);
+static int read_varint(unsigned char* buffer, size_t size, size_t* pos, uint64_t* value);
+static int read_block_map(unsigned char* map, size_t map_size, size_t block_size, size_t checksum_size, struct block_map_item** items, size_t* number_of_items);
+static int restore_block_incremental_file(struct pgbackrest_manifest* manifest, char* source_dir, char* label, char* relative_path, struct json* file_info, char* target_file_path);
 static int create_target_directory(char* target_backup_data_path, char* relative_dir);
 static int create_file_directory(char* target_root_dir, char* workspace_root_dir, char* relative_path);
 static int create_file_placeholder(char* target_path);
@@ -839,7 +868,7 @@ migrate_pgbackrest_backup(struct art* manifests, struct pgbackrest_backup_info* 
       }
       if (migrate_pgbackrest_file(manifests, backup_info, manifest,
                                   pg_manifest, target_data_dir, file_iter->key,
-                                  source_backup_data_path, target_backup_data_path,
+                                  source_dir, source_backup_data_path, target_backup_data_path,
                                   data_workspace, writer))
       {
          pgmoneta_log_error("Failed to migrate pgbackrest file: %s from %s to %s", file_iter->key, source_backup_data_path, target_backup_data_path);
@@ -962,6 +991,11 @@ pgbackrest_manifest_destroy(struct pgbackrest_manifest* manifest)
       return;
    }
    free(manifest->backup_password);
+   for (int i = 0; i < manifest->number_of_references; i++)
+   {
+      free(manifest->references[i]);
+   }
+   free(manifest->references);
    pgmoneta_art_destroy(manifest->files);
    pgmoneta_art_destroy(manifest->directories);
    free(manifest);
@@ -1125,6 +1159,18 @@ parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest)
          value[strlen(value) - 1] = 0;
          m->backup_password = pgmoneta_append(m->backup_password, &value[1]);
       }
+      else if (pgmoneta_compare_string("backup-bundle-raw", &key[0]))
+      {
+         m->bundle_raw = pgmoneta_compare_string(value, "true");
+      }
+      else if (pgmoneta_compare_string("backup-reference", &key[0]))
+      {
+         if (parse_references(value, m))
+         {
+            pgmoneta_log_error("Failed to parse backup references %s", value);
+            goto error;
+         }
+      }
       else if (pgmoneta_compare_string("option-compress-type", &key[0]))
       {
          if (pgmoneta_compare_string(value, "\"none\""))
@@ -1191,7 +1237,7 @@ error:
 }
 
 static int
-migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* backup_info, struct pgbackrest_manifest* manifest, struct json* pg_manifest, char* target_data_dir, char* relative_path, char* source_root_dir, char* target_root_dir, char* workspace_root_dir, struct csv_writer* writer)
+migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* backup_info, struct pgbackrest_manifest* manifest, struct json* pg_manifest, char* target_data_dir, char* relative_path, char* source_dir, char* source_root_dir, char* target_root_dir, char* workspace_root_dir, struct csv_writer* writer)
 {
    char* source_file_path = NULL;
    char* target_file_path = NULL;
@@ -1239,7 +1285,45 @@ migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* ba
       goto error;
    }
 
-   if (!pgmoneta_json_contains_key(file_info, PGBACKREST_FILE_REFERENCE))
+   if (pgmoneta_json_contains_key(file_info, PGBACKREST_FILE_REFERENCE))
+   {
+      reference_backup_id = (char*)pgmoneta_json_get(file_info, PGBACKREST_FILE_REFERENCE);
+      if (reference_backup_id == NULL)
+      {
+         pgmoneta_log_error("Failed to get reference backup ID");
+         goto error;
+      }
+      if (create_file_placeholder(target_file_path))
+      {
+         pgmoneta_log_error("Failed to create placeholder for file %s ", target_file_path);
+         goto error;
+      }
+   }
+   else if ((size_t)pgmoneta_json_get(file_info, "size") == 0)
+   {
+      if (create_file_placeholder(target_file_path))
+      {
+         pgmoneta_log_error("Failed to create empty file %s", target_file_path);
+         goto error;
+      }
+   }
+   else if (pgmoneta_json_contains_key(file_info, "bim"))
+   {
+      if (restore_block_incremental_file(manifest, source_dir, backup_info->backup_id, relative_path, file_info, target_file_path))
+      {
+         pgmoneta_log_error("Failed to restore block incremental file %s", relative_path);
+         goto error;
+      }
+   }
+   else if (pgmoneta_json_contains_key(file_info, "bni"))
+   {
+      if (extract_bundled_file(manifest, source_dir, backup_info->backup_id, file_info, target_file_path))
+      {
+         pgmoneta_log_error("Failed to extract bundled file %s", relative_path);
+         goto error;
+      }
+   }
+   else
    {
       if (decrypt_or_copy(manifest->backup_password, source_file_path, workspace_file_path))
       {
@@ -1258,20 +1342,6 @@ migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* ba
       else if (pgmoneta_decompress_file(workspace_file_path, target_file_path, manifest->compression, NULL))
       {
          pgmoneta_log_error("Failed to decompress %s -> %s", workspace_file_path, target_file_path);
-         goto error;
-      }
-   }
-   else
-   {
-      reference_backup_id = (char*)pgmoneta_json_get(file_info, PGBACKREST_FILE_REFERENCE);
-      if (reference_backup_id == NULL)
-      {
-         pgmoneta_log_error("Failed to get reference backup ID");
-         goto error;
-      }
-      if (create_file_placeholder(target_file_path))
-      {
-         pgmoneta_log_error("Failed to create placeholder for file %s ", target_file_path);
          goto error;
       }
    }
@@ -1880,7 +1950,6 @@ set_backup_info(char* target_backup_data_path, struct pgbackrest_backup_info* ba
       pgmoneta_log_error("Failed to extract current timeline from %s", backup_info->archive_stop);
       goto error;
    }
-   // TODO: all backups are considered full for now until block level incremental is introduced
    bck->type = TYPE_FULL;
 
    *backup = bck;
@@ -2287,5 +2356,702 @@ error:
    pgmoneta_art_destroy(changed_files);
    pgmoneta_art_destroy(added_files);
    pgmoneta_art_destroy(deleted_files);
+   return 1;
+}
+static int
+parse_references(char* value, struct pgbackrest_manifest* manifest)
+{
+   char* copy = NULL;
+   char* token = NULL;
+   char* saveptr = NULL;
+   size_t length = strlen(value);
+
+   if (length < 2 || value[0] != '"' || value[length - 1] != '"')
+   {
+      goto error;
+   }
+
+   copy = strndup(value + 1, length - 2);
+   if (copy == NULL)
+   {
+      goto error;
+   }
+
+   token = strtok_r(copy, ",", &saveptr);
+   while (token != NULL)
+   {
+      char** references = realloc(manifest->references, (manifest->number_of_references + 1) * sizeof(char*));
+      if (references == NULL)
+      {
+         goto error;
+      }
+      manifest->references = references;
+      manifest->references[manifest->number_of_references] = strdup(token);
+      if (manifest->references[manifest->number_of_references] == NULL)
+      {
+         goto error;
+      }
+      manifest->number_of_references++;
+      token = strtok_r(NULL, ",", &saveptr);
+   }
+
+   free(copy);
+   return 0;
+error:
+   free(copy);
+   return 1;
+}
+
+static int
+read_repo_range(char* path, uint64_t offset, uint64_t size, unsigned char** data)
+{
+   FILE* file = NULL;
+   unsigned char* buffer = NULL;
+
+   *data = NULL;
+
+   buffer = malloc(size > 0 ? size : 1);
+   if (buffer == NULL)
+   {
+      pgmoneta_log_error("Failed to allocate %" PRIu64 " bytes for %s", size, path);
+      goto error;
+   }
+
+   if (pgmoneta_fopen_secure(path, "r", &file))
+   {
+      pgmoneta_log_error("Failed to open %s: %s", path, strerror(errno));
+      errno = 0;
+      goto error;
+   }
+
+   if (fseeko(file, (off_t)offset, SEEK_SET) != 0 || fread(buffer, 1, size, file) != size)
+   {
+      pgmoneta_log_error("Failed to read %" PRIu64 " bytes at offset %" PRIu64 " from %s", size, offset, path);
+      goto error;
+   }
+
+   fclose(file);
+   *data = buffer;
+   return 0;
+error:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   free(buffer);
+   return 1;
+}
+
+static int
+decrypt_repo_data(struct pgbackrest_manifest* manifest, bool raw, unsigned char* in, size_t in_size, unsigned char** out, size_t* out_size)
+{
+   *out = NULL;
+   *out_size = 0;
+
+   if (manifest->backup_password == NULL || strlen(manifest->backup_password) == 0)
+   {
+      *out = malloc(in_size > 0 ? in_size : 1);
+      if (*out == NULL)
+      {
+         return 1;
+      }
+      memcpy(*out, in, in_size);
+      *out_size = in_size;
+      return 0;
+   }
+
+   return pgmoneta_cbc_decrypt_salted_buffer(CBC_DIGEST_DEFAULT, raw,
+                                             (unsigned char*)manifest->backup_password,
+                                             strlen(manifest->backup_password),
+                                             in, in_size, out, out_size);
+}
+
+static int
+decompress_buffer(int compression, unsigned char* in, size_t in_size, unsigned char* out, size_t out_size)
+{
+   switch (compression)
+   {
+      case COMPRESSION_NONE:
+         if (in_size != out_size)
+         {
+            goto error;
+         }
+         memcpy(out, in, in_size);
+         break;
+      case COMPRESSION_CLIENT_GZIP:
+      {
+         z_stream stream;
+         int ret;
+
+         memset(&stream, 0, sizeof(stream));
+         // 15 + 32 accepts both gzip and the zlib stream of raw bundles
+         if (inflateInit2(&stream, 15 + 32) != Z_OK)
+         {
+            goto error;
+         }
+         stream.next_in = in;
+         stream.avail_in = (uInt)in_size;
+         stream.next_out = out;
+         stream.avail_out = (uInt)out_size;
+         ret = inflate(&stream, Z_FINISH);
+         inflateEnd(&stream);
+         if (ret != Z_STREAM_END || stream.total_out != out_size)
+         {
+            goto error;
+         }
+         break;
+      }
+      case COMPRESSION_CLIENT_ZSTD:
+      {
+         size_t ret = ZSTD_decompress(out, out_size, in, in_size);
+         if (ZSTD_isError(ret) || ret != out_size)
+         {
+            goto error;
+         }
+         break;
+      }
+      case COMPRESSION_CLIENT_LZ4:
+      {
+         LZ4F_dctx* dctx = NULL;
+         size_t in_pos = 0;
+         size_t out_pos = 0;
+         size_t ret = 1;
+
+         if (LZ4F_isError(LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION)))
+         {
+            goto error;
+         }
+         while (ret != 0 && in_pos < in_size)
+         {
+            size_t src = in_size - in_pos;
+            size_t dst = out_size - out_pos;
+
+            ret = LZ4F_decompress(dctx, out + out_pos, &dst, in + in_pos, &src, NULL);
+            if (LZ4F_isError(ret))
+            {
+               LZ4F_freeDecompressionContext(dctx);
+               goto error;
+            }
+            in_pos += src;
+            out_pos += dst;
+         }
+         LZ4F_freeDecompressionContext(dctx);
+         if (ret != 0 || out_pos != out_size)
+         {
+            goto error;
+         }
+         break;
+      }
+      case COMPRESSION_CLIENT_BZIP2:
+      {
+         unsigned int dest_size = (unsigned int)out_size;
+         if (BZ2_bzBuffToBuffDecompress((char*)out, &dest_size, (char*)in, (unsigned int)in_size, 0, 0) != BZ_OK ||
+             dest_size != out_size)
+         {
+            goto error;
+         }
+         break;
+      }
+      default:
+         goto error;
+   }
+
+   return 0;
+error:
+   pgmoneta_log_error("Failed to decompress %zu bytes into %zu bytes", in_size, out_size);
+   return 1;
+}
+
+static int
+decode_repo_data(struct pgbackrest_manifest* manifest, bool raw, unsigned char* in, size_t in_size, size_t out_size, unsigned char** out)
+{
+   unsigned char* plain = NULL;
+   size_t plain_size = 0;
+   unsigned char* result = NULL;
+
+   *out = NULL;
+
+   if (decrypt_repo_data(manifest, raw, in, in_size, &plain, &plain_size))
+   {
+      pgmoneta_log_error("Failed to decrypt %zu bytes of repository data", in_size);
+      goto error;
+   }
+
+   result = malloc(out_size > 0 ? out_size : 1);
+   if (result == NULL)
+   {
+      goto error;
+   }
+
+   if (decompress_buffer(manifest->compression, plain, plain_size, result, out_size))
+   {
+      goto error;
+   }
+
+   free(plain);
+   *out = result;
+   return 0;
+error:
+   free(plain);
+   free(result);
+   return 1;
+}
+
+static int
+extract_bundled_file(struct pgbackrest_manifest* manifest, char* source_dir, char* label, struct json* file_info, char* target_file_path)
+{
+   char* bundle_path = NULL;
+   unsigned char* data = NULL;
+   unsigned char* content = NULL;
+   uint64_t bundle_id = (uint64_t)pgmoneta_json_get(file_info, "bni");
+   uint64_t offset = (uint64_t)pgmoneta_json_get(file_info, "bno");
+   uint64_t size = (uint64_t)pgmoneta_json_get(file_info, "size");
+   uint64_t repo_size = size;
+   FILE* file = NULL;
+
+   if (pgmoneta_json_contains_key(file_info, "repo-size"))
+   {
+      repo_size = (uint64_t)pgmoneta_json_get(file_info, "repo-size");
+   }
+
+   bundle_path = pgmoneta_format_and_append(bundle_path, "%s%s/bundle/%" PRIu64, source_dir, label, bundle_id);
+
+   if (read_repo_range(bundle_path, offset, repo_size, &data))
+   {
+      goto error;
+   }
+
+   if (decode_repo_data(manifest, manifest->bundle_raw || pgmoneta_json_contains_key(file_info, "bi"), data, repo_size, size, &content))
+   {
+      pgmoneta_log_error("Failed to decode %" PRIu64 " bytes at offset %" PRIu64 " in %s", repo_size, offset, bundle_path);
+      goto error;
+   }
+
+   if (pgmoneta_fopen_secure(target_file_path, "w", &file) || fwrite(content, 1, size, file) != size)
+   {
+      pgmoneta_log_error("Failed to write %s", target_file_path);
+      goto error;
+   }
+
+   fclose(file);
+   free(bundle_path);
+   free(data);
+   free(content);
+   return 0;
+error:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   free(bundle_path);
+   free(data);
+   free(content);
+   return 1;
+}
+
+static int
+read_varint(unsigned char* buffer, size_t size, size_t* pos, uint64_t* value)
+{
+   uint64_t result = 0;
+
+   for (int i = 0; i < 10; i++)
+   {
+      unsigned char byte;
+
+      if (*pos >= size)
+      {
+         return 1;
+      }
+      byte = buffer[(*pos)++];
+      result |= (uint64_t)(byte & 0x7f) << (7 * i);
+      if ((byte & 0x80) == 0)
+      {
+         *value = result;
+         return 0;
+      }
+   }
+
+   return 1;
+}
+
+static int
+read_block_map(unsigned char* map, size_t map_size, size_t block_size, size_t checksum_size, struct block_map_item** items, size_t* number_of_items)
+{
+   struct block_map_item* result = NULL;
+   size_t count = 0;
+   struct block_map_item* refs = NULL;
+   size_t number_of_refs = 0;
+   size_t pos = 0;
+   uint64_t flags = 0;
+   int64_t size_last = 0;
+   bool reference_continue = false;
+   uint64_t reference_encoded = 0;
+
+   *items = NULL;
+   *number_of_items = 0;
+
+   if (read_varint(map, map_size, &pos, &flags) || (flags & 1) != 0)
+   {
+      pgmoneta_log_error("Unsupported block map version");
+      goto error;
+   }
+
+   do
+   {
+      struct block_map_item item;
+      struct block_map_item* ref = NULL;
+      bool first = true;
+
+      memset(&item, 0, sizeof(item));
+
+      if (read_varint(map, map_size, &pos, &reference_encoded))
+      {
+         goto error;
+      }
+      item.reference = (unsigned int)(reference_encoded >> 3);
+
+      for (size_t i = 0; i < number_of_refs; i++)
+      {
+         if (refs[i].reference == item.reference)
+         {
+            ref = &refs[i];
+            break;
+         }
+      }
+
+      if (ref == NULL)
+      {
+         struct block_map_item* new_refs = NULL;
+
+         if ((reference_encoded & 2) && read_varint(map, map_size, &pos, &item.bundle_id))
+         {
+            goto error;
+         }
+         if ((reference_encoded & 4) && read_varint(map, map_size, &pos, &item.offset))
+         {
+            goto error;
+         }
+         item.super_block_size = block_size;
+
+         new_refs = realloc(refs, (number_of_refs + 1) * sizeof(struct block_map_item));
+         if (new_refs == NULL)
+         {
+            goto error;
+         }
+         refs = new_refs;
+         ref = &refs[number_of_refs++];
+         memset(ref, 0, sizeof(*ref));
+         ref->reference = item.reference;
+         ref->super_block_size = item.super_block_size;
+         ref->bundle_id = item.bundle_id;
+         ref->offset = item.offset;
+      }
+      else
+      {
+         item.super_block_size = ref->super_block_size;
+         item.bundle_id = ref->bundle_id;
+
+         if (reference_encoded & 2)
+         {
+            item.offset = ref->offset;
+            item.size = ref->size;
+            reference_continue = true;
+         }
+         else
+         {
+            uint64_t gap = 0;
+
+            item.offset = ref->offset + ref->size;
+            if ((reference_encoded & 4) && read_varint(map, map_size, &pos, &gap))
+            {
+               goto error;
+            }
+            item.offset += gap;
+            ref->offset = item.offset;
+         }
+      }
+
+      do
+      {
+         uint64_t super_block_encoded = 0;
+         uint64_t block_total = 0;
+
+         if (reference_continue)
+         {
+            if (reference_encoded & 4)
+            {
+               super_block_encoded = 1;
+            }
+            super_block_encoded |= 4;
+            reference_continue = false;
+         }
+         else
+         {
+            if (read_varint(map, map_size, &pos, &super_block_encoded))
+            {
+               goto error;
+            }
+
+            item.size = super_block_encoded >> 3;
+            if (size_last != 0)
+            {
+               item.size = (uint64_t)((int64_t)((item.size >> 1) ^ (~(item.size & 1) + 1)) + size_last);
+            }
+
+            if (super_block_encoded & 2)
+            {
+               uint64_t super_block_size_encoded = 0;
+               uint64_t remainder = 0;
+
+               if (read_varint(map, map_size, &pos, &super_block_size_encoded))
+               {
+                  goto error;
+               }
+               item.super_block_size = (super_block_size_encoded >> 1) * block_size;
+               if (super_block_size_encoded & 1)
+               {
+                  if (read_varint(map, map_size, &pos, &remainder))
+                  {
+                     goto error;
+                  }
+                  item.super_block_size += remainder;
+               }
+               ref->super_block_size = item.super_block_size;
+            }
+
+            if (first)
+            {
+               ref->offset = item.offset;
+            }
+            else
+            {
+               ref->offset += (uint64_t)size_last;
+            }
+            ref->size = item.size;
+            ref->block = 0;
+         }
+
+         size_last = (int64_t)item.size;
+         first = false;
+
+         if (super_block_encoded & 4)
+         {
+            uint64_t block_total_encoded = 0;
+
+            if (read_varint(map, map_size, &pos, &block_total_encoded))
+            {
+               goto error;
+            }
+            block_total = (block_total_encoded >> 1) + 1;
+            if (block_total_encoded & 1)
+            {
+               uint64_t block_offset = 0;
+
+               if (read_varint(map, map_size, &pos, &block_offset))
+               {
+                  goto error;
+               }
+               ref->block += block_offset;
+            }
+         }
+         else
+         {
+            block_total = item.super_block_size / block_size + (item.super_block_size % block_size == 0 ? 0 : 1);
+         }
+
+         for (uint64_t i = 0; i < block_total; i++)
+         {
+            struct block_map_item* new_result = NULL;
+
+            if (pos + checksum_size > map_size)
+            {
+               goto error;
+            }
+            pos += checksum_size;
+
+            new_result = realloc(result, (count + 1) * sizeof(struct block_map_item));
+            if (new_result == NULL)
+            {
+               goto error;
+            }
+            result = new_result;
+            item.block = ref->block + i;
+            result[count++] = item;
+         }
+
+         ref->block += block_total;
+         item.offset += item.size;
+
+         if (super_block_encoded & 1)
+         {
+            break;
+         }
+      }
+      while (true);
+   }
+   while ((reference_encoded & 1) == 0);
+
+   free(refs);
+   *items = result;
+   *number_of_items = count;
+   return 0;
+error:
+   pgmoneta_log_error("Failed to read block map");
+   free(refs);
+   free(result);
+   return 1;
+}
+
+static int
+restore_block_incremental_file(struct pgbackrest_manifest* manifest, char* source_dir, char* label, char* relative_path, struct json* file_info, char* target_file_path)
+{
+   char* path = NULL;
+   unsigned char* data = NULL;
+   unsigned char* map = NULL;
+   size_t map_size = 0;
+   unsigned char* super_block = NULL;
+   struct block_map_item* items = NULL;
+   size_t number_of_items = 0;
+   struct block_map_item* current = NULL;
+   FILE* file = NULL;
+   uint64_t written = 0;
+   uint64_t size = (uint64_t)pgmoneta_json_get(file_info, "size");
+   uint64_t repo_size = size;
+   uint64_t offset = 0;
+   uint64_t map_length = (uint64_t)pgmoneta_json_get(file_info, "bim");
+   size_t block_size = (size_t)pgmoneta_json_get(file_info, "bi") * PGBACKREST_BLOCK_SIZE_UNIT;
+   size_t checksum_size = PGBACKREST_CHECKSUM_SIZE;
+
+   if (pgmoneta_json_contains_key(file_info, "repo-size"))
+   {
+      repo_size = (uint64_t)pgmoneta_json_get(file_info, "repo-size");
+   }
+   if (pgmoneta_json_contains_key(file_info, "bic"))
+   {
+      checksum_size = (size_t)pgmoneta_json_get(file_info, "bic");
+   }
+   if (pgmoneta_json_contains_key(file_info, "bni"))
+   {
+      offset = (uint64_t)pgmoneta_json_get(file_info, "bno");
+      path = pgmoneta_format_and_append(path, "%s%s/bundle/%" PRIu64, source_dir, label, (uint64_t)pgmoneta_json_get(file_info, "bni"));
+   }
+   else
+   {
+      path = pgmoneta_format_and_append(path, "%s%s/pg_data/%s%s", source_dir, label, relative_path, PGBACKREST_BLOCK_INCR_EXT);
+   }
+
+   if (block_size == 0 || map_length == 0 || map_length > repo_size)
+   {
+      pgmoneta_log_error("Invalid block incremental info for %s", relative_path);
+      goto error;
+   }
+
+   if (read_repo_range(path, offset + repo_size - map_length, map_length, &data))
+   {
+      goto error;
+   }
+
+   if (decrypt_repo_data(manifest, true, data, map_length, &map, &map_size))
+   {
+      pgmoneta_log_error("Failed to decrypt block map of %s", relative_path);
+      goto error;
+   }
+
+   if (read_block_map(map, map_size, block_size, checksum_size, &items, &number_of_items))
+   {
+      pgmoneta_log_error("Failed to read block map of %s", relative_path);
+      goto error;
+   }
+
+   if (pgmoneta_fopen_secure(target_file_path, "w", &file))
+   {
+      pgmoneta_log_error("Failed to open %s", target_file_path);
+      goto error;
+   }
+
+   for (size_t i = 0; i < number_of_items; i++)
+   {
+      struct block_map_item* item = &items[i];
+      uint64_t start = item->block * block_size;
+      uint64_t length = 0;
+
+      if (current == NULL || current->reference != item->reference || current->bundle_id != item->bundle_id ||
+          current->offset != item->offset)
+      {
+         char* label_ref = NULL;
+         unsigned char* raw = NULL;
+
+         if (item->reference >= (unsigned int)manifest->number_of_references)
+         {
+            pgmoneta_log_error("Block map reference %u out of range for %s", item->reference, relative_path);
+            goto error;
+         }
+         label_ref = manifest->references[item->reference];
+
+         free(path);
+         path = NULL;
+         if (item->bundle_id != 0)
+         {
+            path = pgmoneta_format_and_append(path, "%s%s/bundle/%" PRIu64, source_dir, label_ref, item->bundle_id);
+         }
+         else
+         {
+            path = pgmoneta_format_and_append(path, "%s%s/pg_data/%s%s", source_dir, label_ref, relative_path, PGBACKREST_BLOCK_INCR_EXT);
+         }
+
+         free(super_block);
+         super_block = NULL;
+         if (read_repo_range(path, item->offset, item->size, &raw))
+         {
+            goto error;
+         }
+         if (decode_repo_data(manifest, true, raw, item->size, item->super_block_size, &super_block))
+         {
+            pgmoneta_log_error("Failed to decode super block at offset %" PRIu64 " in %s", item->offset, path);
+            free(raw);
+            goto error;
+         }
+         free(raw);
+         current = item;
+      }
+
+      if (start >= item->super_block_size)
+      {
+         pgmoneta_log_error("Block %" PRIu64 " is outside its super block in %s", item->block, relative_path);
+         goto error;
+      }
+      length = item->super_block_size - start < block_size ? item->super_block_size - start : block_size;
+
+      if (fwrite(super_block + start, 1, length, file) != length)
+      {
+         pgmoneta_log_error("Failed to write %s", target_file_path);
+         goto error;
+      }
+      written += length;
+   }
+
+   if (written != size)
+   {
+      pgmoneta_log_error("Rebuilt %s has %" PRIu64 " bytes, expected %" PRIu64, relative_path, written, size);
+      goto error;
+   }
+
+   fclose(file);
+   free(path);
+   free(data);
+   free(map);
+   free(super_block);
+   free(items);
+   return 0;
+error:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   free(path);
+   free(data);
+   free(map);
+   free(super_block);
+   free(items);
    return 1;
 }
