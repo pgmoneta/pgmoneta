@@ -6854,20 +6854,38 @@ split_extra(char* extra, char res[MAX_EXTRA][MAX_EXTRA_PATH], int* count)
 {
    int i = 0;
    char temp[DEFAULT_BUFFER_SIZE];
-   char* token;
-   char* trimmed_token;
+   char* token = NULL;
+   char* trimmed_token = NULL;
 
-   strcpy(temp, extra);
+   if (extra == NULL || res == NULL || count == NULL)
+   {
+      if (count != NULL)
+      {
+         *count = 0;
+      }
+      return;
+   }
+
+   pgmoneta_snprintf(temp, sizeof(temp), "%s", extra);
    token = strtok(temp, ",");
 
    while (token != NULL)
    {
-      // trim_spaces(token);
+      if (i >= MAX_EXTRA)
+      {
+         pgmoneta_log_warn("Maximum number of extra paths (%d) exceeded; ignoring remaining entries", MAX_EXTRA);
+         break;
+      }
+
       trimmed_token = pgmoneta_remove_whitespace(token);
-      strcpy(res[i], trimmed_token);
-      free(trimmed_token);
+      if (trimmed_token != NULL)
+      {
+         pgmoneta_snprintf(res[i], MAX_EXTRA_PATH, "%s", trimmed_token);
+         free(trimmed_token);
+         i++;
+      }
+
       token = strtok(NULL, ",");
-      i++;
    }
 
    *count = i;
