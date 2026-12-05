@@ -1378,7 +1378,7 @@ MCTF_TEST(test_configuration_extra_bounds)
    fprintf(file, "extra = ");
    for (int i = 0; i < MAX_EXTRA + 16; i++)
    {
-      fprintf(file, "%se%d", i > 0 ? "," : "", i);
+      fprintf(file, "%s%se%d", i > 0 ? "," : "", i == 1 ? " ," : "", i);
    }
    fprintf(file, "\n");
    fclose(file);

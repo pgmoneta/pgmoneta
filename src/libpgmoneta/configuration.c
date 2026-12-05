@@ -126,8 +126,6 @@ static bool is_valid_config_key(const char* config_key, struct config_key_info* 
 static bool is_empty_string(char* s);
 static int remove_leading_whitespace_and_comments(char* s, char** trimmed_line);
 
-static void split_extra(char* extra, char res[MAX_EXTRA][MAX_EXTRA_PATH], int* count);
-
 /**
  *
  */
@@ -442,7 +440,32 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
                         max = MAX_PATH - 1;
                      }
                      int count = 0;
-                     split_extra(value, srv.extra, &count);
+                     char temp[DEFAULT_BUFFER_SIZE];
+                     char* token = NULL;
+                     char* trimmed_token = NULL;
+
+                     pgmoneta_snprintf(temp, sizeof(temp), "%s", value);
+                     token = strtok(temp, ",");
+
+                     while (token != NULL)
+                     {
+                        if (count >= MAX_EXTRA)
+                        {
+                           warnx("Maximum number of extra paths (%d) exceeded; ignoring remaining entries", MAX_EXTRA);
+                           break;
+                        }
+
+                        trimmed_token = pgmoneta_remove_whitespace(token);
+                        if (trimmed_token != NULL)
+                        {
+                           pgmoneta_snprintf(srv.extra[count], MAX_EXTRA_PATH, "%s", trimmed_token);
+                           free(trimmed_token);
+                           count++;
+                        }
+
+                        token = strtok(NULL, ",");
+                     }
+
                      srv.number_of_extra = count;
                   }
                   else
@@ -6847,46 +6870,4 @@ error:
    free(result);
    *trimmed_line = NULL;
    return 1;
-}
-
-static void
-split_extra(char* extra, char res[MAX_EXTRA][MAX_EXTRA_PATH], int* count)
-{
-   int i = 0;
-   char temp[DEFAULT_BUFFER_SIZE];
-   char* token = NULL;
-   char* trimmed_token = NULL;
-
-   if (extra == NULL || res == NULL || count == NULL)
-   {
-      if (count != NULL)
-      {
-         *count = 0;
-      }
-      return;
-   }
-
-   pgmoneta_snprintf(temp, sizeof(temp), "%s", extra);
-   token = strtok(temp, ",");
-
-   while (token != NULL)
-   {
-      if (i >= MAX_EXTRA)
-      {
-         pgmoneta_log_warn("Maximum number of extra paths (%d) exceeded; ignoring remaining entries", MAX_EXTRA);
-         break;
-      }
-
-      trimmed_token = pgmoneta_remove_whitespace(token);
-      if (trimmed_token != NULL)
-      {
-         pgmoneta_snprintf(res[i], MAX_EXTRA_PATH, "%s", trimmed_token);
-         free(trimmed_token);
-         i++;
-      }
-
-      token = strtok(NULL, ",");
-   }
-
-   *count = i;
 }
