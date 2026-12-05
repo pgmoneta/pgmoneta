@@ -95,6 +95,19 @@ bool
 pgmoneta_wal_is_history_start_error(const char* message);
 
 /**
+ * Find where to resume streaming: in the newest segment if it is .partial,
+ * otherwise at the next one. Files that are not WAL segments are skipped.
+ * @param basedir The WAL directory
+ * @param segsize The WAL segment size
+ * @param timeline The timeline, or 0 when the directory holds no segment
+ * @param high32 The high 32 bits of the start LSN
+ * @param low32 The low 32 bits of the start LSN
+ * @return 0 upon success, otherwise 1
+ */
+int
+pgmoneta_wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32);
+
+/**
  * Find and extract the history info from .history file of given server and timeline
  * @param srv The server index
  * @param tli The timeline

@@ -42,6 +42,7 @@
 #include <walfile/rm_gist.h>
 #include <walfile/rm_clog.h>
 #include <walfile/rm_commit_ts.h>
+#include <walfile/rm_logicalmsg.h>
 #include <stddef.h>
 #include <walfile/pg_control.h>
 #include <walbridge/lsn_map.h>
@@ -204,6 +205,252 @@ MCTF_TEST(test_walbridge_parse_wal_segment_size)
    MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_parse_wal_segment_size("2GB", &size), 1, cleanup, "overflowing size should fail");
 
 cleanup:
+   MCTF_FINISH();
+}
+
+static int
+state_test_dirs(char* base, size_t size, char* wal, char* state)
+{
+   pgmoneta_snprintf(base, size, "%s", "/tmp/walbridge_state_XXXXXX");
+   if (mkdtemp(base) == NULL)
+   {
+      base[0] = '\0';
+      return 1;
+   }
+   pgmoneta_snprintf(wal, MAX_PATH, "%s/wal/", base);
+   pgmoneta_snprintf(state, MAX_PATH, "%s/walbridge/", base);
+   if (pgmoneta_mkdir(wal) || pgmoneta_mkdir(state))
+   {
+      return 1;
+   }
+   return 0;
+}
+
+static int
+state_test_write(char* dir, char* name, char* content)
+{
+   char path[MAX_PATH];
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s%s", dir, name);
+   f = fopen(path, "w");
+   if (f == NULL)
+   {
+      return 1;
+   }
+   fputs(content, f);
+   fclose(f);
+   return 0;
+}
+
+static bool
+state_test_has(char* dir, char* name, char* content)
+{
+   char path[MAX_PATH];
+   char buf[128] = {0};
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s%s", dir, name);
+   f = fopen(path, "r");
+   if (f == NULL)
+   {
+      return false;
+   }
+   if (fgets(buf, sizeof(buf), f) == NULL)
+   {
+      buf[0] = '\0';
+   }
+   fclose(f);
+   return content == NULL || strcmp(buf, content) == 0;
+}
+
+MCTF_TEST(test_walbridge_migrate_state)
+{
+   char base[MAX_PATH] = {0};
+   char wal[MAX_PATH] = {0};
+   char state[MAX_PATH] = {0};
+
+   MCTF_ASSERT_INT_EQ(state_test_dirs(base, sizeof(base), wal, state), 0, cleanup, "create directories failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_migrate_state(wal, state), 0, cleanup, "nothing to migrate must succeed");
+
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, WALBRIDGE_LSN_MAP, "100 40\n"), 0, cleanup, "write map failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, WALBRIDGE_LSN_MAP_FEEDBACK, "100 40\n"), 0, cleanup, "write feedback failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, WALBRIDGE_LSN_MAP_FEEDBACK ".tmp", "1 1\n"), 0, cleanup, "write tmp failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, "000000010000000000000001", ""), 0, cleanup, "write segment failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_migrate_state(wal, state), 0, cleanup, "migration failed");
+
+   MCTF_ASSERT(state_test_has(state, WALBRIDGE_LSN_MAP, "100 40\n"), cleanup, "map not moved");
+   MCTF_ASSERT(state_test_has(state, WALBRIDGE_LSN_MAP_FEEDBACK, "100 40\n"), cleanup, "feedback not moved");
+   MCTF_ASSERT(!state_test_has(wal, WALBRIDGE_LSN_MAP, NULL), cleanup, "map left in the WAL directory");
+   MCTF_ASSERT(!state_test_has(wal, WALBRIDGE_LSN_MAP_FEEDBACK, NULL), cleanup, "feedback left in the WAL directory");
+   MCTF_ASSERT(!state_test_has(wal, WALBRIDGE_LSN_MAP_FEEDBACK ".tmp", NULL), cleanup, "stale feedback tmp left");
+   MCTF_ASSERT(state_test_has(wal, "000000010000000000000001", NULL), cleanup, "WAL segment touched");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_migrate_state(wal, state), 0, cleanup, "second migration failed");
+   MCTF_ASSERT(state_test_has(state, WALBRIDGE_LSN_MAP, "100 40\n"), cleanup, "map changed by second migration");
+
+cleanup:
+   if (base[0] != '\0')
+   {
+      pgmoneta_delete_directory(base);
+   }
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_up_waits_for_earlier_partial)
+{
+   const int64_t grace = WALBRIDGE_UP_SEAL_GRACE_USEC;
+   struct walbridge_up_progress p = {0};
+   struct walbridge_up_seg open_then_sealed[] = {{5, true}, {6, false}};
+   struct walbridge_up_seg both_sealed[] = {{5, false}, {6, false}};
+
+   p.segno = 5;
+   p.fed_lsn = 5ULL * 16 * 1024 * 1024 + 100;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(open_then_sealed, 2, &p, 1000, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "a sealed later segment must not be served before the earlier .partial");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(open_then_sealed, 2, &p, 1000 + grace / 2, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "still waiting inside the grace period");
+   MCTF_ASSERT(p.segno == 5, cleanup, "progress must stay on the earlier segment");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(both_sealed, 2, &p, 1000 + grace / 2 + 1, grace), WALBRIDGE_UP_PARSE,
+                      cleanup, "the sealed earlier segment must be served");
+   MCTF_ASSERT(p.segno == 5, cleanup, "segment 5 must be served before 6");
+   MCTF_ASSERT(p.blocked_since == 0, cleanup, "sealing must clear the wait");
+   MCTF_ASSERT(p.fed_lsn == 5ULL * 16 * 1024 * 1024 + 100, cleanup, "records after fed_lsn in segment 5 stay reachable");
+
+   pgmoneta_walbridge_up_sealed(&p);
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(both_sealed, 2, &p, 1000 + 2 * grace, grace), WALBRIDGE_UP_PARSE,
+                      cleanup, "segment 6 is served after 5");
+   MCTF_ASSERT(p.segno == 6, cleanup, "progress must move to segment 6");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_up_newest_partial_and_origin)
+{
+   const int64_t grace = WALBRIDGE_UP_SEAL_GRACE_USEC;
+   struct walbridge_up_progress p = {0};
+   struct walbridge_up_seg segs[] = {{1, false}, {2, true}};
+
+   p.origin = true;
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(NULL, 0, &p, 1, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "an empty archive waits");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(segs, 2, &p, 2, grace), WALBRIDGE_UP_PARSE,
+                      cleanup, "origin serves the oldest segment");
+   MCTF_ASSERT(p.segno == 1, cleanup, "origin must start at segment 1");
+   pgmoneta_walbridge_up_sealed(&p);
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(segs, 2, &p, 3, grace), WALBRIDGE_UP_PARSE,
+                      cleanup, "the newest .partial is served as it grows");
+   MCTF_ASSERT(p.segno == 2, cleanup, "progress on segment 2");
+   pgmoneta_walbridge_up_sealed(&p);
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(segs, 2, &p, 3 + 2 * grace, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "the next segment that does not exist yet is waited for");
+
+   {
+      struct walbridge_up_progress q = {0};
+      struct walbridge_up_seg pruned[] = {{2, false}};
+      struct walbridge_up_seg live[] = {{39, true}};
+
+      q.origin = true;
+      MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(pruned, 1, &q, 10, grace), WALBRIDGE_UP_WAIT,
+                         cleanup, "origin must wait for segment 1");
+      MCTF_ASSERT(q.segno == 1, cleanup, "origin must require segment 1");
+      MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(pruned, 1, &q, 10 + grace, grace), WALBRIDGE_UP_MISSING,
+                         cleanup, "a pruned segment 1 must stop the stream");
+
+      q.segno = 0;
+      q.blocked_since = 0;
+      q.origin = true;
+      MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(live, 1, &q, 10, grace), WALBRIDGE_UP_PARSE,
+                         cleanup, "origin at the WAL client's live head");
+      MCTF_ASSERT(q.segno == 39, cleanup, "origin must start at the live .partial");
+   }
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_up_stale_partial_stops)
+{
+   const int64_t grace = WALBRIDGE_UP_SEAL_GRACE_USEC;
+   struct walbridge_up_progress p = {0};
+   struct walbridge_up_seg segs[] = {{5, true}, {6, true}};
+
+   p.segno = 5;
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(segs, 2, &p, 1000, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "first wait");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(segs, 2, &p, 1000 + grace, grace), WALBRIDGE_UP_STALE,
+                      cleanup, "a permanently stale .partial must stop the stream");
+   MCTF_ASSERT(p.segno == 5, cleanup, "the stale segment must never be skipped");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_up_missing_segment_stops)
+{
+   const int64_t grace = WALBRIDGE_UP_SEAL_GRACE_USEC;
+   struct walbridge_up_progress p = {0};
+   struct walbridge_up_seg gap[] = {{7, false}};
+   struct walbridge_up_seg back[] = {{5, false}, {7, false}};
+
+   p.segno = 5;
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(gap, 1, &p, 1000, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "a transient absence waits");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(back, 2, &p, 1000 + 1, grace), WALBRIDGE_UP_PARSE,
+                      cleanup, "the segment reappeared");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(gap, 1, &p, 5000, grace), WALBRIDGE_UP_WAIT,
+                      cleanup, "a new absence restarts the grace period");
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_up_next(gap, 1, &p, 5000 + grace, grace), WALBRIDGE_UP_MISSING,
+                      cleanup, "a pruned segment must stop the stream");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_walbridge_migrate_state_compressed_map)
+{
+   char base[MAX_PATH] = {0};
+   char wal[MAX_PATH] = {0};
+   char state[MAX_PATH] = {0};
+
+   MCTF_ASSERT_INT_EQ(state_test_dirs(base, sizeof(base), wal, state), 0, cleanup, "create directories failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, WALBRIDGE_LSN_MAP ".zstd.aes", "x"), 0, cleanup, "write map failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_migrate_state(wal, state), 1, cleanup, "compressed map must stop walbridge");
+   MCTF_ASSERT(!state_test_has(state, WALBRIDGE_LSN_MAP, NULL), cleanup, "no map must appear");
+
+cleanup:
+   if (base[0] != '\0')
+   {
+      pgmoneta_delete_directory(base);
+   }
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_walbridge_migrate_state_conflict)
+{
+   char base[MAX_PATH] = {0};
+   char wal[MAX_PATH] = {0};
+   char state[MAX_PATH] = {0};
+
+   MCTF_ASSERT_INT_EQ(state_test_dirs(base, sizeof(base), wal, state), 0, cleanup, "create directories failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(wal, WALBRIDGE_LSN_MAP, "1 1\n"), 0, cleanup, "write old map failed");
+   MCTF_ASSERT_INT_EQ(state_test_write(state, WALBRIDGE_LSN_MAP, "2 2\n"), 0, cleanup, "write new map failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walbridge_migrate_state(wal, state), 1, cleanup, "conflict must stop walbridge");
+   MCTF_ASSERT(state_test_has(wal, WALBRIDGE_LSN_MAP, "1 1\n"), cleanup, "old map changed");
+   MCTF_ASSERT(state_test_has(state, WALBRIDGE_LSN_MAP, "2 2\n"), cleanup, "new map changed");
+
+cleanup:
+   if (base[0] != '\0')
+   {
+      pgmoneta_delete_directory(base);
+   }
    MCTF_FINISH();
 }
 
@@ -1770,6 +2017,83 @@ write_filler_craft(char* buf, uint32_t offset, uint32_t data_len, uint8_t fill)
    stamp_crc_craft(buf, offset, 8192);
 }
 
+/* Segment 1 of a 32 kB-segment pair: four fillers, then a record that continues into segment 2 */
+static void
+craft_cross_segment_a(char* buf)
+{
+   uint64_t sysid = 0x0102030405060708ULL;
+   uint32_t seg_size = 32768;
+   uint32_t blcksz = 8192;
+   uint8_t expect[94];
+   int i = 0;
+
+   for (i = 0; i < 94; i++)
+   {
+      expect[i] = (uint8_t)i;
+   }
+
+   write_long_header_craft(buf, XLP_LONG_HEADER, 32768, 0, sysid, seg_size, blcksz);
+   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 40960, 0);
+   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 57344, 0);
+
+   /* fillers exactly fill pages 0-2 and land on page 3. NOTE: a record that
+    * overflows a page continues AFTER that page's short header, so the next
+    * record starts 24 bytes past the overflow point. */
+   write_filler_craft(buf, 40, 8128, 0x41);   /* fills page 0, ends at LSN 8192       */
+   write_filler_craft(buf, 8216, 8168, 0x42); /* overflows p1, ends at LSN 16432      */
+   /* the record above spills 24 bytes onto page 2, which it overwrote */
+   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 49152, 24);
+   write_filler_craft(buf, 16432, 8120, 0x43); /* fills page 2, ends at LSN 24576      */
+   write_filler_craft(buf, 24600, 8080, 0x44); /* ends at LSN 32704                    */
+
+   /* boundary record: header at LSN 32704, 96 body bytes that span
+    * [32728, 32824): only the first 40 bytes fit in A (up to LSN 32768),
+    * the remaining 56 continue in segment B */
+   write_record_header_craft(buf, 32704, SIZE_OF_XLOG_RECORD + 96);
+   ((uint8_t*)buf)[32704 + SIZE_OF_XLOG_RECORD] = (uint8_t)XLR_BLOCK_ID_DATA_SHORT;
+   buf[32704 + SIZE_OF_XLOG_RECORD + 1] = 94;
+   for (i = 0; i < 38; i++)
+   {
+      buf[32704 + SIZE_OF_XLOG_RECORD + 2 + i] = (uint8_t)i;
+   }
+   {
+      uint8_t body[96];
+      body[0] = (uint8_t)XLR_BLOCK_ID_DATA_SHORT;
+      body[1] = 94;
+      memcpy(body + 2, expect, 94);
+      stamp_crc_split_craft(buf, 32704, body, sizeof(body));
+   }
+}
+
+/* Segment 2: the 56-byte continuation of segment 1's last record, then four fillers */
+static void
+craft_cross_segment_b(char* buf)
+{
+   uint64_t sysid = 0x0102030405060708ULL;
+   uint32_t seg_size = 32768;
+   uint32_t blcksz = 8192;
+   int i = 0;
+
+   /* first page carries the 56-byte continuation of the record started in A */
+   write_long_header_craft(buf, XLP_LONG_HEADER | XLP_FIRST_IS_CONTRECORD, 65536, 56,
+                           sysid, seg_size, blcksz);
+   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 73728, 0);
+   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 90112, 0);
+
+   /* continuation = payload[38..93] that crossed out of A */
+   for (i = 0; i < 56; i++)
+   {
+      buf[40 + i] = (uint8_t)(38 + i);
+   }
+
+   write_filler_craft(buf, 96, 8072, 0x51);   /* fills page 0, ends at LSN 8192       */
+   write_filler_craft(buf, 8216, 8168, 0x52); /* overflows p1, ends at LSN 16432      */
+   /* the record above spills 24 bytes onto page 2, which it overwrote */
+   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 81920, 24);
+   write_filler_craft(buf, 16432, 8120, 0x53); /* fills page 2, ends at LSN 24576      */
+   write_filler_craft(buf, 24600, 8144, 0x54); /* fills page 3, ends at LSN 32768 (EOF) */
+}
+
 /* convenience: parse path, count non-partial decoded records */
 static int
 parse_craft_segment(const char* path, struct walfile** wf, int* count)
@@ -1870,37 +2194,7 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
    buf = calloc(1, seg_size);
    MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
 
-   write_long_header_craft(buf, XLP_LONG_HEADER, 32768, 0, sysid, seg_size, blcksz);
-   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 40960, 0);
-   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 57344, 0);
-
-   /* fillers exactly fill pages 0-2 and land on page 3. NOTE: a record that
-    * overflows a page continues AFTER that page's short header, so the next
-    * record starts 24 bytes past the overflow point. */
-   write_filler_craft(buf, 40, 8128, 0x41);   /* fills page 0, ends at LSN 8192       */
-   write_filler_craft(buf, 8216, 8168, 0x42); /* overflows p1, ends at LSN 16432      */
-   /* the record above spills 24 bytes onto page 2, which it overwrote */
-   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 49152, 24);
-   write_filler_craft(buf, 16432, 8120, 0x43); /* fills page 2, ends at LSN 24576      */
-   write_filler_craft(buf, 24600, 8080, 0x44); /* ends at LSN 32704                    */
-
-   /* boundary record: header at LSN 32704, 96 body bytes that span
-    * [32728, 32824): only the first 40 bytes fit in A (up to LSN 32768),
-    * the remaining 56 continue in segment B */
-   write_record_header_craft(buf, 32704, SIZE_OF_XLOG_RECORD + 96);
-   ((uint8_t*)buf)[32704 + SIZE_OF_XLOG_RECORD] = (uint8_t)XLR_BLOCK_ID_DATA_SHORT;
-   buf[32704 + SIZE_OF_XLOG_RECORD + 1] = 94;
-   for (i = 0; i < 38; i++)
-   {
-      buf[32704 + SIZE_OF_XLOG_RECORD + 2 + i] = (uint8_t)i;
-   }
-   {
-      uint8_t body[96];
-      body[0] = (uint8_t)XLR_BLOCK_ID_DATA_SHORT;
-      body[1] = 94;
-      memcpy(body + 2, expect, 94);
-      stamp_crc_split_craft(buf, 32704, body, sizeof(body));
-   }
+   craft_cross_segment_a(buf);
 
    fd = fopen(seg_a, "wb");
    MCTF_ASSERT_PTR_NONNULL(fd, cleanup, "open seg_a failed");
@@ -1914,24 +2208,7 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
    buf = calloc(1, seg_size);
    MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
 
-   /* first page carries the 56-byte continuation of the record started in A */
-   write_long_header_craft(buf, XLP_LONG_HEADER | XLP_FIRST_IS_CONTRECORD, 65536, 56,
-                           sysid, seg_size, blcksz);
-   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 73728, 0);
-   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 90112, 0);
-
-   /* continuation = payload[38..93] that crossed out of A */
-   for (i = 0; i < 56; i++)
-   {
-      buf[40 + i] = (uint8_t)(38 + i);
-   }
-
-   write_filler_craft(buf, 96, 8072, 0x51);   /* fills page 0, ends at LSN 8192       */
-   write_filler_craft(buf, 8216, 8168, 0x52); /* overflows p1, ends at LSN 16432      */
-   /* the record above spills 24 bytes onto page 2, which it overwrote */
-   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 81920, 24);
-   write_filler_craft(buf, 16432, 8120, 0x53); /* fills page 2, ends at LSN 24576      */
-   write_filler_craft(buf, 24600, 8144, 0x54); /* fills page 3, ends at LSN 32768 (EOF) */
+   craft_cross_segment_b(buf);
 
    fd = fopen(seg_b, "wb");
    MCTF_ASSERT_PTR_NONNULL(fd, cleanup, "open seg_b failed");
@@ -5228,7 +5505,8 @@ wb_stream_read_error(int fd, char* err, size_t errsz)
       }
       if (type == WB_MSG_COPY_DATA)
       {
-         if (body_len >= 25 && body[0] == WB_PRIMARY_KEEPALIVE)
+         /* a primary keepalive is 'k', walEnd, sendTime, replyRequested: 18 bytes */
+         if (body_len >= 18 && body[0] == WB_PRIMARY_KEEPALIVE)
          {
             free(body);
             body = NULL;
@@ -6296,7 +6574,7 @@ cleanup:
  * the hole and stall (or diverge). Here the first live segment (1) is pruned
  * while a later sealed segment (2) exists: the archive drains exactly, then
  * the error must arrive. */
-MCTF_TEST(test_walbridge_sender_pruned_missing)
+MCTF_TEST_NEGATIVE(test_walbridge_sender_pruned_missing)
 {
    struct wb_live_tail lt;
    int fd = -1;
@@ -6527,5 +6805,302 @@ cleanup:
    wb_stop_sender(spid);
    spid = -1;
    wb_lt_teardown(&lt);
+   MCTF_FINISH();
+}
+
+#define GROW_MAX_RECORDS 512
+
+struct grow_seen
+{
+   uint64_t lsn[GROW_MAX_RECORDS];
+   uint32_t crc[GROW_MAX_RECORDS];
+   int count;
+};
+
+static int
+grow_build_stream(uint32_t seg_size, int nrec, char** out, size_t* len)
+{
+   struct wal_encoder* enc = NULL;
+   char* chunk = NULL;
+   size_t n = 0;
+   int rc = 1;
+
+   *out = NULL;
+   *len = 0;
+   if (pgmoneta_wal_encoder_create(123456789, seg_size, 8192, 1, false, &enc))
+   {
+      return 1;
+   }
+   for (int i = 0; i < nrec; i++)
+   {
+      struct decoded_xlog_record* rec = NULL;
+      uint64_t lsn = 0x1000 * (uint64_t)(i + 1);
+
+      if (i % 5 == 0)
+      {
+         rec = create_fpi_record(lsn, 8192);
+      }
+      else
+      {
+         uint32_t size = 1 + (uint32_t)((i * 3571) % 9000);
+         char* payload = malloc(size);
+
+         if (payload != NULL)
+         {
+            memset(payload, 'a' + i % 26, size);
+            rec = create_decoded_record(RM_LOGICALMSG_ID, XLOG_LOGICAL_MESSAGE, lsn, payload, size);
+         }
+         free(payload);
+      }
+
+      if (rec == NULL || pgmoneta_wal_encoder_write_record(enc, rec, NULL) ||
+          pgmoneta_wal_encoder_take(enc, &chunk, &n))
+      {
+         destroy_decoded_record(rec);
+         goto done;
+      }
+      destroy_decoded_record(rec);
+      if (chunk != NULL)
+      {
+         if (concat_bytes(out, len, chunk, n))
+         {
+            goto done;
+         }
+         free(chunk);
+         chunk = NULL;
+      }
+   }
+   rc = 0;
+
+done:
+   free(chunk);
+   pgmoneta_wal_encoder_destroy(enc);
+   return rc;
+}
+
+/* Pre-sized like the WAL client's .partial */
+static int
+grow_write_file(const char* path, const char* bytes, size_t len, size_t size)
+{
+   FILE* f = fopen(path, "wb");
+   char* zero = NULL;
+   int rc = 1;
+
+   if (f == NULL)
+   {
+      return 1;
+   }
+   zero = calloc(1, size);
+   if (zero != NULL && fwrite(zero, 1, size, f) == size && fseek(f, 0, SEEK_SET) == 0 &&
+       (len == 0 || fwrite(bytes, 1, len, f) == len))
+   {
+      rc = 0;
+   }
+   free(zero);
+   fclose(f);
+   return rc;
+}
+
+static int
+grow_append(const char* path, const char* bytes, size_t from, size_t to)
+{
+   FILE* f = fopen(path, "r+b");
+   int rc = 1;
+
+   if (f == NULL)
+   {
+      return 1;
+   }
+   if (fseek(f, (long)from, SEEK_SET) == 0 && fwrite(bytes + from, 1, to - from, f) == to - from)
+   {
+      rc = 0;
+   }
+   fclose(f);
+   return rc;
+}
+
+/* Parse from *tail like the sender: 1 on a parse error, 2 on a duplicate or out-of-order record */
+static int
+grow_parse(const char* path, uint32_t* tail, struct grow_seen* seen)
+{
+   struct walfile* wf = calloc(1, sizeof(*wf));
+   struct deque_iterator* iter = NULL;
+   uint32_t end = 0;
+   int rc = 1;
+
+   if (wf == NULL || pgmoneta_deque_create(false, &wf->records) ||
+       pgmoneta_deque_create(false, &wf->page_headers) ||
+       pgmoneta_wal_parse_wal_file_from((char*)path, -1, *tail, &end, wf) ||
+       pgmoneta_deque_iterator_create(wf->records, &iter))
+   {
+      goto done;
+   }
+   rc = 0;
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      struct decoded_xlog_record* rec = (struct decoded_xlog_record*)iter->value->data;
+
+      if (rec == NULL || rec->partial)
+      {
+         continue;
+      }
+      if (seen->count >= GROW_MAX_RECORDS || (seen->count > 0 && rec->lsn <= seen->lsn[seen->count - 1]))
+      {
+         rc = 2;
+         break;
+      }
+      seen->lsn[seen->count] = rec->lsn;
+      seen->crc[seen->count] = rec->header.xl_crc;
+      seen->count++;
+   }
+   pgmoneta_deque_iterator_destroy(iter);
+   *tail = end;
+
+done:
+   pgmoneta_destroy_walfile(wf);
+   return rc;
+}
+
+static size_t
+grow_step(int i)
+{
+   static const size_t steps[] = {1, 7, 23, 517, 4093, 8205, 3, 12000, 64};
+
+   return steps[i % (int)(sizeof(steps) / sizeof(steps[0]))];
+}
+
+MCTF_TEST(test_walbridge_reader_growing_partial)
+{
+   const uint32_t seg_size = 1024 * 1024;
+   char base[PATH_MAX] = "/tmp/walbridge_test_growing";
+   char partial[PATH_MAX];
+   char sealed[PATH_MAX];
+   char* stream = NULL;
+   size_t stream_len = 0;
+   size_t written = 0;
+   uint32_t tail = 0;
+   int parses = 0;
+   struct grow_seen* seen = calloc(1, sizeof(*seen));
+   struct grow_seen* full = calloc(1, sizeof(*full));
+
+   pgmoneta_mkdir(base);
+   pgmoneta_snprintf(partial, sizeof(partial), "%s/000000010000000000000000.partial", base);
+   pgmoneta_snprintf(sealed, sizeof(sealed), "%s/000000010000000000000000", base);
+   MCTF_ASSERT_PTR_NONNULL(seen, cleanup, "allocation failed");
+   MCTF_ASSERT_PTR_NONNULL(full, cleanup, "allocation failed");
+
+   MCTF_ASSERT_INT_EQ(grow_build_stream(seg_size, 100, &stream, &stream_len), 0, cleanup, "could not encode WAL");
+   MCTF_ASSERT(stream_len > 64 * 1024 && stream_len < seg_size, cleanup, "stream must stay inside one segment");
+
+   written = SIZE_OF_XLOG_LONG_PHD;
+   MCTF_ASSERT_INT_EQ(grow_write_file(partial, stream, written, seg_size), 0, cleanup, "could not create .partial");
+   for (int i = 0; written < stream_len; i++)
+   {
+      size_t to = MIN(stream_len, written + grow_step(i));
+      int before = seen->count;
+
+      MCTF_ASSERT_INT_EQ(grow_append(partial, stream, written, to), 0, cleanup, "could not grow .partial");
+      written = to;
+      MCTF_ASSERT_INT_EQ(grow_parse(partial, &tail, seen), 0, cleanup, "growing parse failed or repeated a record");
+      MCTF_ASSERT(tail <= written, cleanup, "tail beyond the written bytes");
+      for (int j = before; j < seen->count; j++)
+      {
+         MCTF_ASSERT(seen->lsn[j] < written, cleanup, "record returned before it was written");
+      }
+      parses++;
+   }
+
+   {
+      int before = seen->count;
+
+      MCTF_ASSERT_INT_EQ(grow_parse(partial, &tail, seen), 0, cleanup, "idle parse failed");
+      MCTF_ASSERT_INT_EQ(seen->count, before, cleanup, "idle parse returned records");
+   }
+
+   MCTF_ASSERT_INT_EQ(grow_write_file(sealed, stream, stream_len, seg_size), 0, cleanup, "could not write sealed copy");
+   {
+      uint32_t t = 0;
+
+      MCTF_ASSERT_INT_EQ(grow_parse(sealed, &t, full), 0, cleanup, "full parse failed");
+   }
+   MCTF_ASSERT(parses > 100, cleanup, "too few growth steps");
+   MCTF_ASSERT_INT_EQ(full->count, 100, cleanup, "full parse must see every record");
+   MCTF_ASSERT_INT_EQ(seen->count, full->count, cleanup, "growing parse lost records");
+   for (int j = 0; j < full->count; j++)
+   {
+      MCTF_ASSERT(seen->lsn[j] == full->lsn[j] && seen->crc[j] == full->crc[j], cleanup, "growing parse differs from full parse");
+   }
+
+cleanup:
+   free(stream);
+   free(seen);
+   free(full);
+   unlink(partial);
+   unlink(sealed);
+   rmdir(base);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_reader_growing_partial_cross_segment)
+{
+   const uint32_t seg_size = 32768;
+   char base[PATH_MAX] = "/tmp/walbridge_test_growing_cross";
+   char seg_a[PATH_MAX];
+   char seg_b[PATH_MAX];
+   char seg_b_sealed[PATH_MAX];
+   char* a = calloc(1, seg_size);
+   char* b = calloc(1, seg_size);
+   size_t written = 0;
+   uint32_t tail = 0;
+   struct grow_seen* seen = calloc(1, sizeof(*seen));
+   struct grow_seen* full = calloc(1, sizeof(*full));
+
+   pgmoneta_mkdir(base);
+   pgmoneta_snprintf(seg_a, sizeof(seg_a), "%s/000000010000000000000001", base);
+   pgmoneta_snprintf(seg_b, sizeof(seg_b), "%s/000000010000000000000002.partial", base);
+   pgmoneta_snprintf(seg_b_sealed, sizeof(seg_b_sealed), "%s/000000010000000000000002", base);
+   MCTF_ASSERT(a != NULL && b != NULL && seen != NULL && full != NULL, cleanup, "allocation failed");
+   craft_cross_segment_a(a);
+   craft_cross_segment_b(b);
+
+   MCTF_ASSERT_INT_EQ(grow_write_file(seg_a, a, seg_size, seg_size), 0, cleanup, "could not write segment 1");
+   MCTF_ASSERT_INT_EQ(grow_write_file(seg_b_sealed, b, seg_size, seg_size), 0, cleanup, "could not write segment 2");
+   tail = 0;
+   MCTF_ASSERT_INT_EQ(grow_parse(seg_a, &tail, full), 0, cleanup, "full parse of segment 1 failed");
+   tail = 0;
+   MCTF_ASSERT_INT_EQ(grow_parse(seg_b_sealed, &tail, full), 0, cleanup, "full parse of segment 2 failed");
+   MCTF_ASSERT_INT_EQ(full->count, 9, cleanup, "full parse must see every record");
+   unlink(seg_b_sealed);
+
+   /* the continuation arrives in pieces: the saved head of segment 1's last record must survive until it is complete */
+   tail = 0;
+   MCTF_ASSERT_INT_EQ(grow_parse(seg_a, &tail, seen), 0, cleanup, "parse of segment 1 failed");
+   tail = 0;
+   written = SIZE_OF_XLOG_LONG_PHD;
+   MCTF_ASSERT_INT_EQ(grow_write_file(seg_b, b, written, seg_size), 0, cleanup, "could not create .partial");
+   for (int i = 0; written < seg_size; i++)
+   {
+      size_t to = MIN(seg_size, written + grow_step(i));
+
+      MCTF_ASSERT_INT_EQ(grow_append(seg_b, b, written, to), 0, cleanup, "could not grow .partial");
+      written = to;
+      MCTF_ASSERT_INT_EQ(grow_parse(seg_b, &tail, seen), 0, cleanup, "growing parse failed or repeated a record");
+   }
+
+   MCTF_ASSERT_INT_EQ(seen->count, full->count, cleanup, "the record crossing the segments was lost or duplicated");
+   for (int j = 0; j < full->count; j++)
+   {
+      MCTF_ASSERT(seen->lsn[j] == full->lsn[j] && seen->crc[j] == full->crc[j], cleanup, "growing parse differs from full parse");
+   }
+
+cleanup:
+   free(a);
+   free(b);
+   free(seen);
+   free(full);
+   unlink(seg_a);
+   unlink(seg_b);
+   unlink(seg_b_sealed);
+   rmdir(base);
    MCTF_FINISH();
 }
