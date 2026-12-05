@@ -72,7 +72,7 @@ COPY conf/* /conf/
 RUN chown -R postgres:postgres /conf /pgconf /pgdata /pgwal /pglog
 RUN chmod 700 /conf /pgconf /pgdata /pgwal
 
-RUN mkdir -p /tmp/pgmoneta_tblspc/ts1 /tmp/pgmoneta_tblspc/ts2
+RUN mkdir -p /tmp/pgmoneta_tblspc/ts1 /tmp/pgmoneta_tblspc/ts2 /tmp/pgmoneta_tblspc/hs_ts
 RUN chown -R postgres:postgres /tmp/pgmoneta_tblspc
 RUN chmod 777 /tmp/pgmoneta_tblspc
 RUN chmod 700 /tmp/pgmoneta_tblspc/ts1 /tmp/pgmoneta_tblspc/ts2
