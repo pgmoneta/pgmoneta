@@ -52,7 +52,7 @@ pgmoneta_zstandardd_request(SSL* ssl, int client_fd, uint8_t compression, uint8_
 
 /**
  * Decompress a Zstandard file
- * @param from The from file
+ * @param from The from file, ending in .zstd or .zst
  * @param to The to file
  * @return 0 if successful, otherwise 1
  */
