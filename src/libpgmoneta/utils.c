@@ -83,7 +83,7 @@
 #endif
 
 extern char** environ;
-#ifdef HAVE_LINUX
+#if defined(HAVE_LINUX) || defined(HAVE_OSX)
 static bool env_changed = false;
 static int max_process_title_size = 0;
 #endif
@@ -1073,7 +1073,7 @@ pgmoneta_set_proc_title(int argc, char** argv, char* s1, char* s2)
    {
       return;
    }
-#ifdef HAVE_LINUX
+#if defined(HAVE_LINUX) || defined(HAVE_OSX)
    size_t size;
    char** env = environ;
    int es = 0;
@@ -1164,15 +1164,6 @@ pgmoneta_set_proc_title(int argc, char** argv, char* s1, char* s2)
 
    // keep track of how long the title is now
    max_process_title_size = size;
-#elif defined(HAVE_OSX)
-   // compose the new title
-   pgmoneta_snprintf(title, sizeof(title), "pgmoneta: %s%s%s",
-                     s1 != NULL ? s1 : "",
-                     s1 != NULL && s2 != NULL ? "/" : "",
-                     s2 != NULL ? s2 : "");
-
-   // set the program name using setprogname (macOS API)
-   setprogname(title);
 #else
    setproctitle("-pgmoneta: %s%s%s",
                 s1 != NULL ? s1 : "",
