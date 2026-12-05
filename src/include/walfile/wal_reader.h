@@ -487,6 +487,21 @@ int
 pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file);
 
 /**
+ * Parses a WAL file from a record boundary. A .partial file may still be
+ * growing: parsing stops quietly at the first record that is not written
+ * completely or fails its CRC.
+ *
+ * @param path The file path of the WAL file.
+ * @param server The index of the server structure, see pgmoneta_wal_parse_wal_file().
+ * @param start 0, or the end offset returned by an earlier parse of the same segment.
+ * @param end The offset after the last complete record, or start if there is none.
+ * @param wal_file The WAL file structure to be populated with parsed data.
+ * @return 0 on success, otherwise 1.
+ */
+int
+pgmoneta_wal_parse_wal_file_from(char* path, int server, uint32_t start, uint32_t* end, struct walfile* wal_file);
+
+/**
  * Retrieves block data from the decoded XLOG record.
  *
  * @param record The decoded XLOG record.
