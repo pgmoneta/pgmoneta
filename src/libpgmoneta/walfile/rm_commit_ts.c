@@ -52,8 +52,8 @@ void
 xl_commit_ts_truncate_parse_v16(struct xl_commit_ts_truncate* wrapper, char* rec)
 {
    char* ptr = (char*)rec;
-   memcpy(&wrapper->data.v16.pageno, ptr, sizeof(int64_t));
-   ptr += sizeof(int64_t);
+   memcpy(&wrapper->data.v16.pageno, ptr, sizeof(int));
+   ptr += sizeof(int);
    memcpy(&wrapper->data.v16.oldestXid, ptr, sizeof(transaction_id));
 }
 
@@ -61,22 +61,22 @@ void
 xl_commit_ts_truncate_parse_v17(struct xl_commit_ts_truncate* wrapper, char* rec)
 {
    char* ptr = (char*)rec;
-   memcpy(&wrapper->data.v17.pageno, ptr, sizeof(int));
-   ptr += sizeof(int);
+   memcpy(&wrapper->data.v17.pageno, ptr, sizeof(int64_t));
+   ptr += sizeof(int64_t);
    memcpy(&wrapper->data.v17.oldestXid, ptr, sizeof(transaction_id));
 }
 
 char*
 xl_commit_ts_truncate_format_v16(struct xl_commit_ts_truncate* wrapper, char* buf)
 {
-   return pgmoneta_format_and_append(buf, "pageno %d, oldest_xid %u",
+   return pgmoneta_format_and_append(buf, "pageno %d, oldestXid %u",
                                      wrapper->data.v16.pageno, wrapper->data.v16.oldestXid);
 }
 
 char*
 xl_commit_ts_truncate_format_v17(struct xl_commit_ts_truncate* wrapper, char* buf)
 {
-   return pgmoneta_format_and_append(buf, "pageno %" PRId64 ", oldest_xid %u",
+   return pgmoneta_format_and_append(buf, "pageno %" PRId64 ", oldestXid %u",
                                      wrapper->data.v17.pageno, wrapper->data.v17.oldestXid);
 }
 
@@ -102,6 +102,7 @@ pgmoneta_wal_commit_ts_desc(char* buf, struct decoded_xlog_record* record)
    else if (info == COMMIT_TS_TRUNCATE)
    {
       struct xl_commit_ts_truncate* trunc = create_xl_commit_ts_truncate();
+      trunc->parse(trunc, rec);
       buf = trunc->format(trunc, buf);
       free(trunc);
    }

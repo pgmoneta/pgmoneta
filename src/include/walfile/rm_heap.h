@@ -34,6 +34,7 @@ extern "C" {
 #endif
 
 #include <walfile/rm.h>
+#include <walfile/sinval.h>
 #include <walfile/wal_reader.h>
 
 #include <stdint.h>
@@ -143,6 +144,14 @@ typedef uint32_t command_id;
 #define XLH_TRUNCATE_CASCADE      (1 << 0)
 #define XLH_TRUNCATE_RESTART_SEQS (1 << 1)
 
+#define XLHP_VM_ALL_VISIBLE       (1 << 8)
+#define XLHP_VM_ALL_FROZEN        (1 << 9)
+
+#define XLH_INSERT_ALL_FROZEN_SET (1 << 5)
+
+#define VISIBILITYMAP_ALL_VISIBLE 0x01
+#define VISIBILITYMAP_ALL_FROZEN  0x02
+
 #define SizeOfHeapPruneV17        (offsetof(struct xl_heap_prune_v17, flags) + sizeof(uint8_t))
 #define SizeOfHeapPruneV19        (offsetof(struct xl_heap_prune_v19, flags) + sizeof(uint16_t))
 
@@ -238,6 +247,20 @@ struct xl_heap_inplace
 {
    offset_number offnum; /**< Updated tuple's offset on page. */
    /* TUPLE DATA FOLLOWS AT END OF STRUCT */
+};
+
+/**
+ * @struct xl_heap_inplace_v18
+ * @brief In-place update record from PostgreSQL 18, which carries invalidation messages.
+ */
+struct xl_heap_inplace_v18
+{
+   offset_number offnum;                                          /**< Updated tuple's offset on page. */
+   oid dbId;                                                      /**< Database ID. */
+   oid tsId;                                                      /**< Tablespace ID. */
+   bool relcacheInitFileInval;                                    /**< Invalidate relcache init files. */
+   int nmsgs;                                                     /**< Number of shared invalidation messages. */
+   union shared_invalidation_message msgs[FLEXIBLE_ARRAY_MEMBER]; /**< Shared invalidation messages. */
 };
 
 /**

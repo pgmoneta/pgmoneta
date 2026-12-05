@@ -31,6 +31,7 @@
 #include <walfile/rm_xact.h>
 #include <utils.h>
 
+#include <inttypes.h>
 #include <string.h>
 
 typedef struct xl_xact_xinfo xl_xact_xinfo;
@@ -42,8 +43,9 @@ static char* xact_desc_abort_v14(char* buf, uint8_t info, struct xl_xact_abort* 
 static char* xact_desc_prepare_v14(char* buf, uint8_t info, struct xl_xact_prepare_v14* xlrec);
 
 static char* xact_desc_commit_v15(char* buf, uint8_t info, struct xl_xact_commit* xlrec, rep_origin_id origin_id);
-static char* xact_desc_abort_v15(char* buf, uint8_t info, struct xl_xact_abort* xlrec);
-static char* xact_desc_prepare_v15(char* buf, uint8_t info, struct xl_xact_prepare_v15* xlrec);
+static char* xact_desc_abort_v15(char* buf, uint8_t info, struct xl_xact_abort* xlrec, rep_origin_id origin_id);
+static char* xact_desc_prepare_v15(char* buf, uint8_t info, struct xl_xact_prepare_v15* xlrec, rep_origin_id origin_id);
+static char* xact_desc_stats(char* buf, char* label, int ndropped, struct xl_xact_stats_item* dropped_stats);
 
 static char* xact_desc_assignment(char* buf, struct xl_xact_assignment* xlrec);
 static char* xact_desc_subxacts(char* buf, int nsubxacts, transaction_id* subxacts);
@@ -457,7 +459,7 @@ xact_desc_commit_v14(char* buf, uint8_t info, struct xl_xact_commit* xlrec, rep_
 
    if (parsed.xinfo & XACT_XINFO_HAS_ORIGIN)
    {
-      buf = pgmoneta_format_and_append(buf, "; origin: node %u, lsn %X/%X, at %s",
+      buf = pgmoneta_format_and_append(buf, server_config->version >= 19 ? "; origin: node %u, lsn %X/%08X, at %s" : "; origin: node %u, lsn %X/%X, at %s",
                                        origin_id,
                                        LSN_FORMAT_ARGS(parsed.origin_lsn),
                                        pgmoneta_wal_timestamptz_to_str(parsed.origin_timestamp));
@@ -481,10 +483,16 @@ xact_desc_commit_v15(char* buf, uint8_t info, struct xl_xact_commit* xlrec, rep_
 
    buf = xact_desc_relations(buf, "rels", parsed.nrels, parsed.xnodes);
    buf = xact_desc_subxacts(buf, parsed.nsubxacts, parsed.subxacts);
+   buf = xact_desc_stats(buf, "", parsed.nstats, parsed.stats);
 
    buf = pgmoneta_wal_standby_desc_invalidations(buf, parsed.nmsgs, parsed.msgs, parsed.db_id,
                                                  parsed.ts_id,
                                                  XACT_COMPLETION_RELCACHE_INIT_FILE_INVAL(parsed.xinfo));
+
+   if (XACT_COMPLETION_APPLY_FEEDBACK(parsed.xinfo))
+   {
+      buf = pgmoneta_format_and_append(buf, "; apply_feedback");
+   }
 
    if (XACT_COMPLETION_FORCE_SYNC_COMMIT(parsed.xinfo))
    {
@@ -493,7 +501,7 @@ xact_desc_commit_v15(char* buf, uint8_t info, struct xl_xact_commit* xlrec, rep_
 
    if (parsed.xinfo & XACT_XINFO_HAS_ORIGIN)
    {
-      buf = pgmoneta_format_and_append(buf, "; origin: node %u, lsn %X/%X, at %s",
+      buf = pgmoneta_format_and_append(buf, server_config->version >= 19 ? "; origin: node %u, lsn %X/%08X, at %s" : "; origin: node %u, lsn %X/%X, at %s",
                                        origin_id,
                                        LSN_FORMAT_ARGS(parsed.origin_lsn),
                                        pgmoneta_wal_timestamptz_to_str(parsed.origin_timestamp));
@@ -522,7 +530,7 @@ xact_desc_abort_v14(char* buf, uint8_t info, struct xl_xact_abort* xlrec)
    return buf;
 }
 static char*
-xact_desc_abort_v15(char* buf, uint8_t info, struct xl_xact_abort* xlrec)
+xact_desc_abort_v15(char* buf, uint8_t info, struct xl_xact_abort* xlrec, rep_origin_id origin_id)
 {
    struct xl_xact_parsed_abort_v15 parsed;
 
@@ -539,6 +547,15 @@ xact_desc_abort_v15(char* buf, uint8_t info, struct xl_xact_abort* xlrec)
    buf = xact_desc_relations(buf, "rels", parsed.nrels, parsed.xnodes);
    buf = xact_desc_subxacts(buf, parsed.nsubxacts, parsed.subxacts);
 
+   if (parsed.xinfo & XACT_XINFO_HAS_ORIGIN)
+   {
+      buf = pgmoneta_format_and_append(buf, server_config->version >= 19 ? "; origin: node %u, lsn %X/%08X, at %s" : "; origin: node %u, lsn %X/%X, at %s",
+                                       origin_id,
+                                       LSN_FORMAT_ARGS(parsed.origin_lsn),
+                                       pgmoneta_wal_timestamptz_to_str(parsed.origin_timestamp));
+   }
+
+   buf = xact_desc_stats(buf, "", parsed.nstats, parsed.stats);
    return buf;
 }
 
@@ -562,7 +579,7 @@ xact_desc_prepare_v14(char* buf, uint8_t info, struct xl_xact_prepare_v14* xlrec
    return buf;
 }
 static char*
-xact_desc_prepare_v15(char* buf, uint8_t info, struct xl_xact_prepare_v15* xlrec)
+xact_desc_prepare_v15(char* buf, uint8_t info, struct xl_xact_prepare_v15* xlrec, rep_origin_id origin_id)
 {
    xl_xact_parsed_prepare_v15 parsed;
 
@@ -574,10 +591,53 @@ xact_desc_prepare_v15(char* buf, uint8_t info, struct xl_xact_prepare_v15* xlrec
    buf = xact_desc_relations(buf, "rels(commit)", parsed.nrels, parsed.xnodes);
    buf = xact_desc_relations(buf, "rels(abort)", parsed.nabortrels,
                              parsed.abortnodes);
+   buf = xact_desc_stats(buf, "commit ", parsed.nstats, parsed.stats);
+   buf = xact_desc_stats(buf, "abort ", parsed.nabortstats, parsed.abortstats);
    buf = xact_desc_subxacts(buf, parsed.nsubxacts, parsed.subxacts);
 
    buf = pgmoneta_wal_standby_desc_invalidations(buf, parsed.nmsgs, parsed.msgs, parsed.db_id,
                                                  parsed.ts_id, xlrec->initfileinval);
+
+   if (origin_id != INVALID_REP_ORIGIN_ID)
+   {
+      buf = pgmoneta_format_and_append(buf, server_config->version >= 19 ? "; origin: node %u, lsn %X/%08X, at %s" : "; origin: node %u, lsn %X/%X, at %s",
+                                       origin_id,
+                                       LSN_FORMAT_ARGS(parsed.origin_lsn),
+                                       pgmoneta_wal_timestamptz_to_str(parsed.origin_timestamp));
+   }
+   return buf;
+}
+
+static char*
+xact_desc_stats(char* buf, char* label, int ndropped, struct xl_xact_stats_item* dropped_stats)
+{
+   char* item = (char*)dropped_stats;
+   size_t item_size = xact_stats_item_size();
+
+   if (ndropped <= 0)
+   {
+      return buf;
+   }
+
+   buf = pgmoneta_format_and_append(buf, "; %sdropped stats:", label);
+   for (int i = 0; i < ndropped; i++, item += item_size)
+   {
+      struct xl_xact_stats_item stat;
+
+      memcpy(&stat, item, sizeof(stat));
+      if (server_config->version >= 18)
+      {
+         uint32_t objid_hi;
+
+         memcpy(&objid_hi, item + sizeof(stat), sizeof(uint32_t));
+         buf = pgmoneta_format_and_append(buf, " %d/%u/%" PRIu64, stat.kind, stat.dboid,
+                                          ((uint64_t)objid_hi) << 32 | stat.objoid);
+      }
+      else
+      {
+         buf = pgmoneta_format_and_append(buf, " %d/%u/%u", stat.kind, stat.dboid, stat.objoid);
+      }
+   }
    return buf;
 }
 
@@ -650,7 +710,7 @@ pgmoneta_wal_xact_desc(char* buf, struct decoded_xlog_record* record)
       struct xl_xact_abort* xlrec = (struct xl_xact_abort*)rec;
       if (server_config->version >= 15)
       {
-         buf = xact_desc_abort_v15(buf, XLOG_REC_GET_INFO(record), xlrec);
+         buf = xact_desc_abort_v15(buf, XLOG_REC_GET_INFO(record), xlrec, XLOG_REC_GET_ORIGIN(record));
       }
       else
       {
@@ -662,7 +722,7 @@ pgmoneta_wal_xact_desc(char* buf, struct decoded_xlog_record* record)
       if (server_config->version >= 15)
       {
          struct xl_xact_prepare_v15* xlrec = (struct xl_xact_prepare_v15*)rec;
-         buf = xact_desc_prepare_v15(buf, XLOG_REC_GET_INFO(record), xlrec);
+         buf = xact_desc_prepare_v15(buf, XLOG_REC_GET_INFO(record), xlrec, XLOG_REC_GET_ORIGIN(record));
       }
       else
       {
@@ -783,7 +843,7 @@ parse_prepare_record_v14(uint8_t info __attribute__((unused)), struct xl_xact_pr
 {
    char* bufptr;
 
-   bufptr = ((char*)xlrec) + MAXALIGN(sizeof(struct xl_xact_prepare));
+   bufptr = ((char*)xlrec) + MAXALIGN(sizeof(struct xl_xact_prepare_v14));
 
    memset(parsed, 0, sizeof(*parsed));
 
@@ -1012,7 +1072,7 @@ parse_prepare_record_v15(uint8_t info __attribute__((unused)), struct xl_xact_pr
 {
    char* bufptr;
 
-   bufptr = ((char*)xlrec) + MAXALIGN(sizeof(struct xl_xact_prepare));
+   bufptr = ((char*)xlrec) + MAXALIGN(sizeof(struct xl_xact_prepare_v15));
 
    memset(parsed, 0, sizeof(*parsed));
 

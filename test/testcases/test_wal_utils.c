@@ -417,6 +417,9 @@ destroy_walfile(struct walfile* wf)
       wf->long_phd = NULL;
    }
 
+   free(wf->raw);
+   wf->raw = NULL;
+
    struct deque_iterator* iter = NULL;
    if (wf->page_headers != NULL)
    {

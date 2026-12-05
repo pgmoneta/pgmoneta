@@ -89,6 +89,8 @@ struct xlog_long_page_header_data
  *              Each element has a `struct decoded_xlog_record` data type.
  *   - xid_timestamp_map: A mapping from transaction IDs to their commit/abort timestamps.
  *                        This allows efficient lookup of when each transaction committed.
+ *   - raw: The segment bytes as read from disk, or NULL for a WAL file built in memory.
+ *   - base_lsn: The LSN of the segment start, derived from the file name.
  */
 struct walfile
 {
@@ -97,6 +99,8 @@ struct walfile
    struct deque* page_headers;                  /**< Deque of page headers in the WAL file. */
    struct deque* records;                       /**< Deque of records in the WAL file. */
    struct xid_timestamp_map* xid_ts_map;        /**< XID to timestamp mapping. */
+   char* raw;                                   /**< Raw segment bytes. */
+   xlog_rec_ptr base_lsn;                       /**< LSN of the segment start. */
 };
 
 /**
@@ -108,6 +112,17 @@ struct walfile
  */
 int
 pgmoneta_read_walfile(int server, char* path, struct walfile** wf);
+
+/**
+ * Apply changed record headers to the raw bytes of WAL files read from disk.
+ * A record may start in one segment and end in the next, so all segments
+ * holding its bytes must be passed together.
+ * @param walfiles The WAL files
+ * @param count The number of WAL files
+ * @return 0 upon success, otherwise 1
+ */
+int
+pgmoneta_patch_walfiles(struct walfile** walfiles, int count);
 
 /**
  * Write a WAL file
