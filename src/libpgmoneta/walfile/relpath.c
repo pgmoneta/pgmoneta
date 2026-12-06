@@ -57,6 +57,16 @@ static const char* const FORK_NAMES[] =
 };
 // clang-format on
 
+const char*
+pgmoneta_wal_get_fork_name(enum fork_number forkNumber)
+{
+   if (!is_valid_fork_number(forkNumber))
+   {
+      return "unknown";
+   }
+   return FORK_NAMES[forkNumber];
+}
+
 char*
 pgmoneta_wal_get_relation_path(oid dbNode, oid spcNode, oid relNode,
                                int backendId, enum fork_number forkNumber)
@@ -156,36 +166,20 @@ error:
 char*
 pgmoneta_wal_get_tablespace_version_directory(void)
 {
-   char* result = NULL;
    char* catalog_version = NULL;
 
    if (!server_config)
    {
-      goto error;
+      return NULL;
    }
 
-   result = (char*)malloc(MAX_VERSION_DIR_SIZE);
-   if (!result)
-   {
-      goto error;
-   }
-
+   catalog_version = pgmoneta_wal_get_catalog_version_number();
    if (!catalog_version)
    {
-      goto error;
+      return NULL;
    }
 
-   if (!pgmoneta_format_and_append(result, "PG_%d_%s",
-                                   server_config->version, catalog_version))
-   {
-      goto error;
-   }
-
-   return result;
-
-error:
-   free(result);
-   return NULL;
+   return pgmoneta_format_and_append(NULL, "PG_%d_%s", server_config->version, catalog_version);
 }
 
 char*
@@ -198,11 +192,15 @@ pgmoneta_wal_get_catalog_version_number(void)
       case 14:
          return "202104081";
       case 15:
-         return "202204062";
+         return "202209061";
       case 16:
-         return "202303311";
+         return "202307071";
       case 17:
-         return "202407111";
+         return "202406281";
+      case 18:
+         return "202506291";
+      case 19:
+         return "202610061";
       default:
          return NULL;
    }

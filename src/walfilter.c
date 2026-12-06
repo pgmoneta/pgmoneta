@@ -1400,6 +1400,12 @@ main(int argc, char* argv[])
 
    pgmoneta_process_walfiles(walfile_count, walfiles);
 
+   if (pgmoneta_patch_walfiles(walfiles, walfile_count))
+   {
+      pgmoneta_log_error("Failed to apply filtered records to the WAL files");
+      goto error;
+   }
+
    if (pgmoneta_exists(yaml_config.target_dir))
    {
       if (pgmoneta_delete_directory(yaml_config.target_dir))

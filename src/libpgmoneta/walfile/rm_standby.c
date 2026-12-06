@@ -60,10 +60,40 @@ xl_running_xacts_format_v18(struct xl_running_xacts* wrapper, char* buf)
 {
    struct xl_running_xacts_v18* xlrec_v18 = &wrapper->data;
 
-   buf = pgmoneta_format_and_append(buf, "next_xid %u latest_completed_xid %u oldest_running_xid %u",
+   buf = pgmoneta_format_and_append(buf, "nextXid %u latestCompletedXid %u oldestRunningXid %u",
                                     xlrec_v18->next_xid,
                                     xlrec_v18->latest_completed_xid,
                                     xlrec_v18->oldest_running_xid);
+   return buf;
+}
+
+static char*
+running_xacts_xids_desc(char* buf, void* rec)
+{
+   struct xl_running_xacts_v18* xlrec = (struct xl_running_xacts_v18*)rec;
+
+   if (xlrec->xcnt > 0)
+   {
+      buf = pgmoneta_format_and_append(buf, "; %d xacts:", xlrec->xcnt);
+      for (int i = 0; i < xlrec->xcnt; i++)
+      {
+         buf = pgmoneta_format_and_append(buf, " %u", xlrec->xids[i]);
+      }
+   }
+
+   if (xlrec->subxid_overflow)
+   {
+      buf = pgmoneta_format_and_append(buf, server_config->version >= 16 ? "; subxid overflowed" : "; subxid ovf");
+   }
+
+   if (server_config->version >= 16 && xlrec->subxcnt > 0)
+   {
+      buf = pgmoneta_format_and_append(buf, "; %d subxacts:", xlrec->subxcnt);
+      for (int i = 0; i < xlrec->subxcnt; i++)
+      {
+         buf = pgmoneta_format_and_append(buf, " %u", xlrec->xids[xlrec->xcnt + i]);
+      }
+   }
    return buf;
 }
 
@@ -80,7 +110,7 @@ pgmoneta_wal_standby_desc_invalidations(char* buf, int nmsgs, union shared_inval
 
    if (rel_cache_init_file_inval)
    {
-      buf = pgmoneta_format_and_append(buf, "; relcache init file inval db_id %u ts_id %u", dbId, tsId);
+      buf = pgmoneta_format_and_append(buf, "; relcache init file inval dbid %u tsid %u", dbId, tsId);
    }
 
    buf = pgmoneta_format_and_append(buf, "; inval msgs:");
@@ -122,6 +152,10 @@ pgmoneta_wal_standby_desc_invalidations(char* buf, int nmsgs, union shared_inval
       else if (msg->id == SHAREDINVALSNAPSHOT_ID)
       {
          buf = pgmoneta_format_and_append(buf, " snapshot %u", msg->sn.rel_id);
+      }
+      else if (server_config->version >= 18 && msg->id == SHAREDINVALRELSYNC_ID)
+      {
+         buf = pgmoneta_format_and_append(buf, " relsync %u", msg->rs.relid);
       }
       else
       {
@@ -175,6 +209,7 @@ pgmoneta_wal_standby_desc(char* buf, struct decoded_xlog_record* record)
 
       /* Format the record */
       buf = wrapper->format(wrapper, buf);
+      buf = running_xacts_xids_desc(buf, rec);
 
       free(wrapper);
    }

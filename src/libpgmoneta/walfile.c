@@ -78,6 +78,229 @@ error:
    return error_code;
 }
 
+static int
+read_raw(char* path, struct walfile* wf)
+{
+   FILE* file = NULL;
+   uint32_t seg_size = wf->long_phd->xlp_seg_size;
+
+   wf->raw = calloc(1, seg_size);
+   if (wf->raw == NULL)
+   {
+      pgmoneta_log_error("Memory allocation failed for WAL file %s", path);
+      return 1;
+   }
+
+   file = fopen(path, "rb");
+   if (file == NULL)
+   {
+      pgmoneta_log_error("Failed to open WAL file: %s", path);
+      return 1;
+   }
+
+   if (fread(wf->raw, 1, seg_size, file) < SIZE_OF_XLOG_LONG_PHD || ferror(file))
+   {
+      pgmoneta_log_error("Failed to read WAL file: %s", path);
+      fclose(file);
+      return 1;
+   }
+
+   fclose(file);
+   return 0;
+}
+
+static struct walfile*
+find_walfile(struct walfile** walfiles, int count, timeline_id tli, xlog_rec_ptr pos)
+{
+   for (int i = 0; i < count; i++)
+   {
+      struct walfile* wf = walfiles[i];
+
+      if (wf != NULL && wf->raw != NULL && wf->long_phd->std.xlp_tli == tli &&
+          pos >= wf->base_lsn && pos < wf->base_lsn + wf->long_phd->xlp_seg_size)
+      {
+         return wf;
+      }
+   }
+
+   return NULL;
+}
+
+static int
+access_record_bytes(struct walfile** walfiles, int count, timeline_id tli, xlog_rec_ptr pos,
+                    char* buf, uint32_t len, bool store)
+{
+   while (len > 0)
+   {
+      struct walfile* wf = find_walfile(walfiles, count, tli, pos);
+      uint32_t block_size;
+      uint64_t seg_off;
+      uint32_t page_off;
+      uint32_t header_size;
+      uint32_t chunk;
+
+      if (wf == NULL)
+      {
+         return 1;
+      }
+
+      block_size = wf->long_phd->xlp_xlog_blcksz;
+      seg_off = pos - wf->base_lsn;
+      page_off = seg_off % block_size;
+      header_size = seg_off < block_size ? SIZE_OF_XLOG_LONG_PHD : SIZE_OF_XLOG_SHORT_PHD;
+
+      if (page_off < header_size)
+      {
+         pos += header_size - page_off;
+         continue;
+      }
+
+      chunk = MIN(len, block_size - page_off);
+      if (store)
+      {
+         memcpy(wf->raw + seg_off, buf, chunk);
+      }
+      else
+      {
+         memcpy(buf, wf->raw + seg_off, chunk);
+      }
+
+      buf += chunk;
+      pos += chunk;
+      len -= chunk;
+   }
+
+   return 0;
+}
+
+static int
+patch_record(struct walfile** walfiles, int count, timeline_id tli, struct decoded_xlog_record* record)
+{
+   struct xlog_record orig;
+   struct xlog_record* header = NULL;
+   char* buf = NULL;
+
+   if (access_record_bytes(walfiles, count, tli, record->lsn, (char*)&orig, SIZE_OF_XLOG_RECORD, false))
+   {
+      return 0;
+   }
+
+   if (orig.xl_tot_len == record->header.xl_tot_len && orig.xl_xid == record->header.xl_xid &&
+       orig.xl_prev == record->header.xl_prev && orig.xl_info == record->header.xl_info &&
+       orig.xl_rmid == record->header.xl_rmid)
+   {
+      return 0;
+   }
+
+   if (orig.xl_tot_len != record->header.xl_tot_len)
+   {
+      pgmoneta_log_error("WAL record at %X/%X changed length", LSN_FORMAT_ARGS(record->lsn));
+      return 1;
+   }
+
+   buf = malloc(orig.xl_tot_len);
+   if (buf == NULL)
+   {
+      return 1;
+   }
+
+   if (access_record_bytes(walfiles, count, tli, record->lsn, buf, orig.xl_tot_len, false))
+   {
+      pgmoneta_log_error("WAL record at %X/%X is incomplete in the given segments", LSN_FORMAT_ARGS(record->lsn));
+      free(buf);
+      return 1;
+   }
+
+   header = (struct xlog_record*)buf;
+   header->xl_xid = record->header.xl_xid;
+   header->xl_prev = record->header.xl_prev;
+   header->xl_info = record->header.xl_info;
+   header->xl_rmid = record->header.xl_rmid;
+   header->xl_crc = pgmoneta_wal_store_compute_crc(buf, orig.xl_tot_len);
+   record->header.xl_crc = header->xl_crc;
+
+   access_record_bytes(walfiles, count, tli, record->lsn, buf, SIZE_OF_XLOG_RECORD, true);
+
+   free(buf);
+   return 0;
+}
+
+int
+pgmoneta_patch_walfiles(struct walfile** walfiles, int count)
+{
+   struct deque_iterator* iter = NULL;
+
+   for (int i = 0; i < count; i++)
+   {
+      struct walfile* wf = walfiles[i];
+
+      if (wf == NULL || wf->raw == NULL || wf->records == NULL)
+      {
+         continue;
+      }
+
+      if (pgmoneta_deque_iterator_create(wf->records, &iter))
+      {
+         return 1;
+      }
+
+      while (pgmoneta_deque_iterator_next(iter))
+      {
+         struct decoded_xlog_record* record = (struct decoded_xlog_record*)iter->value->data;
+
+         if (record == NULL || record->partial)
+         {
+            continue;
+         }
+
+         if (patch_record(walfiles, count, wf->long_phd->std.xlp_tli, record))
+         {
+            pgmoneta_deque_iterator_destroy(iter);
+            return 1;
+         }
+      }
+
+      pgmoneta_deque_iterator_destroy(iter);
+      iter = NULL;
+   }
+
+   return 0;
+}
+
+static int
+write_raw(struct walfile* wf, char* path)
+{
+   FILE* file = NULL;
+
+   if (pgmoneta_patch_walfiles(&wf, 1))
+   {
+      return PGMONETA_WAL_ERR_FORMAT;
+   }
+
+   if (pgmoneta_fopen_secure(path, "wb", &file))
+   {
+      pgmoneta_log_error("Unable to open WAL file for writing: %s", path);
+      return PGMONETA_WAL_ERR_IO;
+   }
+
+   if (fwrite(wf->raw, 1, wf->long_phd->xlp_seg_size, file) != wf->long_phd->xlp_seg_size)
+   {
+      pgmoneta_log_error("Could not write WAL file %s: %s", path, strerror(errno));
+      fclose(file);
+      pgmoneta_delete_file(path, NULL);
+      return PGMONETA_WAL_ERR_IO;
+   }
+
+   if (fclose(file) != 0)
+   {
+      pgmoneta_log_error("Could not write WAL file %s: %s", path, strerror(errno));
+      pgmoneta_delete_file(path, NULL);
+      return PGMONETA_WAL_ERR_IO;
+   }
+
+   return PGMONETA_WAL_SUCCESS;
+}
+
 int
 pgmoneta_read_walfile(int server, char* path, struct walfile** wf)
 {
@@ -122,6 +345,12 @@ pgmoneta_read_walfile(int server, char* path, struct walfile** wf)
    {
       pgmoneta_log_error("Failed to parse WAL file: %s", path);
       error_code = PGMONETA_WAL_ERR_FORMAT;
+      goto error;
+   }
+
+   if (read_raw(path, new_wf))
+   {
+      error_code = PGMONETA_WAL_ERR_IO;
       goto error;
    }
 
@@ -182,6 +411,11 @@ pgmoneta_write_walfile(struct walfile* wf, int server __attribute__((unused)), c
       return PGMONETA_WAL_ERR_PARAM;
    }
 
+   if (wf->raw != NULL)
+   {
+      return write_raw(wf, path);
+   }
+
    if (pgmoneta_fopen_secure(path, "wb", &file))
    {
       pgmoneta_log_error("Unable to open WAL file for writing: %s", path);
@@ -208,6 +442,11 @@ pgmoneta_write_walfile(struct walfile* wf, int server __attribute__((unused)), c
    while (pgmoneta_deque_iterator_next(record_iterator))
    {
       record = (struct decoded_xlog_record*)record_iterator->value->data;
+
+      if (record->partial)
+      {
+         continue;
+      }
 
       if (encoded_record)
       {
@@ -250,7 +489,7 @@ pgmoneta_write_walfile(struct walfile* wf, int server __attribute__((unused)), c
             short_header.xlp_info = (written == 0) ? 0 : XLP_FIRST_IS_CONTRECORD;
             short_header.xlp_tli = wf->long_phd->std.xlp_tli;
             short_header.xlp_pageaddr = wf->long_phd->std.xlp_pageaddr + (current_page * block_size);
-            short_header.xlp_rem_len = total_length - written;
+            short_header.xlp_rem_len = (written == 0) ? 0 : total_length - written;
 
             if (fwrite(&short_header, SIZE_OF_XLOG_SHORT_PHD, 1, file) != 1)
             {
@@ -428,5 +667,6 @@ pgmoneta_destroy_walfile(struct walfile* wf)
       pgmoneta_xid_timestamp_map_destroy(wf->xid_ts_map);
    }
 
+   free(wf->raw);
    free(wf);
 }

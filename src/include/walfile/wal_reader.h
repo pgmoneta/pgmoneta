@@ -544,10 +544,43 @@ pgmoneta_wal_is_bkp_image_compressed(uint16_t magic_value, uint8_t bimg_info);
  * @param array The array to describe.
  * @param elem_size The size of each element in the array.
  * @param count The number of elements in the array.
+ * @param elem_desc The function that describes one element.
+ * @param data Extra state passed to elem_desc.
  * @return A pointer to the updated buffer containing the array description.
  */
 char*
-pgmoneta_wal_array_desc(char* buf, void* array, size_t elem_size, int count);
+pgmoneta_wal_array_desc(char* buf, void* array, size_t elem_size, int count,
+                        char* (*elem_desc)(char* buf, void* elem, void* data), void* data);
+
+/**
+ * Describes an offset number array element.
+ * @param buf The buffer to append to.
+ * @param offset The element.
+ * @param data Unused.
+ * @return The updated buffer.
+ */
+char*
+pgmoneta_wal_offset_elem_desc(char* buf, void* offset, void* data);
+
+/**
+ * Describes a redirect (pair of offset numbers) array element.
+ * @param buf The buffer to append to.
+ * @param offset The element.
+ * @param data Unused.
+ * @return The updated buffer.
+ */
+char*
+pgmoneta_wal_redirect_elem_desc(char* buf, void* offset, void* data);
+
+/**
+ * Describes an OID array element.
+ * @param buf The buffer to append to.
+ * @param relid The element.
+ * @param data Unused.
+ * @return The updated buffer.
+ */
+char*
+pgmoneta_wal_oid_elem_desc(char* buf, void* relid, void* data);
 
 /**
  * Displays the contents of a decoded WAL record.

@@ -58,12 +58,6 @@ pgmoneta_wal_parse_spg_xlog_vacuum_redirect_v15(struct spg_xlog_vacuum_redirect*
    memcpy(&wrapper->data.v15.firstPlaceholder, ptr, sizeof(offset_number));
    ptr += sizeof(offset_number);
    memcpy(&wrapper->data.v15.newestRedirectXid, ptr, sizeof(transaction_id));
-   ptr += sizeof(transaction_id);
-   if (wrapper->data.v15.nToPlaceholder > 0)
-   {
-      memcpy(wrapper->data.v15.offsets, ptr,
-             wrapper->data.v15.nToPlaceholder * sizeof(offset_number));
-   }
 }
 
 void
@@ -77,12 +71,6 @@ pgmoneta_wal_parse_spg_xlog_vacuum_redirect_v16(struct spg_xlog_vacuum_redirect*
    memcpy(&wrapper->data.v16.snapshot_conflict_horizon, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
    memcpy(&wrapper->data.v16.is_catalog_rel, ptr, sizeof(bool));
-   ptr += sizeof(bool);
-   if (wrapper->data.v16.n_to_placeholder > 0)
-   {
-      memcpy(wrapper->data.v16.offsets, ptr,
-             wrapper->data.v16.n_to_placeholder * sizeof(offset_number));
-   }
 }
 
 char*
@@ -100,10 +88,21 @@ char*
 pgmoneta_wal_format_spg_xlog_vacuum_redirect_v16(struct spg_xlog_vacuum_redirect* wrapper, char* buf)
 {
    struct spg_xlog_vacuum_redirect_v16* xlrec = &wrapper->data.v16;
-   buf = pgmoneta_format_and_append(buf, "ntoplaceholder: %u, firstplaceholder: %u, snapshot_conflict_horizon_id: %u",
-                                    xlrec->n_to_placeholder,
-                                    xlrec->first_placeholder,
-                                    xlrec->snapshot_conflict_horizon);
+   if (server_config->version >= 17)
+   {
+      buf = pgmoneta_format_and_append(buf, "ntoplaceholder: %u, firstplaceholder: %u, snapshotConflictHorizon: %u, isCatalogRel: %c",
+                                       xlrec->n_to_placeholder,
+                                       xlrec->first_placeholder,
+                                       xlrec->snapshot_conflict_horizon,
+                                       xlrec->is_catalog_rel ? 'T' : 'F');
+   }
+   else
+   {
+      buf = pgmoneta_format_and_append(buf, "ntoplaceholder: %u, firstplaceholder: %u, snapshotConflictHorizon: %u",
+                                       xlrec->n_to_placeholder,
+                                       xlrec->first_placeholder,
+                                       xlrec->snapshot_conflict_horizon);
+   }
    return buf;
 }
 
@@ -119,7 +118,7 @@ pgmoneta_wal_spg_desc(char* buf, struct decoded_xlog_record* record)
       {
          struct spg_xlog_add_leaf* xlrec = (struct spg_xlog_add_leaf*)rec;
 
-         buf = pgmoneta_format_and_append(buf, "off: %u, headoff: %u, parentoff: %u, node_i: %u",
+         buf = pgmoneta_format_and_append(buf, "off: %u, headoff: %u, parentoff: %u, nodeI: %u",
                                           xlrec->offnum_leaf, xlrec->offnum_head_leaf,
                                           xlrec->offnum_parent, xlrec->node_i);
          if (xlrec->new_page)
@@ -136,7 +135,7 @@ pgmoneta_wal_spg_desc(char* buf, struct decoded_xlog_record* record)
       {
          struct spg_xlog_move_leafs* xlrec = (struct spg_xlog_move_leafs*)rec;
 
-         buf = pgmoneta_format_and_append(buf, "nmoves: %u, parentoff: %u, node_i: %u",
+         buf = pgmoneta_format_and_append(buf, "nmoves: %u, parentoff: %u, nodeI: %u",
                                           xlrec->n_moves,
                                           xlrec->offnum_parent, xlrec->node_i);
          if (xlrec->new_page)
@@ -157,8 +156,8 @@ pgmoneta_wal_spg_desc(char* buf, struct decoded_xlog_record* record)
       {
          struct spg_xlog_add_node* xlrec = (struct spg_xlog_add_node*)rec;
 
-         buf = pgmoneta_format_and_append(buf, "off: %u, newoff: %u, parent_blk: %d, "
-                                               "parentoff: %u, node_i: %u",
+         buf = pgmoneta_format_and_append(buf, "off: %u, newoff: %u, parentBlk: %d, "
+                                               "parentoff: %u, nodeI: %u",
                                           xlrec->offnum,
                                           xlrec->offnum_new,
                                           xlrec->parent_blk,
@@ -192,13 +191,13 @@ pgmoneta_wal_spg_desc(char* buf, struct decoded_xlog_record* record)
          struct spg_xlog_pick_split* xlrec = (struct spg_xlog_pick_split*)rec;
 
          buf = pgmoneta_format_and_append(buf, "ndelete: %u, ninsert: %u, inneroff: %u, "
-                                               "parentoff: %u, node_i: %u",
+                                               "parentoff: %u, nodeI: %u",
                                           xlrec->n_delete, xlrec->n_insert,
                                           xlrec->offnum_inner,
                                           xlrec->offnum_parent, xlrec->node_i);
          if (xlrec->inner_is_parent)
          {
-            buf = pgmoneta_format_and_append(buf, " (inner_is_parent)");
+            buf = pgmoneta_format_and_append(buf, " (innerIsParent)");
          }
          if (xlrec->stores_nulls)
          {
@@ -206,7 +205,7 @@ pgmoneta_wal_spg_desc(char* buf, struct decoded_xlog_record* record)
          }
          if (xlrec->is_root_split)
          {
-            buf = pgmoneta_format_and_append(buf, " (is_root_split)");
+            buf = pgmoneta_format_and_append(buf, " (isRootSplit)");
          }
       }
       break;
