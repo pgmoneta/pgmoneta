@@ -34,11 +34,15 @@
 
 /* system */
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#if defined(HAVE_OSX)
+#include <sys/sysctl.h>
+#endif
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
@@ -60,6 +64,9 @@ static int log_file_open(void);
 static void log_file_rotate(void);
 
 static void output_log_line(char* l);
+
+static pid_t log_lock_acquire(struct common_configuration* config);
+static bool log_lock_holder_dead(pid_t pid);
 
 // clang-format off
 static char* levels[] =
@@ -161,7 +168,7 @@ void
 pgmoneta_log_line(int level, char* file, int line, char* fmt, ...)
 {
    FILE* output = NULL;
-   signed char isfree;
+   pid_t previous = 0;
    struct common_configuration* config;
 
    config = (struct common_configuration*)shmem;
@@ -207,124 +214,120 @@ pgmoneta_log_line(int level, char* file, int line, char* fmt, ...)
          output = log_file;
       }
 
-retry:
-      isfree = STATE_FREE;
+      previous = log_lock_acquire(config);
+      char buf[1024];
+      va_list vl;
+      struct tm* tm;
+      time_t t;
+      char* filename;
 
-      if (atomic_compare_exchange_strong(&config->log_lock, &isfree, STATE_IN_USE))
+      t = time(NULL);
+      tm = localtime(&t);
+
+      filename = strrchr(file, '/');
+      if (filename != NULL)
       {
-         char buf[1024];
-         va_list vl;
-         struct tm* tm;
-         time_t t;
-         char* filename;
-
-         t = time(NULL);
-         tm = localtime(&t);
-
-         filename = strrchr(file, '/');
-         if (filename != NULL)
-         {
-            filename = filename + 1;
-         }
-         else
-         {
-            filename = file;
-         }
-
-         if (strlen(config->log_line_prefix) == 0)
-         {
-            memcpy(config->log_line_prefix, PGMONETA_LOGGING_DEFAULT_LOG_LINE_PREFIX, strlen(PGMONETA_LOGGING_DEFAULT_LOG_LINE_PREFIX));
-         }
-
-         memset(&buf[0], 0, sizeof(buf));
-
-#ifdef DEBUG
-         if (level > 4)
-         {
-            char* bt = NULL;
-            pgmoneta_backtrace_string(&bt);
-            if (bt != NULL)
-            {
-               fprintf(output, "%s", bt);
-               fflush(output);
-            }
-            free(bt);
-            memset(&buf[0], 0, sizeof(buf));
-         }
-#endif
-
-         va_start(vl, fmt);
-
-         if (config->log_type == PGMONETA_LOGGING_TYPE_CONSOLE)
-         {
-            buf[strftime(buf, sizeof(buf), config->log_line_prefix, tm)] = '\0';
-            fprintf(output, "%s %s%-5s\x1b[0m \x1b[90m%s:%d\x1b[0m ",
-                    buf, colors[level - 1], levels[level - 1],
-                    filename, line);
-            vfprintf(output, fmt, vl);
-            fprintf(output, "\n");
-            fflush(output);
-         }
-         else if (config->log_type == PGMONETA_LOGGING_TYPE_FILE)
-         {
-            buf[strftime(buf, sizeof(buf), config->log_line_prefix, tm)] = '\0';
-            if (log_file != NULL)
-            {
-               fprintf(output, "%s %-5s %s:%d ",
-                       buf, levels[level - 1], filename, line);
-               vfprintf(output, fmt, vl);
-               fprintf(output, "\n");
-               fflush(output);
-
-               if (log_rotation_required())
-               {
-                  log_file_rotate();
-               }
-            }
-            else
-            {
-               fprintf(stderr, "%s %-5s %s:%d ",
-                       buf, levels[level - 1], filename, line);
-               vfprintf(stderr, fmt, vl);
-               fprintf(stderr, "\n");
-               fflush(stderr);
-            }
-         }
-         else if (config->log_type == PGMONETA_LOGGING_TYPE_SYSLOG)
-         {
-            switch (level)
-            {
-               case PGMONETA_LOGGING_LEVEL_DEBUG5:
-                  vsyslog(LOG_DEBUG, fmt, vl);
-                  break;
-               case PGMONETA_LOGGING_LEVEL_DEBUG1:
-                  vsyslog(LOG_DEBUG, fmt, vl);
-                  break;
-               case PGMONETA_LOGGING_LEVEL_INFO:
-                  vsyslog(LOG_INFO, fmt, vl);
-                  break;
-               case PGMONETA_LOGGING_LEVEL_WARN:
-                  vsyslog(LOG_WARNING, fmt, vl);
-                  break;
-               case PGMONETA_LOGGING_LEVEL_ERROR:
-                  vsyslog(LOG_ERR, fmt, vl);
-                  break;
-               case PGMONETA_LOGGING_LEVEL_FATAL:
-                  vsyslog(LOG_CRIT, fmt, vl);
-                  break;
-               default:
-                  vsyslog(LOG_INFO, fmt, vl);
-                  break;
-            }
-         }
-
-         va_end(vl);
-
-         atomic_store(&config->log_lock, STATE_FREE);
+         filename = filename + 1;
       }
       else
       {
-         SLEEP_AND_GOTO(1000000L, retry)
+         filename = file;
+      }
+
+      if (strlen(config->log_line_prefix) == 0)
+      {
+         memcpy(config->log_line_prefix, PGMONETA_LOGGING_DEFAULT_LOG_LINE_PREFIX, strlen(PGMONETA_LOGGING_DEFAULT_LOG_LINE_PREFIX));
+      }
+
+      memset(&buf[0], 0, sizeof(buf));
+
+#ifdef DEBUG
+      if (level > 4)
+      {
+         char* bt = NULL;
+         pgmoneta_backtrace_string(&bt);
+         if (bt != NULL)
+         {
+            fprintf(output, "%s", bt);
+            fflush(output);
+         }
+         free(bt);
+         memset(&buf[0], 0, sizeof(buf));
+      }
+#endif
+
+      va_start(vl, fmt);
+
+      if (config->log_type == PGMONETA_LOGGING_TYPE_CONSOLE)
+      {
+         buf[strftime(buf, sizeof(buf), config->log_line_prefix, tm)] = '\0';
+         fprintf(output, "%s %s%-5s\x1b[0m \x1b[90m%s:%d\x1b[0m ",
+                 buf, colors[level - 1], levels[level - 1],
+                 filename, line);
+         vfprintf(output, fmt, vl);
+         fprintf(output, "\n");
+         fflush(output);
+      }
+      else if (config->log_type == PGMONETA_LOGGING_TYPE_FILE)
+      {
+         buf[strftime(buf, sizeof(buf), config->log_line_prefix, tm)] = '\0';
+         if (log_file != NULL)
+         {
+            fprintf(output, "%s %-5s %s:%d ",
+                    buf, levels[level - 1], filename, line);
+            vfprintf(output, fmt, vl);
+            fprintf(output, "\n");
+            fflush(output);
+
+            if (log_rotation_required())
+            {
+               log_file_rotate();
+            }
+         }
+         else
+         {
+            fprintf(stderr, "%s %-5s %s:%d ",
+                    buf, levels[level - 1], filename, line);
+            vfprintf(stderr, fmt, vl);
+            fprintf(stderr, "\n");
+            fflush(stderr);
+         }
+      }
+      else if (config->log_type == PGMONETA_LOGGING_TYPE_SYSLOG)
+      {
+         switch (level)
+         {
+            case PGMONETA_LOGGING_LEVEL_DEBUG5:
+               vsyslog(LOG_DEBUG, fmt, vl);
+               break;
+            case PGMONETA_LOGGING_LEVEL_DEBUG1:
+               vsyslog(LOG_DEBUG, fmt, vl);
+               break;
+            case PGMONETA_LOGGING_LEVEL_INFO:
+               vsyslog(LOG_INFO, fmt, vl);
+               break;
+            case PGMONETA_LOGGING_LEVEL_WARN:
+               vsyslog(LOG_WARNING, fmt, vl);
+               break;
+            case PGMONETA_LOGGING_LEVEL_ERROR:
+               vsyslog(LOG_ERR, fmt, vl);
+               break;
+            case PGMONETA_LOGGING_LEVEL_FATAL:
+               vsyslog(LOG_CRIT, fmt, vl);
+               break;
+            default:
+               vsyslog(LOG_INFO, fmt, vl);
+               break;
+         }
+      }
+
+      va_end(vl);
+
+      atomic_store(&config->log_lock, STATE_FREE);
+
+      if (previous != 0)
+      {
+         pgmoneta_log_warn("Took over the log lock from process %d, which no longer exists", (int)previous);
       }
    }
 }
@@ -332,8 +335,8 @@ retry:
 void
 pgmoneta_log_mem(void* data, size_t size)
 {
-   signed char isfree;
    struct common_configuration* config;
+   pid_t previous = 0;
 
    config = (struct common_configuration*)shmem;
 
@@ -347,197 +350,193 @@ pgmoneta_log_mem(void* data, size_t size)
       if (config->log_level == PGMONETA_LOGGING_LEVEL_DEBUG5 &&
           (config->log_type == PGMONETA_LOGGING_TYPE_CONSOLE || config->log_type == PGMONETA_LOGGING_TYPE_FILE))
       {
-retry:
-         isfree = STATE_FREE;
-
-         if (atomic_compare_exchange_strong(&config->log_lock, &isfree, STATE_IN_USE))
+         previous = log_lock_acquire(config);
+         if (size > MAX_LENGTH)
          {
-            if (size > MAX_LENGTH)
+            int index = 0;
+            size_t count = 0;
+
+            /* Display the first 1024 bytes */
+            index = 0;
+            count = 1024;
+            while (count > 0)
             {
-               int index = 0;
-               size_t count = 0;
+               char* t = NULL;
+               char* n = NULL;
+               char* l = NULL;
 
-               /* Display the first 1024 bytes */
-               index = 0;
-               count = 1024;
-               while (count > 0)
+               for (int i = 0; i < LINE_LENGTH; i++)
                {
-                  char* t = NULL;
-                  char* n = NULL;
-                  char* l = NULL;
+                  signed char c;
+                  char buf[3] = {0};
 
-                  for (int i = 0; i < LINE_LENGTH; i++)
+                  c = (signed char)*((char*)data + index + i);
+                  pgmoneta_snprintf(&buf[0], sizeof(buf), "%02X", c);
+
+                  l = pgmoneta_append(l, &buf[0]);
+
+                  if (c >= 32)
                   {
-                     signed char c;
-                     char buf[3] = {0};
-
-                     c = (signed char)*((char*)data + index + i);
-                     pgmoneta_snprintf(&buf[0], sizeof(buf), "%02X", c);
-
-                     l = pgmoneta_append(l, &buf[0]);
-
-                     if (c >= 32)
-                     {
-                        n = pgmoneta_append_char(n, c);
-                     }
-                     else
-                     {
-                        n = pgmoneta_append_char(n, '?');
-                     }
+                     n = pgmoneta_append_char(n, c);
                   }
-
-                  t = pgmoneta_append(t, l);
-                  t = pgmoneta_append_char(t, ' ');
-                  t = pgmoneta_append(t, n);
-
-                  output_log_line(t);
-
-                  free(t);
-                  t = NULL;
-
-                  free(l);
-                  l = NULL;
-
-                  free(n);
-                  n = NULL;
-
-                  count -= LINE_LENGTH;
-                  index += LINE_LENGTH;
+                  else
+                  {
+                     n = pgmoneta_append_char(n, '?');
+                  }
                }
 
-               output_log_line("---------------------------------------------------------------- --------------------------------");
+               t = pgmoneta_append(t, l);
+               t = pgmoneta_append_char(t, ' ');
+               t = pgmoneta_append(t, n);
 
-               /* Display the last 1024 bytes */
-               index = size - 1024;
-               count = 1024;
-               while (count > 0)
-               {
-                  char* t = NULL;
-                  char* n = NULL;
-                  char* l = NULL;
+               output_log_line(t);
 
-                  for (int i = 0; i < LINE_LENGTH; i++)
-                  {
-                     signed char c;
-                     char buf[3] = {0};
+               free(t);
+               t = NULL;
 
-                     c = (signed char)*((char*)data + index + i);
-                     pgmoneta_snprintf(&buf[0], sizeof(buf), "%02X", c);
+               free(l);
+               l = NULL;
 
-                     l = pgmoneta_append(l, &buf[0]);
+               free(n);
+               n = NULL;
 
-                     if (c >= 32)
-                     {
-                        n = pgmoneta_append_char(n, c);
-                     }
-                     else
-                     {
-                        n = pgmoneta_append_char(n, '?');
-                     }
-                  }
-
-                  t = pgmoneta_append(t, l);
-                  t = pgmoneta_append_char(t, ' ');
-                  t = pgmoneta_append(t, n);
-
-                  output_log_line(t);
-
-                  free(t);
-                  t = NULL;
-
-                  free(l);
-                  l = NULL;
-
-                  free(n);
-                  n = NULL;
-
-                  count -= LINE_LENGTH;
-                  index += LINE_LENGTH;
-               }
-            }
-            else
-            {
-               size_t offset = 0;
-               size_t remaining = size;
-               bool full_line = false;
-
-               while (remaining > 0)
-               {
-                  char* t = NULL;
-                  char* n = NULL;
-                  char* l = NULL;
-                  size_t count = MIN((int)remaining, (int)LINE_LENGTH);
-
-                  for (size_t i = 0; i < count; i++)
-                  {
-                     signed char c;
-                     char buf[3] = {0};
-
-                     c = (signed char)*((char*)data + offset + i);
-                     pgmoneta_snprintf(&buf[0], sizeof(buf), "%02X", c);
-
-                     l = pgmoneta_append(l, &buf[0]);
-
-                     if (c >= 32)
-                     {
-                        n = pgmoneta_append_char(n, c);
-                     }
-                     else
-                     {
-                        n = pgmoneta_append_char(n, '?');
-                     }
-                  }
-
-                  /* pgmoneta_append() returns its input on allocation
-                     failure, so l is still NULL if the first append failed. */
-                  if (l == NULL)
-                  {
-                     free(n);
-                     n = NULL;
-                     break;
-                  }
-
-                  if (strlen(l) == LINE_LENGTH * 2)
-                  {
-                     full_line = true;
-                  }
-                  else if (full_line)
-                  {
-                     if (strlen(l) < LINE_LENGTH * 2)
-                     {
-                        size_t chars_missing = (LINE_LENGTH * 2) - strlen(l);
-                        for (size_t i = 0; i < chars_missing; i++)
-                        {
-                           l = pgmoneta_append_char(l, ' ');
-                        }
-                     }
-                  }
-
-                  t = pgmoneta_append(t, l);
-                  t = pgmoneta_append_char(t, ' ');
-                  t = pgmoneta_append(t, n);
-
-                  output_log_line(t);
-
-                  free(t);
-                  t = NULL;
-
-                  free(l);
-                  l = NULL;
-
-                  free(n);
-                  n = NULL;
-
-                  remaining -= count;
-                  offset += count;
-               }
+               count -= LINE_LENGTH;
+               index += LINE_LENGTH;
             }
 
-            atomic_store(&config->log_lock, STATE_FREE);
+            output_log_line("---------------------------------------------------------------- --------------------------------");
+
+            /* Display the last 1024 bytes */
+            index = size - 1024;
+            count = 1024;
+            while (count > 0)
+            {
+               char* t = NULL;
+               char* n = NULL;
+               char* l = NULL;
+
+               for (int i = 0; i < LINE_LENGTH; i++)
+               {
+                  signed char c;
+                  char buf[3] = {0};
+
+                  c = (signed char)*((char*)data + index + i);
+                  pgmoneta_snprintf(&buf[0], sizeof(buf), "%02X", c);
+
+                  l = pgmoneta_append(l, &buf[0]);
+
+                  if (c >= 32)
+                  {
+                     n = pgmoneta_append_char(n, c);
+                  }
+                  else
+                  {
+                     n = pgmoneta_append_char(n, '?');
+                  }
+               }
+
+               t = pgmoneta_append(t, l);
+               t = pgmoneta_append_char(t, ' ');
+               t = pgmoneta_append(t, n);
+
+               output_log_line(t);
+
+               free(t);
+               t = NULL;
+
+               free(l);
+               l = NULL;
+
+               free(n);
+               n = NULL;
+
+               count -= LINE_LENGTH;
+               index += LINE_LENGTH;
+            }
          }
          else
          {
-            SLEEP_AND_GOTO(1000000L, retry)
+            size_t offset = 0;
+            size_t remaining = size;
+            bool full_line = false;
+
+            while (remaining > 0)
+            {
+               char* t = NULL;
+               char* n = NULL;
+               char* l = NULL;
+               size_t count = MIN((int)remaining, (int)LINE_LENGTH);
+
+               for (size_t i = 0; i < count; i++)
+               {
+                  signed char c;
+                  char buf[3] = {0};
+
+                  c = (signed char)*((char*)data + offset + i);
+                  pgmoneta_snprintf(&buf[0], sizeof(buf), "%02X", c);
+
+                  l = pgmoneta_append(l, &buf[0]);
+
+                  if (c >= 32)
+                  {
+                     n = pgmoneta_append_char(n, c);
+                  }
+                  else
+                  {
+                     n = pgmoneta_append_char(n, '?');
+                  }
+               }
+
+               /* pgmoneta_append() returns its input on allocation
+                  failure, so l is still NULL if the first append failed. */
+               if (l == NULL)
+               {
+                  free(n);
+                  n = NULL;
+                  break;
+               }
+
+               if (strlen(l) == LINE_LENGTH * 2)
+               {
+                  full_line = true;
+               }
+               else if (full_line)
+               {
+                  if (strlen(l) < LINE_LENGTH * 2)
+                  {
+                     size_t chars_missing = (LINE_LENGTH * 2) - strlen(l);
+                     for (size_t i = 0; i < chars_missing; i++)
+                     {
+                        l = pgmoneta_append_char(l, ' ');
+                     }
+                  }
+               }
+
+               t = pgmoneta_append(t, l);
+               t = pgmoneta_append_char(t, ' ');
+               t = pgmoneta_append(t, n);
+
+               output_log_line(t);
+
+               free(t);
+               t = NULL;
+
+               free(l);
+               l = NULL;
+
+               free(n);
+               n = NULL;
+
+               remaining -= count;
+               offset += count;
+            }
+         }
+
+         atomic_store(&config->log_lock, STATE_FREE);
+
+         if (previous != 0)
+         {
+            pgmoneta_log_warn("Took over the log lock from process %d, which no longer exists", (int)previous);
          }
       }
    }
@@ -729,4 +728,102 @@ log_file_rotate(void)
       log_file = NULL;
       log_file_open();
    }
+}
+
+/**
+ * Take the log lock, which holds the pid of its holder. A process killed
+ * while it holds the lock never releases it, so take the lock over when its
+ * holder has exited, or is a zombie that its parent has not reaped yet.
+ * @param config The configuration
+ * @return The pid the lock was taken over from, or 0
+ */
+static pid_t
+log_lock_acquire(struct common_configuration* config)
+{
+   int self = (int)getpid();
+   int saved_errno = errno;
+   int owner;
+   int spins = 0;
+
+   while (true)
+   {
+      owner = STATE_FREE;
+      if (atomic_compare_exchange_strong(&config->log_lock, &owner, self))
+      {
+         owner = STATE_FREE;
+         break;
+      }
+
+      /* Check the holder only once every 1000 iterations (about a second), so
+       * a slow holder does not make every waiter read /proc each millisecond */
+      if (owner != self && ++spins >= 1000)
+      {
+         spins = 0;
+         if (log_lock_holder_dead((pid_t)owner) &&
+             atomic_compare_exchange_strong(&config->log_lock, &owner, self))
+         {
+            break;
+         }
+      }
+
+      SLEEP(1000000L);
+   }
+
+   errno = saved_errno;
+
+   return (pid_t)owner;
+}
+
+/**
+ * Is the process gone or a zombie
+ * @param pid The pid
+ * @return True if it is gone or a zombie, otherwise false
+ */
+static bool
+log_lock_holder_dead(pid_t pid)
+{
+#if defined(HAVE_LINUX)
+   char path[64];
+   char buf[512];
+   char* p = NULL;
+   size_t n;
+   FILE* f = NULL;
+#elif defined(HAVE_OSX)
+   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid};
+   struct kinfo_proc kp;
+   size_t len = sizeof(kp);
+#endif
+
+   if (kill(pid, 0) == -1 && errno == ESRCH)
+   {
+      return true;
+   }
+
+#if defined(HAVE_LINUX)
+   pgmoneta_snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+   f = fopen(path, "r");
+   if (f == NULL)
+   {
+      return errno == ENOENT;
+   }
+
+   n = fread(buf, 1, sizeof(buf) - 1, f);
+   fclose(f);
+   buf[n] = '\0';
+
+   /* The state follows the command name, which is in parentheses */
+   p = strrchr(buf, ')');
+
+   return p != NULL && p[1] == ' ' && p[2] == 'Z';
+#elif defined(HAVE_OSX)
+   memset(&kp, 0, sizeof(kp));
+   if (sysctl(mib, 4, &kp, &len, NULL, 0) == -1)
+   {
+      return false;
+   }
+
+   return len == 0 || kp.kp_proc.p_stat == SZOMB;
+#else
+   return false;
+#endif
 }
