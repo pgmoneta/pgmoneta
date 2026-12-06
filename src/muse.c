@@ -62,6 +62,7 @@ main(int argc, char** argv)
    char* logfile = NULL;
    char* server_name = NULL;
    char* workspace = NULL;
+   bool dry_run = false;
 
    struct main_configuration* config = NULL;
 
@@ -94,6 +95,10 @@ main(int argc, char** argv)
       if (optname == NULL)
       {
          break;
+      }
+      else if (match_opt(optname, "d", "dry-run"))
+      {
+         dry_run = true;
       }
       else if (match_opt(optname, "c", "config"))
       {
@@ -202,7 +207,7 @@ main(int argc, char** argv)
    }
 
    // goto error starting here
-   if (pgmoneta_migrate(backup_id, server_name, workspace))
+   if (pgmoneta_migrate(backup_id, server_name, workspace, dry_run))
    {
       pgmoneta_log_error("Failed to migrate source directory");
       goto error;
@@ -218,7 +223,14 @@ main(int argc, char** argv)
    pgmoneta_delete_directory(workspace);
 
    free(workspace);
-   printf("pgmoneta-muse: Successfully migrated source backup(s) from %s, see logs for more details\n", backup_id);
+   if (dry_run)
+   {
+      printf("pgmoneta-muse: %s can be migrated, nothing was written\n", backup_id);
+   }
+   else
+   {
+      printf("pgmoneta-muse: Successfully migrated source backup(s) from %s, see logs for more details\n", backup_id);
+   }
    return 0;
 
 error:
@@ -252,10 +264,11 @@ usage(void)
    printf("\n");
 
    printf("Usage:\n");
-   printf("  pgmoneta-muse {-s SERVER} {-b BACKUP_ID} [ -c CONFIG_FILE ]\n");
+   printf("  pgmoneta-muse {-s SERVER} {-b BACKUP_ID} [ -c CONFIG_FILE ] [ -d ]\n");
    printf("\n");
    printf("Options:\n");
    printf("  -c, --config CONFIG_FILE  Set the path to the pgmoneta_muse.conf file\n");
+   printf("  -d, --dry-run             Check that the backup can be migrated, without writing anything\n");
    printf("  -b, --backup-id BACKUP_ID Set the final backup in the backup chain, all backups in the chain will be migrated\n");
    printf("  -L, --logfile FILE        Set the log file\n");
    printf("  -s, --server SERVER       Set the target server name the backups correspond to post migration\n");
