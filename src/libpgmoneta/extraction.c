@@ -32,6 +32,7 @@
 #include <extraction.h>
 #include <files.h>
 #include <logging.h>
+#include <storage.h>
 #include <stream.h>
 #include <tar.h>
 #include <utils.h>
@@ -438,6 +439,18 @@ pgmoneta_extract_backup_file(int server, char* label, char* relative_file_path, 
       from = pgmoneta_append_char(from, '/');
    }
    from = pgmoneta_append(from, relative_file_path);
+
+   if (!pgmoneta_exists(from) && pgmoneta_storage_remote_get_staged_root() != NULL)
+   {
+      free(from);
+      from = pgmoneta_format_and_append(NULL, "%s%s/data/%s",
+                                        pgmoneta_storage_remote_get_staged_root(),
+                                        label, relative_file_path);
+      if (from == NULL)
+      {
+         goto error;
+      }
+   }
 
    if (!pgmoneta_exists(from))
    {

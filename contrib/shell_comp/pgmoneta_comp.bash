@@ -10,7 +10,7 @@ pgmoneta_cli_completions()
     if (( COMP_CWORD == 1 )); then
         # main completion: the user has specified nothing at all
         # or a single word, that is a command
-        COMPREPLY=($(compgen -W "backup list-backup restore verify archive delete retain expunge encrypt decrypt info ping shutdown status conf clear annotate mode" "${COMP_WORDS[1]}"))
+        COMPREPLY=($(compgen -W "backup list-backup restore verify archive delete retain expunge encrypt decrypt info ping shutdown status conf clear annotate mode azure s3 gcs" "${COMP_WORDS[1]}"))
     elif (( COMP_CWORD == 2 )); then
         case ${COMP_WORDS[1]} in
             status)
@@ -21,6 +21,15 @@ pgmoneta_cli_completions()
                 ;;
             clear)
                 COMPREPLY=($(compgen -W "prometheus" "${COMP_WORDS[2]}"))
+                ;;
+            azure)
+                COMPREPLY=($(compgen -W "ls restore" "${COMP_WORDS[2]}"))
+                ;;
+            s3)
+                COMPREPLY=($(compgen -W "ls restore" "${COMP_WORDS[2]}"))
+                ;;
+            gcs)
+                COMPREPLY=($(compgen -W "restore" "${COMP_WORDS[2]}"))
                 ;;
         esac
     fi

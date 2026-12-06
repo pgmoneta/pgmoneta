@@ -520,6 +520,7 @@ verify_deep_chain(int server, struct backup* backup, char** problem)
       struct backup* anc = NULL;
       struct deque* failed = NULL;
       char* base = NULL;
+      char* anc_staging = NULL;
 
       if (pgmoneta_get_backup_parent(server, current, &parent) || parent == NULL || strlen(parent->label) == 0)
       {
@@ -566,6 +567,12 @@ verify_deep_chain(int server, struct backup* backup, char** problem)
 
       workflow = pgmoneta_workflow_create(WORKFLOW_TYPE_VERIFY, anc);
 
+      if (pgmoneta_storage_remote_stage_backup(server, anc, nodes, &anc_staging))
+      {
+         *problem = pgmoneta_format_and_append(NULL, "could not stage backup %s for verification", parent->label);
+         broken = 1;
+      }
+
       step = workflow;
       while (step != NULL && !broken)
       {
@@ -578,6 +585,8 @@ verify_deep_chain(int server, struct backup* backup, char** problem)
          }
          step = step->next;
       }
+
+      pgmoneta_storage_remote_unstage(&anc_staging);
 
       if (!broken)
       {
@@ -617,6 +626,7 @@ pgmoneta_verify(SSL* ssl, int client_fd, int server, uint8_t compression, uint8_
    char* identifier = NULL;
    char* directory = NULL;
    char* real_directory = NULL;
+   char* staging = NULL;
    char* files = NULL;
    char* elapsed = NULL;
    struct timespec start_t;
@@ -803,6 +813,11 @@ pgmoneta_verify(SSL* ssl, int client_fd, int server, uint8_t compression, uint8_
       goto error;
    }
 
+   if (pgmoneta_storage_remote_stage_backup(server, backup, nodes, &staging))
+   {
+      goto error;
+   }
+
    workflow = pgmoneta_workflow_create(WORKFLOW_TYPE_VERIFY, backup);
 
    current = workflow;
@@ -835,6 +850,14 @@ pgmoneta_verify(SSL* ssl, int client_fd, int server, uint8_t compression, uint8_
       current = current->next;
    }
 
+   bool staged = false;
+   staged = (bool)pgmoneta_art_search(nodes, NODE_STAGED);
+
+   if (staging != NULL)
+   {
+      pgmoneta_storage_remote_unstage(&staging);
+   }
+
    label = (char*)pgmoneta_art_search(nodes, NODE_LABEL);
 
    f = (struct deque*)pgmoneta_art_search(nodes, NODE_FAILED);
@@ -843,7 +866,7 @@ pgmoneta_verify(SSL* ssl, int client_fd, int server, uint8_t compression, uint8_
    /* an incremental is restored with the backups it is built on, so check those too */
    if (backup->type == TYPE_INCREMENTAL && f != NULL)
    {
-      pgmoneta_verify_sha512_chain(server, backup->label, false, false, f);
+      pgmoneta_verify_sha512_chain(server, backup->label, false, staged, f);
    }
 
    if (pgmoneta_json_create(&failed))
@@ -973,6 +996,11 @@ pgmoneta_verify(SSL* ssl, int client_fd, int server, uint8_t compression, uint8_
    exit(0);
 
 error:
+
+   if (staging != NULL)
+   {
+      pgmoneta_storage_remote_unstage(&staging);
+   }
 
    pgmoneta_delete_directory((char*)pgmoneta_art_search(nodes, NODE_TARGET_BASE));
 
@@ -1222,6 +1250,19 @@ pgmoneta_verify_sha512(int server, char* label, bool missing_ok, struct deque* f
    }
    sha512_path = pgmoneta_append(sha512_path, "backup.sha512");
 
+   if (!pgmoneta_exists(sha512_path) && pgmoneta_storage_remote_get_staged_root() != NULL)
+   {
+      free(root);
+      free(sha512_path);
+      root = pgmoneta_format_and_append(NULL, "%s%s/", pgmoneta_storage_remote_get_staged_root(), label);
+      sha512_path = pgmoneta_format_and_append(NULL, "%sbackup.sha512", root);
+      if (root == NULL || sha512_path == NULL)
+      {
+         ret = 1;
+         goto done;
+      }
+   }
+
    if (!pgmoneta_exists(sha512_path))
    {
       ret = 2;
@@ -1345,7 +1386,15 @@ pgmoneta_verify_sha512_chain(int server, char* label, bool self, bool missing_ok
 
    while (true)
    {
-      if (pgmoneta_load_info(backup_dir, current, &bck) || bck == NULL)
+      if ((pgmoneta_load_info(backup_dir, current, &bck) || bck == NULL || strlen(bck->label) == 0) &&
+          pgmoneta_storage_remote_get_staged_root() != NULL)
+      {
+         free(bck);
+         bck = NULL;
+         pgmoneta_load_info((char*)pgmoneta_storage_remote_get_staged_root(), current, &bck);
+      }
+
+      if (bck == NULL || strlen(bck->label) == 0)
       {
          pgmoneta_log_error("Verify: %s: unable to find backup %s", config->common.servers[server].name, current);
          ret = 1;

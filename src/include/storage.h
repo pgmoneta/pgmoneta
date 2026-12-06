@@ -101,10 +101,20 @@ pgmoneta_storage_verify_backup(int server, struct backup* backup_info);
 
 /**
  * Create a workflow for the Azure storage engine
+ * @param workflow_type The workflow type
  * @return The workflow
  */
 struct workflow*
-pgmoneta_storage_create_azure(void);
+pgmoneta_storage_create_azure(int workflow_type);
+
+/**
+ * List backup labels stored in the Azure container for a server.
+ * @param server The server index
+ * @param labels The resulting deque of backup labels
+ * @return 0 on success, otherwise 1
+ */
+int
+azure_list_backup_prefixes(int server, struct deque** labels);
 
 /**
  * Verify a backup against the Azure storage engine.
@@ -162,6 +172,60 @@ pgmoneta_storage_create_remote_delete(void);
  */
 int
 pgmoneta_storage_remote_download(int server, int engine_flag, char* label, char** root);
+
+/**
+ * Stage a backup from the first configured remote storage engine that supports downloads
+ * @param server The server index
+ * @param backup The backup metadata
+ * @param nodes The workflow nodes (updated with staged paths when staged)
+ * @param staging Output staging root (deleted and freed by caller), or NULL if local data is already present
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_stage_backup(int server, struct backup* backup, struct art* nodes, char** staging);
+
+/**
+ * Download a backup from a specific remote storage engine into an existing staging root directory
+ * @param server The server index
+ * @param engine_flag The storage engine flag (e.g. STORAGE_ENGINE_AZURE)
+ * @param label The backup label
+ * @param staging_root The pre-created staging root directory (ending with '/')
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_download_into(int server, int engine_flag, char* label, const char* staging_root);
+
+/**
+ * Download a single relative file for a backup from configured remote storage
+ * @param server The server index
+ * @param label The backup label
+ * @param relative_path The path relative to the backup directory (e.g. "data/backup_label")
+ * @param local_path The destination path on local disk
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_download_file(int server, char* label, char* relative_path, char* local_path);
+
+/**
+ * Get the active per-process remote staging root directory, if any
+ * @return The staged root path or NULL
+ */
+const char*
+pgmoneta_storage_remote_get_staged_root(void);
+
+/**
+ * Set the active per-process remote staging root directory
+ * @param root The staging root path or NULL to clear
+ */
+void
+pgmoneta_storage_remote_set_staged_root(const char* root);
+
+/**
+ * Tear down a remote staging directory and clear the active staged root
+ * @param staging Pointer to staging path pointer (deleted, freed, set to NULL)
+ */
+void
+pgmoneta_storage_remote_unstage(char** staging);
 
 /**
  * Remove a backup from the remote storage engines

@@ -313,7 +313,14 @@ combine_incremental_execute(char* name __attribute__((unused)), struct art* node
       goto error;
    }
 
-   input_dir = pgmoneta_get_server_backup_identifier_data(server, label);
+   if (pgmoneta_art_contains_key(nodes, NODE_BACKUP_DATA))
+   {
+      input_dir = pgmoneta_append(NULL, (char*)pgmoneta_art_search(nodes, NODE_BACKUP_DATA));
+   }
+   else
+   {
+      input_dir = pgmoneta_get_server_backup_identifier_data(server, label);
+   }
    base = (char*)pgmoneta_art_search(nodes, NODE_TARGET_ROOT);
    output_dir = (char*)pgmoneta_art_search(nodes, NODE_TARGET_BASE);
    manifest = (struct json*)pgmoneta_art_search(nodes, NODE_MANIFEST);
@@ -709,7 +716,19 @@ copy_wal_execute(char* name __attribute__((unused)), struct art* nodes)
       pgmoneta_workers_initialize(number_of_workers, &workers);
    }
 
-   origwal = pgmoneta_get_server_backup_identifier_data_wal(server, label);
+   if (pgmoneta_art_contains_key(nodes, NODE_BACKUP_DATA))
+   {
+      origwal = pgmoneta_append(NULL, (char*)pgmoneta_art_search(nodes, NODE_BACKUP_DATA));
+      if (!pgmoneta_ends_with(origwal, "/"))
+      {
+         origwal = pgmoneta_append_char(origwal, '/');
+      }
+      origwal = pgmoneta_append(origwal, "pg_wal/");
+   }
+   else
+   {
+      origwal = pgmoneta_get_server_backup_identifier_data_wal(server, label);
+   }
    waldir = pgmoneta_get_server_wal(server);
 
    waltarget = pgmoneta_append(waltarget, directory);
