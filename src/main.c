@@ -3296,25 +3296,15 @@ init_replication_slot(int server)
       {
          pgmoneta_server_info(server, ssl, socket);
 
+         if (config->common.servers[server].version > 0 && config->common.servers[server].version < POSTGRESQL_MIN_VERSION)
+         {
+            ret = 1;
+            goto server_done;
+         }
+
          if (!pgmoneta_server_valid(server))
          {
             pgmoneta_log_error("Could not get version for server %s", config->common.servers[server].name);
-            ret = 1;
-            goto server_done;
-         }
-
-         if (config->common.servers[server].version < POSTGRESQL_MIN_VERSION)
-         {
-            pgmoneta_log_error("PostgreSQL %d or higher is required for server %s", POSTGRESQL_MIN_VERSION,
-                               config->common.servers[server].name);
-            ret = 1;
-            goto server_done;
-         }
-
-         if (config->common.servers[server].version < 15 && COMPRESSION_IS_SERVER(config->compression_type))
-         {
-            pgmoneta_log_error("PostgreSQL 15 or higher is required for server %s for server side compression",
-                               config->common.servers[server].name);
             ret = 1;
             goto server_done;
          }
@@ -3369,8 +3359,7 @@ server_done:
          if (auth == AUTH_SUCCESS)
          {
             pgmoneta_log_trace("CREATE_SLOT: %s/%s", config->common.servers[server].name, config->common.servers[server].wal_slot);
-            pgmoneta_create_replication_slot_message(config->common.servers[server].wal_slot, &slot_request_msg,
-                                                     config->common.servers[server].version);
+            pgmoneta_create_replication_slot_message(config->common.servers[server].wal_slot, &slot_request_msg);
             if (pgmoneta_write_message(ssl, socket, slot_request_msg) == MESSAGE_STATUS_OK)
             {
                if (pgmoneta_read_block_message(ssl, socket, &slot_response_msg) == MESSAGE_STATUS_OK)

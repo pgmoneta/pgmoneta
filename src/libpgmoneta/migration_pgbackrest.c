@@ -994,7 +994,7 @@ pgbackrest_manifest_validate(struct pgbackrest_manifest* manifest)
       pgmoneta_log_error("Expecting database system ID in the manifest");
       goto error;
    }
-   if (manifest->db_version <= 14)
+   if (manifest->db_version < POSTGRESQL_MIN_VERSION)
    {
       pgmoneta_log_error("Backup db version is below 15: %" PRIu64, manifest->db_version);
       goto error;

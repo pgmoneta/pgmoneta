@@ -55,21 +55,6 @@ pgmoneta_archive(SSL* ssl, int client_fd, int server, uint8_t compression, uint8
 
 /**
  * Receive backup tar files from the copy stream and write to disk
- * This functionality is for server version < 15
- * @param srv The server
- * @param ssl The SSL structure
- * @param socket The socket
- * @param buffer The stream buffer
- * @param basedir The base directory for the backup data
- * @param tablespaces The user level tablespaces
- * @return 0 upon success, otherwise 1
- */
-int
-pgmoneta_receive_archive_files(int srv, SSL* ssl, int socket, struct stream_buffer* buffer, char* basedir, struct tablespace* tablespaces);
-
-/**
- * Receive backup tar files from the copy stream and write to disk
- * This functionality is for server version >= 15
  * @param srv The server
  * @param ssl The SSL structure
  * @param socket The socket

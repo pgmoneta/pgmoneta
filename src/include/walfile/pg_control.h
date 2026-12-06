@@ -57,8 +57,8 @@ typedef int64_t pg_time_t;
 #define PG_CONTROL_MAX_SAFE_SIZE  512
 
 /**
- * @struct check_point_v13
- * @brief Represents a checkpoint record for version 13.
+ * @struct check_point_v15
+ * @brief Represents a checkpoint record for PostgreSQL 15 and 16.
  *
  * Fields:
  * - redo: The next available RecPtr when the checkpoint was created (i.e., REDO start point).
@@ -78,7 +78,7 @@ typedef int64_t pg_time_t;
  * - newest_commit_ts_xid: The newest XID with a valid commit timestamp.
  * - oldest_active_xid: The oldest XID still running, calculated only for online checkpoints and when wal_level is replica.
  */
-struct check_point_v13
+struct check_point_v15
 {
    xlog_rec_ptr redo;                   /**< Next RecPtr available when the checkpoint was created (i.e., REDO start point). */
    timeline_id this_timeline_id;        /**< Current timeline ID. */
@@ -198,7 +198,7 @@ struct check_point
    char* (*format)(struct check_point* wrapper, char* buf); /**< Format function pointer */
    union
    {
-      struct check_point_v13 v13; /**< Version 13 data */
+      struct check_point_v15 v15; /**< Version 15 data */
       struct check_point_v17 v17; /**< Version 17 data */
       struct check_point_v19 v19; /**< Version 19 data */
    } data;                        /**< Union holding version-specific checkpoint data */
@@ -219,7 +219,7 @@ create_check_point(void);
  * @param rec The record to parse.
  */
 void
-check_point_parse_v13(struct check_point* wrapper, void* rec);
+check_point_parse_v15(struct check_point* wrapper, void* rec);
 
 /**
  * @brief Parses a version 17 checkpoint record.
@@ -241,7 +241,7 @@ check_point_parse_v19(struct check_point* wrapper, void* rec);
  * @return A pointer to the formatted string.
  */
 char*
-check_point_format_v13(struct check_point* wrapper, char* buf);
+check_point_format_v15(struct check_point* wrapper, char* buf);
 
 /**
  * @brief Formats a version 17 checkpoint record.
@@ -270,7 +270,7 @@ typedef enum db_state {
 } db_state;
 
 /**
- * @struct control_file_data_v13
+ * @struct control_file_data_v15
  * @brief Structure representing the control file data of a PostgreSQL database.
  *
  * Fields:
@@ -310,7 +310,7 @@ typedef enum db_state {
  * - mock_authentication_nonce: Random nonce for authentication processes.
  * - crc: CRC checksum for control file integrity.
  */
-struct control_file_data_v13
+struct control_file_data_v15
 {
    uint64_t system_identifier;  /**< Unique system identifier for WAL file matching. */
    uint32_t pg_control_version; /**< Version of the pg_control file format. */
@@ -319,7 +319,7 @@ struct control_file_data_v13
    pg_time_t time;              /**< Timestamp of the last pg_control update. */
    xlog_rec_ptr checkpoint;     /**< Last checkpoint record pointer. */
 
-   struct check_point_v13 checkpoint_copy; /**< Copy of the last checkpoint record. */
+   struct check_point_v15 checkpoint_copy; /**< Copy of the last checkpoint record. */
 
    xlog_rec_ptr unlogged_lsn;          /**< Fake LSN value for unlogged relations. */
    xlog_rec_ptr min_recovery_point;    /**< Minimum recovery LSN before startup. */
@@ -592,8 +592,6 @@ struct control_file_data_v19
 };
 
 enum control_file_version {
-   CONTROL_FILE_V13,
-   CONTROL_FILE_V14,
    CONTROL_FILE_V15,
    CONTROL_FILE_V16,
    CONTROL_FILE_V17,
@@ -614,10 +612,8 @@ struct control_file_data
    enum control_file_version version; /**< Holds data version */
    union
    {
-      struct control_file_data_v13 v13; /**< Version 13 data */
-      struct control_file_data_v13 v14; /**< Version 14 data */
-      struct control_file_data_v13 v15; /**< Version 15 data */
-      struct control_file_data_v13 v16; /**< Version 16 data */
+      struct control_file_data_v15 v15; /**< Version 15 data */
+      struct control_file_data_v15 v16; /**< Version 16 data */
       struct control_file_data_v17 v17; /**< Version 17 data */
       struct control_file_data_v18 v18; /**< Version 18 data */
       struct control_file_data_v19 v19; /**< Version 19 data */
@@ -651,7 +647,7 @@ pgmoneta_read_backup_page_layout(int server, char* label,
  *
  * The fields are in every version of the structure, but the structure is a
  * union tagged by version, so reading them means knowing which member to look
- * at. Versions 13 to 16 share a layout.
+ * at. Versions 15 and 16 share a layout.
  * @param controldata The control data
  * @param blcksz [out] The block size, or 0 if not wanted
  * @param relseg_size [out] The number of blocks in a segment, or 0 if not wanted

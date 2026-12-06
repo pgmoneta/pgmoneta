@@ -47,29 +47,13 @@ pgmoneta_wal_create_xl_btree_reuse_page(void)
       wrapper->parse = pgmoneta_wal_parse_xl_btree_reuse_page_v16;
       wrapper->format = pgmoneta_wal_format_xl_btree_reuse_page_v16;
    }
-   else if (server_config->version >= 14)
+   else
    {
       wrapper->parse = pgmoneta_wal_parse_xl_btree_reuse_page_v15;
       wrapper->format = pgmoneta_wal_format_xl_btree_reuse_page_v15;
    }
-   else
-   {
-      wrapper->parse = pgmoneta_wal_parse_xl_btree_reuse_page_v13;
-      wrapper->format = pgmoneta_wal_format_xl_btree_reuse_page_v13;
-   }
 
    return wrapper;
-}
-
-void
-pgmoneta_wal_parse_xl_btree_reuse_page_v13(struct xl_btree_reuse_page* wrapper, void* rec)
-{
-   char* ptr = (char*)rec;
-   memcpy(&wrapper->data.v13.node, ptr, sizeof(struct rel_file_node));
-   ptr += sizeof(struct rel_file_node);
-   memcpy(&wrapper->data.v13.block, ptr, sizeof(block_number));
-   ptr += sizeof(block_number);
-   memcpy(&wrapper->data.v13.latest_removed_xid, ptr, sizeof(transaction_id));
 }
 
 void
@@ -94,45 +78,6 @@ pgmoneta_wal_parse_xl_btree_reuse_page_v16(struct xl_btree_reuse_page* wrapper, 
    memcpy(&wrapper->data.v16.snapshot_conflict_horizon_id, ptr, sizeof(struct full_transaction_id));
    ptr += sizeof(struct full_transaction_id);
    memcpy(&wrapper->data.v16.is_catalog_rel, ptr, sizeof(bool));
-}
-
-char*
-pgmoneta_wal_format_xl_btree_reuse_page_v13(struct xl_btree_reuse_page* wrapper, char* buf)
-{
-   struct xl_btree_reuse_page_v13* xlrec = &wrapper->data.v13;
-   char* dbname = NULL;
-   char* relname = NULL;
-   char* spcname = NULL;
-
-   if (pgmoneta_get_database_name(xlrec->node.dbNode, &dbname))
-   {
-      goto error;
-   }
-
-   if (pgmoneta_get_relation_name(xlrec->node.relNode, &relname))
-   {
-      goto error;
-   }
-
-   if (pgmoneta_get_tablespace_name(xlrec->node.spcNode, &spcname))
-   {
-      goto error;
-   }
-
-   buf = pgmoneta_format_and_append(buf, "rel %s/%s/%s; latestRemovedXid %u",
-                                    spcname, dbname,
-                                    relname, xlrec->latest_removed_xid);
-
-   free(dbname);
-   free(spcname);
-   free(relname);
-   return buf;
-
-error:
-   free(dbname);
-   free(spcname);
-   free(relname);
-   return NULL;
 }
 
 char*
@@ -233,27 +178,13 @@ pgmoneta_wal_create_xl_btree_delete(void)
       wrapper->parse = pgmoneta_wal_parse_xl_btree_delete_v16;
       wrapper->format = pgmoneta_wal_format_xl_btree_delete_v16;
    }
-   else if (server_config->version >= 14)
+   else
    {
       wrapper->parse = pgmoneta_wal_parse_xl_btree_delete_v15;
       wrapper->format = pgmoneta_wal_format_xl_btree_delete_v15;
    }
-   else
-   {
-      wrapper->parse = pgmoneta_wal_parse_xl_btree_delete_v13;
-      wrapper->format = pgmoneta_wal_format_xl_btree_delete_v13;
-   }
 
    return wrapper;
-}
-
-void
-pgmoneta_wal_parse_xl_btree_delete_v13(struct xl_btree_delete* wrapper, void* rec)
-{
-   char* ptr = (char*)rec;
-   memcpy(&wrapper->data.v13.latest_removed_xid, ptr, sizeof(transaction_id));
-   ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v13.ndeleted, ptr, sizeof(uint32_t));
 }
 
 void
@@ -282,15 +213,6 @@ pgmoneta_wal_parse_xl_btree_delete_v16(struct xl_btree_delete* wrapper, void* re
 }
 
 char*
-pgmoneta_wal_format_xl_btree_delete_v13(struct xl_btree_delete* wrapper, char* buf)
-{
-   struct xl_btree_delete_v13* xlrec = &wrapper->data.v13;
-   buf = pgmoneta_format_and_append(buf, "latestRemovedXid %u; ndeleted %u",
-                                    xlrec->latest_removed_xid, xlrec->ndeleted);
-   return buf;
-}
-
-char*
 pgmoneta_wal_format_xl_btree_delete_v15(struct xl_btree_delete* wrapper, char* buf)
 {
    struct xl_btree_delete_v15* xlrec = &wrapper->data.v15;
@@ -314,40 +236,16 @@ pgmoneta_wal_create_xl_btree_metadata(void)
 {
    struct xl_btree_metadata* wrapper = malloc(sizeof(struct xl_btree_metadata));
 
-   if (server_config->version >= 14)
-   {
-      wrapper->parse = pgmoneta_wal_parse_xl_btree_metadata_v14;
-      wrapper->format = pgmoneta_wal_format_xl_btree_metadata_v14;
-   }
-   else
-   {
-      wrapper->parse = pgmoneta_wal_parse_xl_btree_metadata_v13;
-      wrapper->format = pgmoneta_wal_format_xl_btree_metadata_v13;
-   }
+   wrapper->parse = pgmoneta_wal_parse_xl_btree_metadata_v14;
+   wrapper->format = pgmoneta_wal_format_xl_btree_metadata_v14;
 
    return wrapper;
-}
-
-void
-pgmoneta_wal_parse_xl_btree_metadata_v13(struct xl_btree_metadata* wrapper, char* rec)
-{
-   memcpy(&wrapper->data.v13, rec, sizeof(struct xl_btree_metadata_v13));
 }
 
 void
 pgmoneta_wal_parse_xl_btree_metadata_v14(struct xl_btree_metadata* wrapper, char* rec)
 {
    memcpy(&wrapper->data.v14, rec, sizeof(struct xl_btree_metadata_v14));
-}
-
-char*
-pgmoneta_wal_format_xl_btree_metadata_v13(struct xl_btree_metadata* wrapper, char* buf)
-{
-   struct xl_btree_metadata_v13* xlrec = &wrapper->data.v13;
-   buf = pgmoneta_format_and_append(buf, "oldest_btpo_xact %u; last_cleanup_num_heap_tuples: %f",
-                                    xlrec->oldest_btpo_xact,
-                                    xlrec->last_cleanup_num_heap_tuples);
-   return buf;
 }
 
 char*
@@ -364,30 +262,10 @@ pgmoneta_wal_create_xl_btree_unlink_page(void)
 {
    struct xl_btree_unlink_page* wrapper = malloc(sizeof(struct xl_btree_unlink_page));
 
-   if (server_config->version >= 14)
-   {
-      wrapper->parse = pgmoneta_wal_parse_xl_btree_unlink_page_v14;
-      wrapper->format = pgmoneta_wal_format_xl_btree_unlink_page_v14;
-   }
-   else
-   {
-      wrapper->parse = pgmoneta_wal_parse_xl_btree_unlink_page_v13;
-      wrapper->format = pgmoneta_wal_format_xl_btree_unlink_page_v13;
-   }
+   wrapper->parse = pgmoneta_wal_parse_xl_btree_unlink_page_v14;
+   wrapper->format = pgmoneta_wal_format_xl_btree_unlink_page_v14;
 
    return wrapper;
-}
-
-/**
- * Parses a version 13 xl_btree_unlink_page record.
- *
- * @param wrapper The wrapper struct.
- * @param rec The record to parse.
- */
-void
-pgmoneta_wal_parse_xl_btree_unlink_page_v13(struct xl_btree_unlink_page* wrapper, void* rec)
-{
-   memcpy(&wrapper->data.v13, rec, sizeof(struct xl_btree_unlink_page_v13));
 }
 
 /**
@@ -402,26 +280,6 @@ pgmoneta_wal_parse_xl_btree_unlink_page_v14(struct xl_btree_unlink_page* wrapper
    /* The on-disk record stops at leaftopparent; the struct's trailing padding is not in the WAL */
    memset(&wrapper->data.v14, 0, sizeof(struct xl_btree_unlink_page_v14));
    memcpy(&wrapper->data.v14, rec, SIZE_OF_BTREE_UNLINK_PAGE_V14);
-}
-
-/**
- * Formats a version 13 xl_btree_unlink_page record into a string.
- *
- * @param wrapper The wrapper struct.
- * @param buf The buffer to store the formatted string.
- * @return A pointer to the formatted string.
- */
-char*
-pgmoneta_wal_format_xl_btree_unlink_page_v13(struct xl_btree_unlink_page* wrapper, char* buf)
-{
-   struct xl_btree_unlink_page_v13* xlrec = &wrapper->data.v13;
-   buf = pgmoneta_format_and_append(buf, "left %u; right %u; btpo_xact %u; ",
-                                    xlrec->leftsib, xlrec->rightsib,
-                                    xlrec->btpo_xact);
-   buf = pgmoneta_format_and_append(buf, "leafleft %u; leafright %u; topparent %u",
-                                    xlrec->leafleftsib, xlrec->leafrightsib,
-                                    xlrec->topparent);
-   return buf;
 }
 
 /**

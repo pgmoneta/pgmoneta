@@ -45,7 +45,7 @@ pgmoneta_fips_pgmoneta(void);
 
 /**
  * Check if PostgreSQL server is running in FIPS mode.
- * Supports PostgreSQL 14+ (14-17 via pgmoneta_ext_fips(), 18+ via fips_mode() from pgcrypto).
+ * Uses pgmoneta_ext_fips() for PostgreSQL 15-17 and fips_mode() from pgcrypto for 18+.
  * @param ssl The SSL connection
  * @param socket The socket descriptor
  * @param server The server index

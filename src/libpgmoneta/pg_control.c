@@ -133,7 +133,7 @@ get_controlfile_by_exact_path(int pg_version, const char* control_file_path, str
 
    // | PostgreSQL version | pg control version |
    // |--------------------|--------------------|
-   // | 13-16              | 1300               |
+   // | 15-16              | 1300               |
    // | 17                 | 1700               |
    // | 18                 | 1800               |
    // | 19                 | 1905               |
@@ -142,31 +142,21 @@ get_controlfile_by_exact_path(int pg_version, const char* control_file_path, str
       case 1300:
          switch (pg_version)
          {
-            case 13:
-               cntldata->version = CONTROL_FILE_V13;
-               memcpy(&cntldata->data.v13, controlfile_buf, sizeof(struct control_file_data_v13));
-               crc_ptr = &cntldata->data.v13.crc;
-               break;
-            case 14:
-               cntldata->version = CONTROL_FILE_V14;
-               memcpy(&cntldata->data.v14, controlfile_buf, sizeof(struct control_file_data_v13));
-               crc_ptr = &cntldata->data.v14.crc;
-               break;
             case 15:
                cntldata->version = CONTROL_FILE_V15;
-               memcpy(&cntldata->data.v15, controlfile_buf, sizeof(struct control_file_data_v13));
+               memcpy(&cntldata->data.v15, controlfile_buf, sizeof(struct control_file_data_v15));
                crc_ptr = &cntldata->data.v15.crc;
                break;
             case 16:
                cntldata->version = CONTROL_FILE_V16;
-               memcpy(&cntldata->data.v16, controlfile_buf, sizeof(struct control_file_data_v13));
+               memcpy(&cntldata->data.v16, controlfile_buf, sizeof(struct control_file_data_v15));
                crc_ptr = &cntldata->data.v16.crc;
                break;
             default:
                pgmoneta_log_error("pg_control version (%d) does not match PostgreSQL version (%d)", pg_control_version, pg_version);
                goto error;
          }
-         crc_offset = offsetof(struct control_file_data_v13, crc);
+         crc_offset = offsetof(struct control_file_data_v15, crc);
          break;
 
       case 1700:
@@ -378,10 +368,10 @@ pgmoneta_control_data_page_layout(struct control_file_data* controldata,
             c = controldata->data.v19.data_checksum_version;
             break;
          default:
-            /* 13 through 16 share a layout */
-            b = controldata->data.v13.blcksz;
-            r = controldata->data.v13.relseg_size;
-            c = controldata->data.v13.data_checksum_version;
+            /* 15 and 16 share a layout */
+            b = controldata->data.v15.blcksz;
+            r = controldata->data.v15.relseg_size;
+            c = controldata->data.v15.data_checksum_version;
             break;
       }
    }

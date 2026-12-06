@@ -135,7 +135,7 @@ Los backups incrementales se soportan cuando usas [PostgreSQL 17+](https://www.p
 
 Nota: También se proporciona soporte para backups incrementales en PostgreSQL versiones 14–16, a nivel de vista previa.
 
-## Backup incremental para PostgreSQL 14-16
+## Backup incremental para PostgreSQL 15-16
 
 ### Funcionamiento
 
@@ -154,12 +154,12 @@ Esta sección te proporcionará una breve idea de cómo `pgmoneta` realiza backu
 
 ### Dependencias
 
-Para la versión de PostgreSQL 14-16, confiamos en soluciones de backup incremental a nivel de bloque nativas de `pgmoneta`. Para facilitar esta solución, `pgmoneta` depende altamente de la extensión [pgmoneta_ext](https://github.com/pgmoneta/pgmoneta_ext) y de las funciones de administración del sistema de PostgreSQL. Los siguientes son la lista de funciones de administrador de las que `pgmoneta` depende:
+Para la versión de PostgreSQL 15-16, confiamos en soluciones de backup incremental a nivel de bloque nativas de `pgmoneta`. Para facilitar esta solución, `pgmoneta` depende altamente de la extensión [pgmoneta_ext](https://github.com/pgmoneta/pgmoneta_ext) y de las funciones de administración del sistema de PostgreSQL. Los siguientes son la lista de funciones de administrador de las que `pgmoneta` depende:
 
 | Función                    | Función de administración del sistema | Privilegio mínimo | Parámetros | Descripción                                            |
 |-----------------------------|---|--------|------------|--------------------------------------------------------|
-| `pgmoneta_server_backup_start`    |   pg_start_backup/pg_backup_start |    EXECUTE    | label | Devuelve una fila con el LSN de inicio del backup |
-| `pgmoneta_server_backup_stop`    |   pg_stop_backup/pg_backup_stop |    EXECUTE    | Ninguno | Devuelve una fila con dos columnas - LSN de parada del backup y contenido del archivo de etiqueta de backup  |
+| `pgmoneta_server_backup_start`    |   pg_backup_start |    EXECUTE    | label | Devuelve una fila con el LSN de inicio del backup |
+| `pgmoneta_server_backup_stop`    |   pg_backup_stop |    EXECUTE    | Ninguno | Devuelve una fila con dos columnas - LSN de parada del backup y contenido del archivo de etiqueta de backup  |
 
 Para información completa sobre la API del servidor, consulta [esto](https://github.com/pgmoneta/pgmoneta/blob/main/doc/manual/en/80-server-api.md)
 
@@ -175,7 +175,7 @@ Puedes leer más sobre estas funciones y sus privilegios requeridos [aquí](http
 
 ### Setup
 
-Supongamos que queremos configurar PostgreSQL 14. Asegúrate de que PostgreSQL 14 esté instalado en tu sistema. Dado que nuestra solución depende de `pgmoneta_ext`, compila e instala la extensión para la versión 14 usando los siguientes comandos:
+Supongamos que queremos configurar PostgreSQL 15. Asegúrate de que PostgreSQL 15 esté instalado en tu sistema. Dado que nuestra solución depende de `pgmoneta_ext`, compila e instala la extensión para la versión 15 usando los siguientes comandos:
 
 ```
 git clone https://github.com/pgmoneta/pgmoneta_ext
@@ -187,7 +187,7 @@ make
 sudo make install
 ```
 
-Si hay varias versiones de PostgreSQL instaladas, modifica la variable `PATH` para que la ruta de los binarios de la versión 14 aparezca primero.
+Si hay varias versiones de PostgreSQL instaladas, modifica la variable `PATH` para que la ruta de los binarios de la versión 15 aparezca primero.
 
 **Inicializa un clúster de PostgreSQL**
 
@@ -221,13 +221,12 @@ cat > init-permissions.sh << 'OUTER_EOF'
 #!/bin/bash
 
 # Verifica parámetros de entrada
-if [ $# -lt 2 ]; then
-    echo "Usage: $0 <connection_user_name> <postgres_version>"
+if [ $# -lt 1 ]; then
+    echo "Usage: $0 <connection_user_name>"
     exit 1
 fi
 
 CONN_USER_NAME="$1"
-PG_VERSION="$2"
 
 SCRIPT_BASE_NAME=$(basename -s .sh "$0")
 OUTPUT_SQL_FILE="${SCRIPT_BASE_NAME}.sql"
@@ -281,26 +280,15 @@ GRANT EXECUTE ON FUNCTION pgmoneta_ext_get_blocks(text, bigint[], integer) TO $C
 -- Privilegio para leer archivos del servidor
 GRANT pg_read_server_files TO $CONN_USER_NAME;
 
--- Privilegios de función de backup dependiendo de la versión
+-- Privilegios de función de backup
+GRANT EXECUTE ON FUNCTION pg_backup_start(text, boolean) TO $CONN_USER_NAME;
+GRANT EXECUTE ON FUNCTION pg_backup_stop(boolean) TO $CONN_USER_NAME;
 EOF
-
-# Asignaciones de backup basadas en versión
-if [ "$PG_VERSION" -ge 15 ]; then
-  cat <<EOF >> "$OUTPUT_SQL_FILE"
-  GRANT EXECUTE ON FUNCTION pg_backup_start(text, boolean) TO $CONN_USER_NAME;
-  GRANT EXECUTE ON FUNCTION pg_backup_stop(boolean) TO $CONN_USER_NAME;
-  EOF
-else
-  cat <<EOF >> "$OUTPUT_SQL_FILE"
-  GRANT EXECUTE ON FUNCTION pg_start_backup(text, boolean, boolean) TO $CONN_USER_NAME;
-  GRANT EXECUTE ON FUNCTION pg_stop_backup(boolean, boolean) TO $CONN_USER_NAME;
-  EOF
-fi
 
 OUTER_EOF
 
 chmod 755 ./init-permissions.sh
-./init-permissions.sh repl 14
+./init-permissions.sh repl
 psql -f init-permissions.sql postgres
 ```
 
