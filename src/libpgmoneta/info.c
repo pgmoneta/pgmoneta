@@ -35,6 +35,7 @@
 #include <network.h>
 #include <rfile.h>
 #include <security.h>
+#include <storage.h>
 #include <utils.h>
 #include <walfile/pg_control.h>
 
@@ -861,13 +862,24 @@ pgmoneta_get_backup_parent(int server, struct backup* backup, struct backup** pa
 
    d = pgmoneta_get_server_backup(server);
 
-   if (pgmoneta_load_info(d, backup->parent_label, &p))
+   if ((pgmoneta_load_info(d, backup->parent_label, &p) || p == NULL || strlen(p->label) == 0) &&
+       pgmoneta_storage_remote_get_staged_root() != NULL)
    {
-      goto error;
+      free(p);
+      p = NULL;
+      free(d);
+      d = pgmoneta_append(NULL, (char*)pgmoneta_storage_remote_get_staged_root());
+      if (pgmoneta_load_info(d, backup->parent_label, &p))
+      {
+         free(p);
+         p = NULL;
+         goto error;
+      }
    }
 
-   if (p == NULL)
+   if (p == NULL || strlen(p->label) == 0)
    {
+      free(p);
       goto error;
    }
 

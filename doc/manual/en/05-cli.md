@@ -47,6 +47,9 @@ Commands:
                            - 'reload' to reload the configuration
                            - 'set' to modify a configuration value;
                              conf set <parameter_name> <parameter_value>;
+  azure <action>           Manage Azure, with one of subcommands:
+                           - 'ls' to list remote objects in Azure
+                           - 'restore' to restore a backup from Azure
   s3  <action>             Manage S3, with one of subcommands:
                            - 'ls' to get the list of files in s3
 
@@ -633,6 +636,29 @@ Examples
 
 ``` sh
 pgmoneta-cli s3 restore primary 20260316000957 /tmp
+```
+
+## azure
+
+Manage the Azure storage
+
+Command
+
+```sh
+pgmoneta-cli azure <action> <arguments>
+```
+
+Subcommands
+
+- `ls` : List objects in Azure under the server backup path (optionally filtered by prefix)
+- `restore` : Restore a backup directly from Azure into a target directory
+
+Examples
+
+```sh
+pgmoneta-cli azure ls primary
+pgmoneta-cli azure ls primary 20260316000957
+pgmoneta-cli azure restore primary 20260316000957 /tmp
 ```
 
 ## clear

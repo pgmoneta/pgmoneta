@@ -38,6 +38,7 @@
 #include <rfile.h>
 #include <restore.h>
 #include <security.h>
+#include <storage.h>
 #include <utils.h>
 #include <value.h>
 #include <verify.h>
@@ -434,6 +435,7 @@ pgmoneta_restore(SSL* ssl, int client_fd, int server, uint8_t compression, uint8
    char label[MISC_LENGTH];
    char* target_identifier = NULL;
    char* timeline_value = NULL;
+   char* staging = NULL;
    struct backup* backup = NULL;
    struct art* nodes = NULL;
    struct json* req = NULL;
@@ -743,7 +745,19 @@ job_error:
       }
    }
 
+   if (pgmoneta_storage_remote_stage_backup(server, backup, nodes, &staging))
+   {
+      ec = MANAGEMENT_ERROR_RESTORE_ERROR;
+      goto error;
+   }
+
    ret = pgmoneta_restore_backup(nodes);
+
+   if (staging != NULL)
+   {
+      pgmoneta_storage_remote_unstage(&staging);
+   }
+
    if (ret == RESTORE_OK)
    {
       if (pgmoneta_management_create_response(payload, server, &response))
@@ -831,10 +845,16 @@ job_error:
    free(output);
    free(target_identifier);
    free(timeline_value);
+   free(staging);
 
    exit(0);
 
 error:
+
+   if (staging != NULL)
+   {
+      pgmoneta_storage_remote_unstage(&staging);
+   }
 
    pgmoneta_management_response_error_with_nodes(ssl, client_fd, config->common.servers[server].name,
                                                  ec != -1 ? ec : MANAGEMENT_ERROR_RESTORE_ERROR, en != NULL ? en : NAME,
@@ -1099,9 +1119,17 @@ pgmoneta_combine_backups(int server, char* label, char* base, char* input_dir, c
       char* l = NULL;
       l = (char*)pgmoneta_value_data(iter->value);
       pgmoneta_load_info(server_dir, l, &b);
-      if (b == NULL)
+      if ((b == NULL || strlen(b->label) == 0) &&
+          pgmoneta_storage_remote_get_staged_root() != NULL)
+      {
+         free(b);
+         b = NULL;
+         pgmoneta_load_info((char*)pgmoneta_storage_remote_get_staged_root(), l, &b);
+      }
+      if (b == NULL || strlen(b->label) == 0)
       {
          pgmoneta_log_error("Unable to find backup %s", l);
+         free(b);
          goto error;
       }
       pgmoneta_art_insert(backups, l, (uintptr_t)b, ValueMem);
@@ -1254,6 +1282,7 @@ pgmoneta_rollup_backups(int server, char* newest_label, char* oldest_label)
    char* tmp_backup_root = NULL;
    char* tmp_backup_label = NULL;
    char* backup_dir = NULL;
+   char* staging = NULL;
    char backup_info_path[MAX_PATH];
    char tmp_backup_info_path[MAX_PATH];
    struct workflow* workflow = NULL;
@@ -1303,6 +1332,11 @@ pgmoneta_rollup_backups(int server, char* newest_label, char* oldest_label)
    pgmoneta_art_insert(nodes, USER_DIRECTORY, (uintptr_t)tmp_backup_root, ValueString);
    pgmoneta_art_insert(nodes, NODE_INCREMENTAL_COMBINE, (uintptr_t)incremental, ValueBool);
    pgmoneta_art_insert(nodes, NODE_COMBINE_AS_IS, (uintptr_t)true, ValueBool);
+   if (pgmoneta_storage_remote_stage_backup(server, newest_backup, nodes, &staging))
+   {
+      pgmoneta_log_error("Unable to stage remote chain for rollup of %s", newest_label);
+      goto error;
+   }
    if (restore_backup_incremental(nodes))
    {
       pgmoneta_log_error("Unable to roll up backups from %s to %s", oldest_label, newest_label);
@@ -1345,6 +1379,26 @@ pgmoneta_rollup_backups(int server, char* newest_label, char* oldest_label)
       goto error;
    }
 
+   if (staging != NULL)
+   {
+      char* orig_backup_data = pgmoneta_get_server_backup_identifier_data(server, newest_label);
+
+      pgmoneta_storage_remote_unstage(&staging);
+
+      if (orig_backup_data == NULL ||
+          pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)tmp_backup_dir, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_BACKUP_BASE, (uintptr_t)backup_dir, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_BACKUP_DATA, (uintptr_t)orig_backup_data, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_STAGED, false, ValueBool))
+      {
+         free(orig_backup_data);
+         goto error;
+      }
+
+      free(orig_backup_data);
+      pgmoneta_storage_remote_cleanup(server, newest_label);
+   }
+
    workflow = pgmoneta_workflow_create(WORKFLOW_TYPE_POST_ROLLUP, tmp_backup);
 
    pgmoneta_progress_setup(server, workflow, nodes, WORKFLOW_TYPE_POST_ROLLUP);
@@ -1369,6 +1423,7 @@ pgmoneta_rollup_backups(int server, char* newest_label, char* oldest_label)
    return 0;
 
 error:
+   pgmoneta_storage_remote_unstage(&staging);
    if (pgmoneta_is_progress_enabled(server))
    {
       pgmoneta_progress_teardown(server);
@@ -1395,6 +1450,7 @@ pgmoneta_extract_incremental_backup(int server, char* label, char** root, char**
    struct deque* labels = NULL;
    char* backup_root = NULL;
    char* backup_base = NULL;
+   char* staging = NULL;
    char backup_info_path[MAX_PATH];
    char tmp_backup_info_path[MAX_PATH];
 
@@ -1429,11 +1485,18 @@ pgmoneta_extract_incremental_backup(int server, char* label, char** root, char**
    pgmoneta_art_insert(nodes, USER_DIRECTORY, (uintptr_t)backup_root, ValueString);
    pgmoneta_art_insert(nodes, NODE_INCREMENTAL_COMBINE, (uintptr_t)false, ValueBool);
    pgmoneta_art_insert(nodes, NODE_COMBINE_AS_IS, (uintptr_t)false, ValueBool);
+   if (pgmoneta_storage_remote_stage_backup(server, backup, nodes, &staging))
+   {
+      pgmoneta_log_error("Unable to stage remote chain for backup %s", label);
+      goto error;
+   }
    if (restore_backup_incremental(nodes))
    {
       pgmoneta_log_error("Unable to extract backup %s", label);
       goto error;
    }
+
+   pgmoneta_storage_remote_unstage(&staging);
 
 #ifdef DEBUG
    assert(pgmoneta_art_contains_key(nodes, NODE_TARGET_BASE));
@@ -1446,6 +1509,7 @@ pgmoneta_extract_incremental_backup(int server, char* label, char** root, char**
    return 0;
 
 error:
+   pgmoneta_storage_remote_unstage(&staging);
    if (backup_root != NULL && pgmoneta_exists(backup_root))
    {
       pgmoneta_delete_directory(backup_root);
@@ -2643,6 +2707,12 @@ write_backup_label_incremental(int server, char* oldest_label, char* from_dir, c
    FILE* fp = NULL;
    path = pgmoneta_get_server_backup_identifier_data(server, oldest_label);
    path = pgmoneta_append(path, "backup_label");
+   if (!pgmoneta_exists(path) && pgmoneta_storage_remote_get_staged_root() != NULL)
+   {
+      free(path);
+      path = pgmoneta_format_and_append(NULL, "%s%s/data/backup_label",
+                                        pgmoneta_storage_remote_get_staged_root(), oldest_label);
+   }
    fp = fopen(path, "r");
    if (fp == NULL)
    {
@@ -2951,7 +3021,14 @@ restore_backup_incremental(struct art* nodes)
       pgmoneta_snprintf(target_base_combine, MAX_PATH_CONCAT, "%s/data", directory);
    }
 
-   manifest_path = pgmoneta_get_server_backup_identifier_data(server, backup->label);
+   if (pgmoneta_art_contains_key(nodes, NODE_BACKUP_DATA))
+   {
+      manifest_path = pgmoneta_append(NULL, (char*)pgmoneta_art_search(nodes, NODE_BACKUP_DATA));
+   }
+   else
+   {
+      manifest_path = pgmoneta_get_server_backup_identifier_data(server, backup->label);
+   }
    manifest_path = pgmoneta_append(manifest_path, "backup_manifest");
    // read the manifest for later usage
    if (pgmoneta_json_read_file(manifest_path, &manifest))
@@ -2973,7 +3050,19 @@ restore_backup_incremental(struct art* nodes)
    required_space =
       backup->restore_size + (pgmoneta_get_number_of_workers(server) * backup->biggest_file_size);
 
-   backup_wal_dir = pgmoneta_get_server_backup_identifier_data_wal(server, backup->label);
+   if (pgmoneta_art_contains_key(nodes, NODE_BACKUP_DATA))
+   {
+      backup_wal_dir = pgmoneta_append(NULL, (char*)pgmoneta_art_search(nodes, NODE_BACKUP_DATA));
+      if (!pgmoneta_ends_with(backup_wal_dir, "/"))
+      {
+         backup_wal_dir = pgmoneta_append_char(backup_wal_dir, '/');
+      }
+      backup_wal_dir = pgmoneta_append(backup_wal_dir, "pg_wal/");
+   }
+   else
+   {
+      backup_wal_dir = pgmoneta_get_server_backup_identifier_data_wal(server, backup->label);
+   }
    required_space += pgmoneta_directory_size(backup_wal_dir);
    free(backup_wal_dir);
 
@@ -3235,7 +3324,14 @@ construct_backup_label_chain(int server, char* newest_label, char* oldest_label,
    pgmoneta_deque_create(false, &l);
 
    pgmoneta_load_info(server_dir, newest_label, &bck);
-   if (bck == NULL)
+   if ((bck == NULL || strlen(bck->label) == 0) &&
+       pgmoneta_storage_remote_get_staged_root() != NULL)
+   {
+      free(bck);
+      bck = NULL;
+      pgmoneta_load_info((char*)pgmoneta_storage_remote_get_staged_root(), newest_label, &bck);
+   }
+   if (bck == NULL || strlen(bck->label) == 0)
    {
       pgmoneta_log_error("Unable to find backup %s", newest_label);
       goto error;
@@ -3262,8 +3358,15 @@ construct_backup_label_chain(int server, char* newest_label, char* oldest_label,
          bck = NULL;
 
          pgmoneta_load_info(server_dir, label, &bck);
+         if ((bck == NULL || strlen(bck->label) == 0) &&
+             pgmoneta_storage_remote_get_staged_root() != NULL)
+         {
+            free(bck);
+            bck = NULL;
+            pgmoneta_load_info((char*)pgmoneta_storage_remote_get_staged_root(), label, &bck);
+         }
 
-         if (bck == NULL)
+         if (bck == NULL || strlen(bck->label) == 0)
          {
             pgmoneta_log_error("Unable to find backup %s", label);
             goto error;
@@ -3282,8 +3385,15 @@ construct_backup_label_chain(int server, char* newest_label, char* oldest_label,
          bck = NULL;
 
          pgmoneta_load_info(server_dir, label, &bck);
+         if ((bck == NULL || strlen(bck->label) == 0) &&
+             pgmoneta_storage_remote_get_staged_root() != NULL)
+         {
+            free(bck);
+            bck = NULL;
+            pgmoneta_load_info((char*)pgmoneta_storage_remote_get_staged_root(), label, &bck);
+         }
 
-         if (bck == NULL)
+         if (bck == NULL || strlen(bck->label) == 0)
          {
             pgmoneta_log_error("Unable to find backup %s", label);
             goto error;

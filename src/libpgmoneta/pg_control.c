@@ -33,6 +33,7 @@
 #include <info.h>
 #include <logging.h>
 #include <security.h>
+#include <storage.h>
 #include <utils.h>
 #include <walfile/pg_control.h>
 
@@ -262,10 +263,23 @@ pgmoneta_read_backup_page_layout(int server, char* label,
    *relseg_size = 0;
 
    backup_dir = pgmoneta_get_server_backup(server);
-   if (backup_dir == NULL ||
-       pgmoneta_load_info(backup_dir, label, &backup) ||
-       backup == NULL ||
-       backup->major_version <= 0)
+   if ((backup_dir == NULL ||
+        pgmoneta_load_info(backup_dir, label, &backup) ||
+        backup == NULL ||
+        backup->major_version <= 0) &&
+       pgmoneta_storage_remote_get_staged_root() != NULL)
+   {
+      free(backup);
+      backup = NULL;
+      free(backup_dir);
+      backup_dir = pgmoneta_append(NULL, (char*)pgmoneta_storage_remote_get_staged_root());
+      if (backup_dir == NULL || pgmoneta_load_info(backup_dir, label, &backup))
+      {
+         goto done;
+      }
+   }
+
+   if (backup == NULL || backup->major_version <= 0)
    {
       goto done;
    }

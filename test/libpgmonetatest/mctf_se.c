@@ -537,6 +537,17 @@ mctf_se_s3_ls(const char* server, const char* label, char** output)
 }
 
 int
+mctf_se_azure_ls(const char* server, const char* label, char** output)
+{
+   char args[512];
+
+   pgmoneta_snprintf(args, sizeof(args), "-F json azure ls %s %s",
+            server != NULL ? server : "primary",
+            label != NULL ? label : "");
+   return mctf_se_cli(args, output);
+}
+
+int
 mctf_se_delete(const char* server, const char* label)
 {
    char args[512];

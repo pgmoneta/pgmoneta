@@ -528,6 +528,46 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_progress_setup_azure_list_workflow)
+{
+   struct art* nodes = NULL;
+   struct main_configuration* config;
+   struct workflow* workflow = NULL;
+   struct progress* p;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_test_load_conf(TEST_CONF_DIR "/progress/02.conf"), 0,
+                      cleanup, "failed to read 02.conf");
+
+   config = (struct main_configuration*)shmem;
+   config->common.servers[0].progress_enabled = true;
+   config->storage_engine = STORAGE_ENGINE_AZURE;
+   p = &config->common.servers[0].progress;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0,
+                      cleanup, "failed to create art");
+
+   workflow = pgmoneta_workflow_create(WORKFLOW_TYPE_AZURE_LIST, NULL);
+   MCTF_ASSERT_PTR_NONNULL(workflow, cleanup, "failed to create azure list workflow");
+   pgmoneta_progress_setup(0, workflow, nodes, WORKFLOW_TYPE_AZURE_LIST);
+
+   MCTF_ASSERT_INT_EQ((int)(uintptr_t)pgmoneta_art_search(nodes, NODE_PROGRESS_LIMIT_INFO), 100,
+                      cleanup, "azure list should reserve 100 percent for info");
+   MCTF_ASSERT_INT_EQ((int)atomic_load(&p->current_phase), PHASE_INFO,
+                      cleanup, "azure list should start in info phase");
+   pgmoneta_progress_teardown(0);
+
+cleanup:
+   if (workflow != NULL)
+   {
+      pgmoneta_workflow_destroy(workflow);
+   }
+   if (nodes != NULL)
+   {
+      pgmoneta_art_destroy(nodes);
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_progress_setup_combine_restore_workflows)
 {
    struct art* nodes = NULL;

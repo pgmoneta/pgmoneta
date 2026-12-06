@@ -33,6 +33,7 @@
 
 /* pgmoneta */
 #include <pgmoneta.h>
+#include <deque.h>
 #include <info.h>
 #include <logging.h>
 #include <shmem.h>
@@ -45,6 +46,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 /* Per-backend upload/cleanup entry points defined in their respective se_*.c */
@@ -55,6 +57,7 @@ extern int s3_download(int server, char* label, char* local_root);
 extern int azure_upload(int server, char* label, int compression, int encryption);
 extern int azure_cleanup(int server, char* label);
 extern int azure_download(int server, char* label, char* local_root);
+extern int azure_download_file(int server, char* label, char* relative_path, char* local_path);
 extern int gcs_upload(int server, char* label, int compression, int encryption);
 extern int gcs_cleanup(int server, char* label);
 extern int gcs_download(int server, char* label, char* local_root);
@@ -68,22 +71,25 @@ struct storage_engine
    int (*upload)(int server, char* label, int compression, int encryption);
    int (*cleanup)(int server, char* label);
    int (*download)(int server, char* label, char* local_root);
+   int (*download_file)(int server, char* label, char* relative_path, char* local_path);
 };
 
 static const struct storage_engine engines[] = {
    {"SSH", STORAGE_ENGINE_SSH,
     STORAGE_CAP_ATOMIC_RENAME,
-    ssh_upload, NULL, NULL},
+    ssh_upload, NULL, NULL, NULL},
    {"S3", STORAGE_ENGINE_S3,
     STORAGE_CAP_RANGE_GET | STORAGE_CAP_BATCH_DELETE | STORAGE_CAP_MULTIPART | STORAGE_CAP_PARALLEL_SAFE,
-    s3_upload, s3_cleanup, s3_download},
+    s3_upload, s3_cleanup, s3_download, NULL},
    {"Azure", STORAGE_ENGINE_AZURE,
     STORAGE_CAP_RANGE_GET | STORAGE_CAP_PARALLEL_SAFE,
-    azure_upload, azure_cleanup, azure_download},
+    azure_upload, azure_cleanup, azure_download, azure_download_file},
    {"GCS", STORAGE_ENGINE_GCS,
     STORAGE_CAP_RANGE_GET | STORAGE_CAP_PARALLEL_SAFE,
-    gcs_upload, gcs_cleanup, gcs_download},
+    gcs_upload, gcs_cleanup, gcs_download, NULL},
 };
+
+static char* remote_staged_root = NULL;
 
 #define N_ENGINES ((int)(sizeof(engines) / sizeof(engines[0])))
 
@@ -175,16 +181,83 @@ pgmoneta_storage_create_remote_delete(void)
    return wf;
 }
 
-int
-pgmoneta_storage_remote_download(int server, int engine_flag, char* label, char** root)
+static int
+create_staging_root(int server, char** root)
 {
    char staging[MAX_PATH];
    char* ws = NULL;
+   struct main_configuration* config = (struct main_configuration*)shmem;
+
+   *root = NULL;
+
+   ws = pgmoneta_get_server_workspace(server);
+   if (ws == NULL)
+   {
+      pgmoneta_log_error("remote_download: no workspace for %s", config->common.servers[server].name);
+      return 1;
+   }
+
+   pgmoneta_snprintf(staging, sizeof(staging), "%s.tmp_%s_XXXXXX", ws, config->common.servers[server].name);
+   free(ws);
+
+   if (mkdtemp(staging) == NULL)
+   {
+      pgmoneta_log_error("remote_download: could not create staging directory %s", staging);
+      return 1;
+   }
+
+   *root = pgmoneta_append(pgmoneta_append(NULL, staging), "/");
+   if (*root == NULL)
+   {
+      return 1;
+   }
+
+   return 0;
+}
+
+const char*
+pgmoneta_storage_remote_get_staged_root(void)
+{
+   return remote_staged_root;
+}
+
+void
+pgmoneta_storage_remote_set_staged_root(const char* root)
+{
+   free(remote_staged_root);
+   remote_staged_root = root != NULL ? strdup(root) : NULL;
+}
+
+void
+pgmoneta_storage_remote_unstage(char** staging)
+{
+   if (staging == NULL || *staging == NULL)
+   {
+      return;
+   }
+
+   if (remote_staged_root != NULL && strcmp(remote_staged_root, *staging) == 0)
+   {
+      free(remote_staged_root);
+      remote_staged_root = NULL;
+   }
+
+   pgmoneta_delete_directory(*staging);
+   free(*staging);
+   *staging = NULL;
+}
+
+int
+pgmoneta_storage_remote_download_into(int server, int engine_flag, char* label, const char* staging_root)
+{
    char* local_root = NULL;
    int rc;
    struct main_configuration* config = (struct main_configuration*)shmem;
 
-   *root = NULL;
+   if (label == NULL || staging_root == NULL)
+   {
+      return 1;
+   }
 
    for (int i = 0; i < N_ENGINES; i++)
    {
@@ -207,27 +280,14 @@ pgmoneta_storage_remote_download(int server, int engine_flag, char* label, char*
          return 1;
       }
 
-      ws = pgmoneta_get_server_workspace(server);
-      if (ws == NULL)
+      local_root = pgmoneta_format_and_append(NULL, "%s%s/", staging_root, label);
+      if (local_root == NULL)
       {
-         pgmoneta_log_error("remote_download: no workspace for %s", config->common.servers[server].name);
          return 1;
       }
-
-      pgmoneta_snprintf(staging, sizeof(staging), "%s.tmp_%s_XXXXXX", ws, config->common.servers[server].name);
-      free(ws);
-
-      if (mkdtemp(staging) == NULL)
-      {
-         pgmoneta_log_error("remote_download: could not create staging directory %s", staging);
-         return 1;
-      }
-
-      *root = pgmoneta_append(pgmoneta_append(NULL, staging), "/");
-      local_root = pgmoneta_append(pgmoneta_append(pgmoneta_append(NULL, *root), label), "/");
 
       pgmoneta_log_debug("remote_download: staging %s/%s from %s into %s",
-                         config->common.servers[server].name, label, engines[i].name, *root);
+                         config->common.servers[server].name, label, engines[i].name, staging_root);
 
       rc = engines[i].download(server, label, local_root);
 
@@ -238,6 +298,233 @@ pgmoneta_storage_remote_download(int server, int engine_flag, char* label, char*
    pgmoneta_log_error("remote_download: unknown storage engine %d for %s",
                       engine_flag, config->common.servers[server].name);
 
+   return 1;
+}
+
+int
+pgmoneta_storage_remote_download(int server, int engine_flag, char* label, char** root)
+{
+   if (root == NULL)
+   {
+      return 1;
+   }
+
+   *root = NULL;
+
+   if (create_staging_root(server, root))
+   {
+      return 1;
+   }
+
+   return pgmoneta_storage_remote_download_into(server, engine_flag, label, *root);
+}
+
+int
+pgmoneta_storage_remote_download_file(int server, char* label, char* relative_path, char* local_path)
+{
+   struct main_configuration* config = (struct main_configuration*)shmem;
+
+   if (label == NULL || relative_path == NULL || local_path == NULL)
+   {
+      return 1;
+   }
+
+   for (int i = 0; i < N_ENGINES; i++)
+   {
+      if (!(config->storage_engine & engines[i].engine_flag) || engines[i].download_file == NULL)
+      {
+         continue;
+      }
+
+      if (engines[i].download_file(server, label, relative_path, local_path) == 0)
+      {
+         return 0;
+      }
+   }
+
+   return 1;
+}
+
+int
+pgmoneta_storage_remote_stage_backup(int server, struct backup* backup, struct art* nodes, char** staging)
+{
+   char* server_dir = NULL;
+   char* label_data = NULL;
+   char* staged_base = NULL;
+   char* staged_data = NULL;
+   struct backup* curr = backup;
+   struct backup* owned = NULL;
+   struct deque* missing_labels = NULL;
+   struct deque_iterator* iter = NULL;
+   bool target_staged = false;
+   int depth = 0;
+   int engine_flag = STORAGE_ENGINE_NONE;
+   struct main_configuration* config = (struct main_configuration*)shmem;
+
+   if (staging == NULL)
+   {
+      return 1;
+   }
+
+   *staging = NULL;
+
+   if (nodes == NULL || backup == NULL)
+   {
+      return 1;
+   }
+
+   if (pgmoneta_is_storage_engine_enabled(STORAGE_ENGINE_LOCAL))
+   {
+      return 0;
+   }
+
+   server_dir = pgmoneta_get_server_backup(server);
+   if (server_dir == NULL)
+   {
+      return 1;
+   }
+
+   if (pgmoneta_deque_create(false, &missing_labels))
+   {
+      free(server_dir);
+      return 1;
+   }
+
+   while (curr != NULL && depth < 256)
+   {
+      label_data = pgmoneta_get_server_backup_identifier_data(server, curr->label);
+      if (label_data == NULL || !pgmoneta_exists(label_data))
+      {
+         if (pgmoneta_compare_string(curr->label, backup->label))
+         {
+            target_staged = true;
+         }
+         pgmoneta_deque_add(missing_labels, NULL, (uintptr_t)curr->label, ValueString);
+      }
+      free(label_data);
+      label_data = NULL;
+
+      if (curr->type != TYPE_INCREMENTAL)
+      {
+         break;
+      }
+
+      if (strlen(curr->parent_label) == 0)
+      {
+         pgmoneta_log_error("remote_stage: incremental backup %s/%s has empty parent label",
+                            config->common.servers[server].name, curr->label);
+         goto error;
+      }
+
+      struct backup* parent = NULL;
+      if (pgmoneta_load_info(server_dir, curr->parent_label, &parent) ||
+          parent == NULL || strlen(parent->label) == 0)
+      {
+         pgmoneta_log_error("remote_stage: parent backup %s/%s not found for %s",
+                            config->common.servers[server].name, curr->parent_label, curr->label);
+         free(parent);
+         goto error;
+      }
+
+      free(owned);
+      owned = parent;
+      curr = parent;
+      depth++;
+   }
+
+   free(owned);
+   owned = NULL;
+
+   if (curr != NULL && depth >= 256 && curr->type == TYPE_INCREMENTAL)
+   {
+      pgmoneta_log_error("remote_stage: incremental backup chain exceeded maximum depth for %s/%s",
+                         config->common.servers[server].name, backup->label);
+      goto error;
+   }
+
+   if (pgmoneta_deque_size(missing_labels) == 0)
+   {
+      pgmoneta_deque_destroy(missing_labels);
+      free(server_dir);
+      return 0;
+   }
+
+   for (int i = 0; i < N_ENGINES; i++)
+   {
+      if ((config->storage_engine & engines[i].engine_flag) && engines[i].download != NULL)
+      {
+         engine_flag = engines[i].engine_flag;
+         break;
+      }
+   }
+
+   if (engine_flag == STORAGE_ENGINE_NONE)
+   {
+      pgmoneta_deque_destroy(missing_labels);
+      free(server_dir);
+      return 0;
+   }
+
+   if (create_staging_root(server, staging))
+   {
+      goto error;
+   }
+
+   if (pgmoneta_deque_iterator_create(missing_labels, &iter))
+   {
+      goto error;
+   }
+
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      char* lbl = (char*)pgmoneta_value_data(iter->value);
+      if (pgmoneta_storage_remote_download_into(server, engine_flag, lbl, *staging))
+      {
+         goto error;
+      }
+   }
+
+   pgmoneta_deque_iterator_destroy(iter);
+   iter = NULL;
+   pgmoneta_deque_destroy(missing_labels);
+   missing_labels = NULL;
+   free(server_dir);
+   server_dir = NULL;
+
+   pgmoneta_storage_remote_set_staged_root(*staging);
+
+   if (target_staged)
+   {
+      staged_base = pgmoneta_format_and_append(NULL, "%s%s/", *staging, backup->label);
+      staged_data = pgmoneta_format_and_append(NULL, "%s%s/data/", *staging, backup->label);
+
+      if (staged_base == NULL || staged_data == NULL ||
+          pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)*staging, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_BACKUP_BASE, (uintptr_t)staged_base, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_BACKUP_DATA, (uintptr_t)staged_data, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_STAGED, true, ValueBool))
+      {
+         goto error;
+      }
+
+      free(staged_base);
+      free(staged_data);
+   }
+   else
+   {
+      pgmoneta_art_insert(nodes, NODE_STAGED, true, ValueBool);
+   }
+
+   return 0;
+
+error:
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(missing_labels);
+   free(owned);
+   free(server_dir);
+   free(staged_base);
+   free(staged_data);
+   pgmoneta_storage_remote_unstage(staging);
    return 1;
 }
 

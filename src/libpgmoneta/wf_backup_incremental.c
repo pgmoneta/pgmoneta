@@ -40,6 +40,7 @@
 #include <network.h>
 #include <security.h>
 #include <server.h>
+#include <storage.h>
 #include <tablespace.h>
 #include <utils.h>
 #include <walfile/wal_reader.h>
@@ -233,6 +234,7 @@ incr_backup_execute_14_to_16(char* name __attribute__((unused)), struct art* nod
    unsigned int size;
    uint64_t biggest_file_size;
    char* prev_backup_data = NULL;
+   char* staged_prev_dir = NULL;
    char* wal_dir = NULL;
    char* prev_start_lsn_str = NULL;
    uint64_t prev_start_lsn = 0;
@@ -399,6 +401,36 @@ incr_backup_execute_14_to_16(char* name __attribute__((unused)), struct art* nod
 
    /* Changes since the preceding backup start at its redo point, not its checkpoint record */
    prev_backup_data = pgmoneta_get_server_backup_identifier_data(server, incremental_label);
+   {
+      char* prev_label_check = pgmoneta_format_and_append(NULL, "%s/backup_label", prev_backup_data);
+      if (prev_label_check != NULL && !pgmoneta_exists(prev_label_check))
+      {
+         char* ws = pgmoneta_get_server_workspace(server);
+         if (ws != NULL)
+         {
+            char tmp_dir[MAX_PATH];
+            pgmoneta_snprintf(tmp_dir, sizeof(tmp_dir), "%s.tmp_parent_%s_XXXXXX", ws, config->common.servers[server].name);
+            free(ws);
+            if (mkdtemp(tmp_dir) != NULL)
+            {
+               char* tmp_label = pgmoneta_format_and_append(NULL, "%s/backup_label", tmp_dir);
+               if (tmp_label != NULL &&
+                   pgmoneta_storage_remote_download_file(server, incremental_label, "data/backup_label", tmp_label) == 0)
+               {
+                  staged_prev_dir = pgmoneta_append(NULL, tmp_dir);
+                  free(prev_backup_data);
+                  prev_backup_data = pgmoneta_append(pgmoneta_append(NULL, tmp_dir), "/");
+               }
+               else
+               {
+                  pgmoneta_delete_directory(tmp_dir);
+               }
+               free(tmp_label);
+            }
+         }
+      }
+      free(prev_label_check);
+   }
    if (pgmoneta_read_start_wal_location(prev_backup_data, &prev_start_lsn_str))
    {
       pgmoneta_log_error("Unable to read the start WAL location of the preceding backup");
@@ -776,6 +808,11 @@ incr_backup_execute_14_to_16(char* name __attribute__((unused)), struct art* nod
    free(start_wal_filename);
    free(stop_wal_filename);
    free(prev_backup_data);
+   if (staged_prev_dir != NULL)
+   {
+      pgmoneta_delete_directory(staged_prev_dir);
+      free(staged_prev_dir);
+   }
    pgmoneta_free_message(msg);
    pgmoneta_free_query_response(response);
    pgmoneta_free_tablespaces(tablespaces);
@@ -814,6 +851,11 @@ error:
    free(start_wal_filename);
    free(stop_wal_filename);
    free(prev_backup_data);
+   if (staged_prev_dir != NULL)
+   {
+      pgmoneta_delete_directory(staged_prev_dir);
+      free(staged_prev_dir);
+   }
    pgmoneta_free_message(msg);
    pgmoneta_free_query_response(response);
    pgmoneta_free_tablespaces(tablespaces);
@@ -847,6 +889,7 @@ incr_backup_execute_17_plus(char* name __attribute__((unused)), struct art* node
    char* incremental = NULL;
    char* incremental_label = NULL;
    char* manifest_path = NULL;
+   char* staged_manifest_dir = NULL;
    char version[10];
    char minor_version[10];
    char* wal = NULL;
@@ -997,6 +1040,33 @@ incr_backup_execute_17_plus(char* name __attribute__((unused)), struct art* node
    }
    manifest_path = pgmoneta_append(NULL, incremental);
    manifest_path = pgmoneta_append(manifest_path, "data/backup_manifest");
+   if (!pgmoneta_exists(manifest_path))
+   {
+      char* ws = pgmoneta_get_server_workspace(server);
+      if (ws != NULL)
+      {
+         char tmp_dir[MAX_PATH];
+         pgmoneta_snprintf(tmp_dir, sizeof(tmp_dir), "%s.tmp_manifest_%s_XXXXXX", ws, config->common.servers[server].name);
+         free(ws);
+         if (mkdtemp(tmp_dir) != NULL)
+         {
+            char* tmp_manifest = pgmoneta_format_and_append(NULL, "%s/backup_manifest", tmp_dir);
+            if (tmp_manifest != NULL &&
+                pgmoneta_storage_remote_download_file(server, incremental_label, "data/backup_manifest", tmp_manifest) == 0)
+            {
+               staged_manifest_dir = pgmoneta_append(NULL, tmp_dir);
+               free(manifest_path);
+               manifest_path = tmp_manifest;
+               tmp_manifest = NULL;
+            }
+            else
+            {
+               pgmoneta_delete_directory(tmp_dir);
+            }
+            free(tmp_manifest);
+         }
+      }
+   }
    if (upload_manifest(ssl, socket, manifest_path))
    {
       pgmoneta_log_error("Fail to upload manifest to server %s", config->common.servers[server].name);
@@ -1181,6 +1251,11 @@ incr_backup_execute_17_plus(char* name __attribute__((unused)), struct art* node
    pgmoneta_free_message(tablespace_msg);
    pgmoneta_free_query_response(response);
    free(manifest_path);
+   if (staged_manifest_dir != NULL)
+   {
+      pgmoneta_delete_directory(staged_manifest_dir);
+      free(staged_manifest_dir);
+   }
    free(chkptpos);
    free(tag);
    free(wal);
@@ -1211,6 +1286,11 @@ error:
    pgmoneta_free_message(basebackup_msg);
    pgmoneta_free_query_response(response);
    free(manifest_path);
+   if (staged_manifest_dir != NULL)
+   {
+      pgmoneta_delete_directory(staged_manifest_dir);
+      free(staged_manifest_dir);
+   }
    free(chkptpos);
    free(tag);
    free(wal);
