@@ -139,15 +139,19 @@ pgmoneta_prometheus(SSL* client_ssl, int client_fd)
          goto error;
       }
 
-      char* path_start = strstr(msg->data, " ");
-      if (path_start)
+      if (msg->length > 0)
       {
-         path_start++;
-         char* path_end = strstr(path_start, " ");
-         if (path_end)
+         char* space = memchr(msg->data, ' ', msg->length);
+         if (space != NULL)
          {
-            *path_end = '\0';
-            path = path_start;
+            char* start = space + 1;
+            size_t rem = msg->length - (size_t)(start - (char*)msg->data);
+            char* end = memchr(start, ' ', rem);
+            if (end != NULL)
+            {
+               *end = '\0';
+               path = start;
+            }
          }
       }
 
