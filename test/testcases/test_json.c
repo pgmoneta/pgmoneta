@@ -31,7 +31,10 @@
 #include <tscommon.h>
 #include <mctf.h>
 #include <utils.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 MCTF_TEST(test_json_create)
 {
@@ -427,6 +430,56 @@ cleanup:
    pgmoneta_json_iterator_destroy(iter);
    pgmoneta_json_destroy(item);
    pgmoneta_json_destroy(empty);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_json_reader_init_error_cleanup)
+{
+   char path[] = "/tmp/pgmoneta_json_reader_XXXXXX";
+   struct json_reader* reader = NULL;
+   FILE* file = NULL;
+   int fd = -1;
+   int fd_before = -1;
+   int fd_after = -1;
+
+   pgmoneta_test_setup();
+
+   fd = mkstemp(path);
+   MCTF_ASSERT(fd != -1, cleanup, "could not create temporary json file");
+   file = fdopen(fd, "w");
+   MCTF_ASSERT(file != NULL, cleanup, "could not open temporary json file");
+   fd = -1;
+   fprintf(file, "[");
+   fclose(file);
+   file = NULL;
+
+   fd_before = open("/dev/null", O_RDONLY);
+   MCTF_ASSERT(fd_before >= 0, cleanup, "failed to open /dev/null before");
+   close(fd_before);
+
+   MCTF_ASSERT(pgmoneta_json_reader_init(path, &reader) != 0, cleanup, "truncated array should fail");
+   MCTF_ASSERT_PTR_NULL(reader, cleanup, "reader must be NULL on failure");
+
+   fd_after = open("/dev/null", O_RDONLY);
+   MCTF_ASSERT(fd_after >= 0, cleanup, "failed to open /dev/null after");
+   close(fd_after);
+   MCTF_ASSERT_INT_EQ(fd_after, fd_before, cleanup, "file descriptor leaked on error");
+
+   MCTF_ASSERT(pgmoneta_json_reader_init(NULL, &reader) != 0, cleanup, "NULL path should fail");
+   MCTF_ASSERT_PTR_NULL(reader, cleanup, "reader must be NULL on NULL path");
+
+cleanup:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   else if (fd != -1)
+   {
+      close(fd);
+   }
+   pgmoneta_json_reader_close(reader);
+   unlink(path);
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
