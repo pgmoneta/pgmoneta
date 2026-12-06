@@ -1352,3 +1352,68 @@ cleanup:
    unlink(path);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_configuration_extra_bounds)
+{
+   char path[] = "/tmp/pgmoneta_extra_bounds_XXXXXX";
+   void* shmem = NULL;
+   struct main_configuration* config = NULL;
+   FILE* file = NULL;
+   int fd = -1;
+
+   fd = mkstemp(path);
+   MCTF_ASSERT(fd != -1, cleanup, "could not create a temporary configuration");
+   file = fdopen(fd, "w");
+   MCTF_ASSERT(file != NULL, cleanup, "could not open the temporary configuration");
+   fd = -1;
+
+   fprintf(file, "[pgmoneta]\n");
+   fprintf(file, "host = localhost\n");
+   fprintf(file, "unix_socket_dir = /tmp/\n");
+   fprintf(file, "base_dir = /tmp/pgmoneta\n\n");
+   fprintf(file, "[primary]\n");
+   fprintf(file, "host = localhost\n");
+   fprintf(file, "port = 5432\n");
+   fprintf(file, "user = repl\n");
+   fprintf(file, "extra = ");
+   for (int i = 0; i < MAX_EXTRA + 16; i++)
+   {
+      fprintf(file, "%s%se%d", i > 0 ? "," : "", i == 1 ? " ," : "", i);
+   }
+   fprintf(file, "\n");
+   fclose(file);
+   file = NULL;
+
+   MCTF_ASSERT(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem) == 0,
+               cleanup, "failed to create shared memory for the test configuration");
+   MCTF_ASSERT_PTR_NONNULL(shmem, cleanup, "shared memory pointer is NULL");
+
+   pgmoneta_init_main_configuration(shmem);
+   config = (struct main_configuration*)shmem;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_main_configuration(shmem, path), 0,
+                      cleanup, "reading configuration with more than MAX_EXTRA entries should succeed");
+
+   MCTF_ASSERT_INT_EQ(config->common.servers[0].number_of_extra, MAX_EXTRA,
+                      cleanup, "number_of_extra must be clamped to MAX_EXTRA");
+   MCTF_ASSERT_STR_EQ(config->common.servers[0].extra[0], "e0",
+                      cleanup, "first extra entry should match");
+   MCTF_ASSERT_STR_EQ(config->common.servers[0].extra[MAX_EXTRA - 1], "e63",
+                      cleanup, "last retained extra entry should match");
+
+cleanup:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   else if (fd != -1)
+   {
+      close(fd);
+   }
+   if (shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+   }
+   unlink(path);
+   MCTF_FINISH();
+}
