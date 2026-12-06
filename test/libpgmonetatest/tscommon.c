@@ -1012,9 +1012,18 @@ pgmoneta_start_restored_backup(const char* restore_dir, int port)
 
       {
          char image[MAX_PATH];
-         const char* uidmap_args = (strcmp(container_engine, "podman") == 0)
-                                      ? "--uidmap +26:0:1 --gidmap +26:0:1 "
-                                      : "";
+         char user_args[128];
+
+         /* The restored files belong to us, so postgres has to run as our user */
+         if (strcmp(container_engine, "podman") == 0)
+         {
+            pgmoneta_snprintf(user_args, sizeof(user_args), "--uidmap +26:0:1 --gidmap +26:0:1 ");
+         }
+         else
+         {
+            pgmoneta_snprintf(user_args, sizeof(user_args), "--user %u:%u -e PGUSER=postgres --tmpfs /run/postgresql:mode=1777 ",
+                              (unsigned)getuid(), (unsigned)getgid());
+         }
 
          pgmoneta_snprintf(image, sizeof(image),
                            "pgmoneta-test-postgresql%s-rocky10", version);
@@ -1026,7 +1035,7 @@ pgmoneta_start_restored_backup(const char* restore_dir, int port)
                            "-e PGDATA=/pgdata "
                            "%s "
                            "/usr/pgsql-%s/bin/postgres -D /pgdata",
-                           container_engine, active_container_name, uidmap_args,
+                           container_engine, active_container_name, user_args,
                            port, pgdata, image, version);
       }
 
