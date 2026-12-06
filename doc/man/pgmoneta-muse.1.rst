@@ -27,6 +27,9 @@ OPTIONS
 -b, --backup-id BACKUP_ID
   Set the final backup in the backup chain, all backups in the chain will be migrated
 
+-d, --dry-run
+  Check that the backup can be migrated, without writing anything
+
 -L, --logfile FILE
   Set the log file
 
