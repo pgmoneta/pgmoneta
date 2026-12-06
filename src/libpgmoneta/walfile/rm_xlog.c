@@ -263,36 +263,7 @@ error:
 void
 check_point_parse_v13(struct check_point* wrapper, void* rec)
 {
-   char* ptr = (char*)rec;
-   memcpy(&wrapper->data.v13.redo, ptr, sizeof(xlog_rec_ptr));
-   ptr += sizeof(xlog_rec_ptr);
-   memcpy(&wrapper->data.v13.this_timeline_id, ptr, sizeof(uint32_t));
-   ptr += sizeof(uint32_t);
-   memcpy(&wrapper->data.v13.prev_timeline_id, ptr, sizeof(uint32_t));
-   ptr += sizeof(uint32_t);
-   memcpy(&wrapper->data.v13.full_page_writes, ptr, sizeof(bool));
-   ptr += sizeof(bool);
-   memcpy(&wrapper->data.v13.next_xid, ptr, sizeof(struct full_transaction_id));
-   ptr += sizeof(struct full_transaction_id);
-   memcpy(&wrapper->data.v13.next_oid, ptr, sizeof(oid));
-   ptr += sizeof(oid);
-   memcpy(&wrapper->data.v13.next_multi, ptr, sizeof(multi_xact_id));
-   ptr += sizeof(multi_xact_id);
-   memcpy(&wrapper->data.v13.next_multi_offset, ptr, sizeof(multi_xact_offset));
-   ptr += sizeof(multi_xact_offset);
-   memcpy(&wrapper->data.v13.oldest_xid, ptr, sizeof(transaction_id));
-   ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v13.oldest_xid_db, ptr, sizeof(oid));
-   ptr += sizeof(oid);
-   memcpy(&wrapper->data.v13.oldest_multi, ptr, sizeof(multi_xact_id));
-   ptr += sizeof(multi_xact_id);
-   memcpy(&wrapper->data.v13.oldest_multi_db, ptr, sizeof(oid));
-   ptr += sizeof(oid);
-   memcpy(&wrapper->data.v13.oldest_commit_ts_xid, ptr, sizeof(transaction_id));
-   ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v13.newest_commit_ts_xid, ptr, sizeof(transaction_id));
-   ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v13.oldest_active_xid, ptr, sizeof(transaction_id));
+   memcpy(&wrapper->data.v13, rec, sizeof(struct check_point_v13));
 }
 
 void
