@@ -28,6 +28,8 @@
 
 #include <pgmoneta.h>
 #include <mctf.h>
+#include <security.h>
+#include <tscommon.h>
 #include <utils.h>
 #include <walfile/pg_control.h>
 #include <walfile/rmgr.h>
@@ -38,8 +40,10 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * control_file_data is a union tagged by version, and the accessor picks the
@@ -431,5 +435,76 @@ MCTF_TEST(test_generic_desc_without_main_data)
 
 cleanup:
    free(description);
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_pg_control_read_crc_error)
+{
+   char dir_tmpl[] = "/tmp/pgmoneta_ctrl_XXXXXX";
+   char* tmp_dir = NULL;
+   char* global_dir = NULL;
+   char* ctrl_path = NULL;
+   struct main_configuration* config = NULL;
+   struct control_file_data* cd = NULL;
+   unsigned char buf[PG_CONTROL_MAX_SAFE_SIZE];
+   uint32_t pg_ctrl_ver = 1700;
+   uint32_t crc = 0;
+   uint32_t bad_crc = 0;
+   int saved_version = 0;
+   bool have_saved_version = false;
+   FILE* f = NULL;
+
+   pgmoneta_test_setup();
+
+   tmp_dir = mkdtemp(dir_tmpl);
+   MCTF_ASSERT_PTR_NONNULL(tmp_dir, cleanup, "failed to create temp directory");
+
+   global_dir = pgmoneta_append(global_dir, tmp_dir);
+   global_dir = pgmoneta_append(global_dir, "/global");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(global_dir), 0, cleanup, "failed to create global directory");
+
+   ctrl_path = pgmoneta_append(ctrl_path, global_dir);
+   ctrl_path = pgmoneta_append(ctrl_path, "/pg_control");
+
+   memset(buf, 0, sizeof(buf));
+   memcpy(buf + 8, &pg_ctrl_ver, sizeof(pg_ctrl_ver));
+   MCTF_ASSERT_INT_EQ(pgmoneta_init_crc32c(&crc), 0, cleanup, "crc init failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_create_crc32c_buffer(buf, offsetof(struct control_file_data_v17, crc), &crc), 0, cleanup, "crc compute failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_finalize_crc32c(&crc), 0, cleanup, "crc finalize failed");
+   bad_crc = ~crc;
+   memcpy(buf + offsetof(struct control_file_data_v17, crc), &bad_crc, sizeof(bad_crc));
+
+   f = fopen(ctrl_path, "wb");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to open pg_control for writing");
+   MCTF_ASSERT(fwrite(buf, 1, sizeof(buf), f) == sizeof(buf), cleanup, "failed to write pg_control");
+   fclose(f);
+   f = NULL;
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "shmem config is NULL");
+   saved_version = config->common.servers[0].version;
+   have_saved_version = true;
+   config->common.servers[0].version = 17;
+
+   MCTF_ASSERT(pgmoneta_read_control_data(0, tmp_dir, &cd) != 0, cleanup, "invalid CRC control file must fail");
+   MCTF_ASSERT_PTR_NULL(cd, cleanup, "controldata must be NULL on CRC failure");
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   if (have_saved_version && config != NULL)
+   {
+      config->common.servers[0].version = saved_version;
+   }
+   free(cd);
+   free(ctrl_path);
+   free(global_dir);
+   if (tmp_dir != NULL)
+   {
+      pgmoneta_delete_directory(tmp_dir);
+   }
+   pgmoneta_test_teardown();
    MCTF_FINISH();
 }
