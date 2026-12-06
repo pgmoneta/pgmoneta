@@ -104,7 +104,9 @@ struct timeline_history
 static int load_backup_info(char* source_dir, char* workspace, char** password, struct art** backups);
 static int load_archive_password(char* source_wal_dir, char* workspace_dir, char** password);
 static void build_target_dir(char* source_dir, char* server, char** target_data_dir, char** target_wal_dir);
+static int check_chains(struct art* backups, char** backup_ids, int number_of_backup_ids);
 static int check_target_labels(struct art* backups, struct pgbackrest_backup_info* bck, char* target_data_dir);
+static int migrate_chain(struct art* backups, struct art* manifests, struct pgbackrest_backup_info* bck, char* password, char* workspace, char* source_data_dir, char* target_data_dir, char* staging_wal_dir, struct art* created_backups, struct art* markers);
 static int get_existing_wal(char* target_wal_dir, struct art** existing);
 static int publish_wal(char* staging_wal_dir, char* target_wal_dir, struct art* created_wal);
 static int compress_encrypt_wal(struct art** created_wal);
@@ -149,7 +151,7 @@ static struct json* find_manifest_file(struct manifest_files* mf, char* relative
 static int link_backups(char* data_dir, struct pgbackrest_backup_info* from_bck, struct pgbackrest_backup_info* to_bck);
 
 int
-pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* target_base_dir, char* backup_id, char* server, char* workspace, bool dry_run)
+pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* target_base_dir, char** backup_ids, int number_of_backup_ids, char* server, char* workspace, bool dry_run)
 {
    char* target_data_dir = NULL;
    char* target_wal_dir = NULL;
@@ -162,7 +164,6 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
    struct art* markers = NULL;
    struct art_iterator* iter = NULL;
    struct pgbackrest_backup_info* bck = NULL;
-   struct pgbackrest_backup_info* prev_backup = NULL;
 
    if (pgmoneta_art_create(&manifests) || pgmoneta_art_create(&created_backups) ||
        pgmoneta_art_create(&created_wal) || pgmoneta_art_create(&markers))
@@ -180,25 +181,27 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
       goto error;
    }
 
-   bck = (struct pgbackrest_backup_info*)pgmoneta_art_search(backups, backup_id);
-   if (bck == NULL)
+   if (check_chains(backups, backup_ids, number_of_backup_ids))
    {
-      pgmoneta_log_error("Unable to find backup info of %s", backup_id);
       goto error;
-   }
-   else
-   {
-      pgmoneta_log_info("Found backup info of %s, backup start time %ld", backup_id, bck->start_time);
    }
 
-   if (check_target_labels(backups, bck, target_data_dir))
+   for (int i = 0; i < number_of_backup_ids; i++)
    {
-      goto error;
+      bck = (struct pgbackrest_backup_info*)pgmoneta_art_search(backups, backup_ids[i]);
+      if (check_target_labels(backups, bck, target_data_dir))
+      {
+         goto error;
+      }
    }
 
    if (dry_run)
    {
-      pgmoneta_log_info("Dry run: %s and %d parent backup(s) can be migrated to %s", backup_id, bck->backup_chain_size, target_data_dir);
+      for (int i = 0; i < number_of_backup_ids; i++)
+      {
+         bck = (struct pgbackrest_backup_info*)pgmoneta_art_search(backups, backup_ids[i]);
+         pgmoneta_log_info("Dry run: %s and %d parent backup(s) can be migrated to %s", bck->backup_id, bck->backup_chain_size, target_data_dir);
+      }
       goto done;
    }
 
@@ -230,32 +233,15 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
       goto error;
    }
 
-   for (int i = 0; i < bck->backup_chain_size; i++)
+   for (int i = 0; i < number_of_backup_ids; i++)
    {
-      char* parent_backup_id = bck->backup_chain[i];
-      pgmoneta_log_info("Start migrating parent backup %s", parent_backup_id);
-      struct pgbackrest_backup_info* b = (struct pgbackrest_backup_info*)pgmoneta_art_search(backups, parent_backup_id);
-      if (b == NULL)
+      bck = (struct pgbackrest_backup_info*)pgmoneta_art_search(backups, backup_ids[i]);
+      if (migrate_chain(backups, manifests, bck, password, workspace, source_data_dir, target_data_dir, staging_wal_dir, created_backups, markers))
       {
-         pgmoneta_log_error("Failed to find parent backup %s", parent_backup_id);
          goto error;
       }
-      if (migrate_pgbackrest_backup(manifests, prev_backup, b, password, workspace, source_data_dir, target_data_dir, staging_wal_dir, created_backups, markers))
-      {
-         pgmoneta_log_error("Failed to migrate backup %s", b->backup_id);
-         goto error;
-      }
-      prev_backup = b;
-      pgmoneta_log_info("Successfully migrated parent backup %s", parent_backup_id);
+      pgmoneta_log_info("Successfully migrated backup(s) from %s to %s", bck->backup_id, target_base_dir);
    }
-
-   pgmoneta_log_info("Start migrating backup %s", bck->backup_id);
-   if (migrate_pgbackrest_backup(manifests, prev_backup, bck, password, workspace, source_data_dir, target_data_dir, staging_wal_dir, created_backups, markers))
-   {
-      pgmoneta_log_error("Failed to migrate backup %s", bck->backup_id);
-      goto error;
-   }
-   pgmoneta_log_info("Successfully migrated backup(s) from %s to %s", bck->backup_id, target_base_dir);
 
    pgmoneta_log_info("Migrating WAL segments to %s", target_wal_dir);
    if (publish_wal(staging_wal_dir, target_wal_dir, created_wal))
@@ -315,6 +301,110 @@ error:
    pgmoneta_art_destroy(created_wal);
    pgmoneta_art_destroy(markers);
    return 1;
+}
+
+static int
+check_chains(struct art* backups, char** backup_ids, int number_of_backup_ids)
+{
+   char* id = NULL;
+   char* owner = NULL;
+   char* other = NULL;
+   struct art* owners = NULL;
+   struct art* labels = NULL;
+   struct pgbackrest_backup_info* bck = NULL;
+   struct pgbackrest_backup_info* b = NULL;
+
+   if (pgmoneta_art_create(&owners) || pgmoneta_art_create(&labels))
+   {
+      goto error;
+   }
+
+   for (int i = 0; i < number_of_backup_ids; i++)
+   {
+      bck = (struct pgbackrest_backup_info*)pgmoneta_art_search(backups, backup_ids[i]);
+      if (bck == NULL)
+      {
+         pgmoneta_log_error("Unable to find backup info of %s", backup_ids[i]);
+         goto error;
+      }
+      pgmoneta_log_info("Found backup info of %s, backup start time %ld", backup_ids[i], bck->start_time);
+
+      for (int j = 0; j <= bck->backup_chain_size; j++)
+      {
+         id = j < bck->backup_chain_size ? bck->backup_chain[j] : bck->backup_id;
+         b = (struct pgbackrest_backup_info*)pgmoneta_art_search(backups, id);
+         if (b == NULL)
+         {
+            pgmoneta_log_error("Failed to find parent backup %s", id);
+            goto error;
+         }
+
+         owner = (char*)pgmoneta_art_search(owners, id);
+         if (owner != NULL)
+         {
+            if (pgmoneta_compare_string(owner, backup_ids[i]))
+            {
+               pgmoneta_log_error("Backup %s is given more than once", owner);
+            }
+            else
+            {
+               pgmoneta_log_error("Backups %s and %s share %s, pgmoneta doesn't support incremental backup branching", owner, backup_ids[i], id);
+            }
+            goto error;
+         }
+
+         other = (char*)pgmoneta_art_search(labels, b->target_backup_id);
+         if (other != NULL)
+         {
+            pgmoneta_log_error("Backups %s and %s would both be migrated as %s", other, id, b->target_backup_id);
+            goto error;
+         }
+
+         if (pgmoneta_art_insert(owners, id, (uintptr_t)backup_ids[i], ValueStringRef) ||
+             pgmoneta_art_insert(labels, b->target_backup_id, (uintptr_t)id, ValueStringRef))
+         {
+            goto error;
+         }
+      }
+   }
+
+   pgmoneta_art_destroy(owners);
+   pgmoneta_art_destroy(labels);
+   return 0;
+
+error:
+   pgmoneta_art_destroy(owners);
+   pgmoneta_art_destroy(labels);
+   return 1;
+}
+
+static int
+migrate_chain(struct art* backups, struct art* manifests, struct pgbackrest_backup_info* bck, char* password, char* workspace, char* source_data_dir, char* target_data_dir, char* staging_wal_dir, struct art* created_backups, struct art* markers)
+{
+   struct pgbackrest_backup_info* prev_backup = NULL;
+   struct pgbackrest_backup_info* b = NULL;
+
+   for (int i = 0; i < bck->backup_chain_size; i++)
+   {
+      pgmoneta_log_info("Start migrating parent backup %s", bck->backup_chain[i]);
+      b = (struct pgbackrest_backup_info*)pgmoneta_art_search(backups, bck->backup_chain[i]);
+      if (migrate_pgbackrest_backup(manifests, prev_backup, b, password, workspace, source_data_dir, target_data_dir, staging_wal_dir, created_backups, markers))
+      {
+         pgmoneta_log_error("Failed to migrate backup %s", b->backup_id);
+         return 1;
+      }
+      prev_backup = b;
+      pgmoneta_log_info("Successfully migrated parent backup %s", b->backup_id);
+   }
+
+   pgmoneta_log_info("Start migrating backup %s", bck->backup_id);
+   if (migrate_pgbackrest_backup(manifests, prev_backup, bck, password, workspace, source_data_dir, target_data_dir, staging_wal_dir, created_backups, markers))
+   {
+      pgmoneta_log_error("Failed to migrate backup %s", bck->backup_id);
+      return 1;
+   }
+
+   return 0;
 }
 
 static int

@@ -37,30 +37,33 @@ extern "C" {
 
 /**
  * Migrate backups from other tools to pgmoneta
- * @param backup_id The source backup ID
+ * @param backup_ids The last source backup of each chain
+ * @param number_of_backup_ids The number of chains
  * @param server The server
  * @param workspace The workspace directory
  * @param dry_run Only check that the backup can be migrated, write nothing
  * @return 0 on success, otherwise 1
  */
 int
-pgmoneta_migrate(char* backup_id, char* server, char* workspace, bool dry_run);
+pgmoneta_migrate(char** backup_ids, int number_of_backup_ids, char* server, char* workspace, bool dry_run);
 
 /**
  * Migrate backups from pgbackrest. Backups and WAL that are already in the
  * target base directory are never changed, and a failed migration removes
- * only what it wrote
+ * only what it wrote. The chains must not share a backup, since
+ * pgmoneta doesn't support incremental backup branching
  * @param source_data_dir The source backup data directory
  * @param source_wal_dir The source WAL directory
  * @param target_base_dir The target base directory
- * @param backup_id The source backup ID
+ * @param backup_ids The last source backup of each chain
+ * @param number_of_backup_ids The number of chains
  * @param server The server
  * @param workspace The workspace directory
  * @param dry_run Only check that the backup can be migrated, write nothing
  * @return 0 on success, otherwise 1
  */
 int
-pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* target_base_dir, char* backup_id, char* server, char* workspace, bool dry_run);
+pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* target_base_dir, char** backup_ids, int number_of_backup_ids, char* server, char* workspace, bool dry_run);
 
 #ifdef __cplusplus
 }

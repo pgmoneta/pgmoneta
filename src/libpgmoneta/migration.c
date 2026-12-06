@@ -31,7 +31,7 @@
 #include <utils.h>
 
 int
-pgmoneta_migrate(char* backup_id, char* server, char* workspace, bool dry_run)
+pgmoneta_migrate(char** backup_ids, int number_of_backup_ids, char* server, char* workspace, bool dry_run)
 {
    struct main_configuration* config = NULL;
    char* source_data_dir = NULL;
@@ -60,11 +60,11 @@ pgmoneta_migrate(char* backup_id, char* server, char* workspace, bool dry_run)
 
    if (config->muse.source_tool == TOOL_PGBACKREST)
    {
-      if (pgmoneta_migrate_pgbackrest(source_data_dir, source_wal_dir, target_base_dir, backup_id, server, workspace, dry_run))
+      if (pgmoneta_migrate_pgbackrest(source_data_dir, source_wal_dir, target_base_dir, backup_ids, number_of_backup_ids, server, workspace, dry_run))
       {
          pgmoneta_log_error("Failed to migrate pgbackrest backup and archive,"
-                            "source data: %s, source wal: %s, target base: %s, backup id: %s, server %s, workspace %s",
-                            source_data_dir, source_wal_dir, target_base_dir, backup_id, server, workspace);
+                            "source data: %s, source wal: %s, target base: %s, server %s, workspace %s",
+                            source_data_dir, source_wal_dir, target_base_dir, server, workspace);
          goto error;
       }
    }
