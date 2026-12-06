@@ -46,9 +46,18 @@ pgmoneta_read_control_data(int server, char* directory, struct control_file_data
    struct control_file_data* cntldata = NULL;
    bool crc_ok = false;
 
+   if (controldata == NULL)
+   {
+      return 1;
+   }
+
    *controldata = NULL;
 
    config = (struct main_configuration*)shmem;
+   if (directory == NULL || config == NULL)
+   {
+      return 1;
+   }
 
    control_data_dir = pgmoneta_append(control_data_dir, directory);
    control_data_dir = pgmoneta_append(control_data_dir, "/global/pg_control");
@@ -77,6 +86,7 @@ pgmoneta_read_control_data(int server, char* directory, struct control_file_data
 
 error:
    free(control_data_dir);
+   free(cntldata);
    return 1;
 }
 
