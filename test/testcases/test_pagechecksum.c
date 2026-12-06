@@ -36,6 +36,8 @@
 
 #define BLOCK_SIZE         8192
 #define PD_CHECKSUM_OFFSET 8
+#define PD_UPPER_OFFSET    14
+#define START_LSN          0x0000000100000000ULL
 
 /* A page whose contents do not depend on the machine, so the checksums below
  * are the same everywhere. 251 is prime, which keeps the bytes from lining up
@@ -53,6 +55,25 @@ static void
 store_checksum(char* page, uint16_t checksum)
 {
    memcpy(page + PD_CHECKSUM_OFFSET, &checksum, sizeof(checksum));
+}
+
+static void
+store_lsn(char* page, uint64_t lsn)
+{
+   uint32_t xlogid = (uint32_t)(lsn >> 32);
+   uint32_t xrecoff = (uint32_t)lsn;
+
+   memcpy(page, &xlogid, sizeof(xlogid));
+   memcpy(page + sizeof(xlogid), &xrecoff, sizeof(xrecoff));
+}
+
+static void
+corrupt_page_at_lsn(char* page, uint64_t lsn)
+{
+   fill_page(page);
+   store_lsn(page, lsn);
+   store_checksum(page, pgmoneta_page_checksum(page, BLOCK_SIZE, 0));
+   page[4000] = (char)(page[4000] ^ 0x01);
 }
 
 /* The values here come from PostgreSQL itself: this implementation was run
@@ -122,12 +143,12 @@ MCTF_TEST(test_pagechecksum_verify_roundtrip)
    fill_page(page);
    store_checksum(page, pgmoneta_page_checksum(page, BLOCK_SIZE, 7));
 
-   MCTF_ASSERT(pgmoneta_page_verify(page, BLOCK_SIZE, 7, &computed, &stored), cleanup,
+   MCTF_ASSERT(pgmoneta_page_verify(page, BLOCK_SIZE, 7, 0, &computed, &stored), cleanup,
                "a page carrying its own checksum did not verify");
    MCTF_ASSERT_INT_EQ(computed, stored, cleanup, "computed and stored differ after verifying");
 
    /* The same page read as a different block must not verify. */
-   MCTF_ASSERT(!pgmoneta_page_verify(page, BLOCK_SIZE, 8, &computed, &stored), cleanup,
+   MCTF_ASSERT(!pgmoneta_page_verify(page, BLOCK_SIZE, 8, 0, &computed, &stored), cleanup,
                "a page verified against the wrong block number");
 
 cleanup:
@@ -143,13 +164,13 @@ MCTF_TEST(test_pagechecksum_detects_corruption)
    fill_page(page);
    store_checksum(page, pgmoneta_page_checksum(page, BLOCK_SIZE, 0));
 
-   MCTF_ASSERT(pgmoneta_page_verify(page, BLOCK_SIZE, 0, &computed, &stored), cleanup,
+   MCTF_ASSERT(pgmoneta_page_verify(page, BLOCK_SIZE, 0, 0, &computed, &stored), cleanup,
                "the page did not verify before being corrupted");
 
    /* One bit, in the data rather than the header. */
    page[4000] = (char)(page[4000] ^ 0x01);
 
-   MCTF_ASSERT(!pgmoneta_page_verify(page, BLOCK_SIZE, 0, &computed, &stored), cleanup,
+   MCTF_ASSERT(!pgmoneta_page_verify(page, BLOCK_SIZE, 0, 0, &computed, &stored), cleanup,
                "a corrupted page verified");
    MCTF_ASSERT(computed != stored, cleanup, "corruption did not change the checksum");
 
@@ -166,12 +187,103 @@ MCTF_TEST(test_pagechecksum_new_page)
    memset(page, 0, sizeof(page));
 
    MCTF_ASSERT(pgmoneta_page_is_new(page, BLOCK_SIZE), cleanup, "an all zero page was not new");
-   MCTF_ASSERT(pgmoneta_page_verify(page, BLOCK_SIZE, 0, NULL, NULL), cleanup,
+   MCTF_ASSERT(pgmoneta_page_verify(page, BLOCK_SIZE, 0, 0, NULL, NULL), cleanup,
                "an empty page was reported corrupt");
 
    page[100] = 1;
    MCTF_ASSERT(!pgmoneta_page_is_new(page, BLOCK_SIZE), cleanup,
                "a page with data in it was reported new");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+/* A page last written before the backup started cannot have been torn by it,
+ * so damage to it is real corruption and is still reported. */
+MCTF_TEST(test_pagechecksum_old_page_corrupt)
+{
+   char page[BLOCK_SIZE];
+
+   corrupt_page_at_lsn(page, 0x100);
+
+   MCTF_ASSERT(!pgmoneta_page_verify(page, BLOCK_SIZE, 0, START_LSN, NULL, NULL), cleanup,
+               "a corrupted page older than the backup verified");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+/* A page written at the start LSN or later may have been torn while it was
+ * read, and WAL replay restores it, so PostgreSQL skips it and so does this. */
+MCTF_TEST(test_pagechecksum_lsn_at_start_skipped)
+{
+   char page[BLOCK_SIZE];
+
+   corrupt_page_at_lsn(page, START_LSN);
+
+   MCTF_ASSERT(pgmoneta_page_verify(page, BLOCK_SIZE, 0, START_LSN, NULL, NULL), cleanup,
+               "a page at the start LSN was reported corrupt");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pagechecksum_lsn_before_start_reported)
+{
+   char page[BLOCK_SIZE];
+
+   corrupt_page_at_lsn(page, START_LSN - 1);
+
+   MCTF_ASSERT(!pgmoneta_page_verify(page, BLOCK_SIZE, 0, START_LSN, NULL, NULL), cleanup,
+               "a corrupted page just before the start LSN verified");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+/* PostgreSQL's PageIsNew looks at pd_upper only, so a new page torn while it
+ * was written, with garbage in the rest of it, is not corrupt. */
+MCTF_TEST(test_pagechecksum_upper_zero_skipped)
+{
+   char page[BLOCK_SIZE];
+   uint16_t upper = 0;
+
+   fill_page(page);
+   store_checksum(page, 0x1234);
+   memcpy(page + PD_UPPER_OFFSET, &upper, sizeof(upper));
+
+   MCTF_ASSERT(pgmoneta_page_verify(page, BLOCK_SIZE, 0, 0, NULL, NULL), cleanup,
+               "a page with pd_upper zero was reported corrupt");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+/* A start LSN of 0 is unknown and must not skip anything, or every page would
+ * be skipped. */
+MCTF_TEST(test_pagechecksum_unknown_start_lsn)
+{
+   char page[BLOCK_SIZE];
+
+   corrupt_page_at_lsn(page, UINT64_MAX);
+
+   MCTF_ASSERT(!pgmoneta_page_verify(page, BLOCK_SIZE, 0, 0, NULL, NULL), cleanup,
+               "a corrupted page verified with an unknown start LSN");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pagechecksum_valid_page_with_start_lsn)
+{
+   char page[BLOCK_SIZE];
+
+   fill_page(page);
+   store_lsn(page, 0x100);
+   store_checksum(page, pgmoneta_page_checksum(page, BLOCK_SIZE, 0));
+
+   MCTF_ASSERT(pgmoneta_page_verify(page, BLOCK_SIZE, 0, START_LSN, NULL, NULL), cleanup,
+               "a valid page did not verify");
 
 cleanup:
    MCTF_FINISH();
@@ -317,21 +429,21 @@ MCTF_TEST(test_pagechecksum_verify_file)
    fclose(f);
    f = NULL;
 
-   MCTF_ASSERT_INT_EQ(pgmoneta_page_verify_file(path, BLOCK_SIZE, 4, 1,
+   MCTF_ASSERT_INT_EQ(pgmoneta_page_verify_file(path, BLOCK_SIZE, 4, 1, 0,
                                                 &blockno, &computed, &stored, &number_of_bad),
                       0, cleanup, "a good file did not verify");
    MCTF_ASSERT_INT_EQ(number_of_bad, 0, cleanup, "a good file reported bad blocks");
 
    /* Reading the same file as the first segment makes every block number wrong,
     * which is what happens if the segment is not taken into account. */
-   MCTF_ASSERT_INT_EQ(pgmoneta_page_verify_file(path, BLOCK_SIZE, 4, 0,
+   MCTF_ASSERT_INT_EQ(pgmoneta_page_verify_file(path, BLOCK_SIZE, 4, 0, 0,
                                                 &blockno, &computed, &stored, &number_of_bad),
                       1, cleanup, "the file verified against the wrong segment");
    MCTF_ASSERT_INT_EQ(number_of_bad, 3, cleanup, "the wrong segment did not fail every block");
 
    /* A file that cannot be read is reported apart from one whose pages failed:
     * both return 1, but this one has no bad blocks to report. */
-   MCTF_ASSERT_INT_EQ(pgmoneta_page_verify_file("/tmp/pgmoneta_does_not_exist", BLOCK_SIZE, 4, 0,
+   MCTF_ASSERT_INT_EQ(pgmoneta_page_verify_file("/tmp/pgmoneta_does_not_exist", BLOCK_SIZE, 4, 0, 0,
                                                 &blockno, &computed, &stored, &number_of_bad),
                       1, cleanup, "a missing file did not fail");
    MCTF_ASSERT_INT_EQ(number_of_bad, 0, cleanup, "a missing file reported bad blocks");
