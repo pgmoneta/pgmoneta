@@ -87,6 +87,12 @@ struct pgbackrest_manifest
    struct art* directories;
 };
 
+struct manifest_files
+{
+   struct json* files; // manifest entries of one migrated backup
+   struct art* index;  // path to entry in files, built on first lookup
+};
+
 struct timeline_history
 {
    uint32_t tli;
@@ -130,6 +136,9 @@ static int timeline_history_create(struct timeline_history** entry);
 static int wal_range_create(uint32_t tli, char* start_lsn, char* stop_lsn, struct json** range);
 static int add_pg_manifest_info(struct pgbackrest_manifest* manifest, struct json* pg_manifest);
 static int get_and_set_file_manifest(struct art* manifests, struct pgbackrest_backup_info* backup, char* reference_backup_id, char* target_data_dir, char* relative_path, struct pgbackrest_manifest* manifest, struct json* pg_manifest, struct csv_writer* writer);
+static int insert_manifest_files(struct art* manifests, char* backup_id, struct json** files);
+static void manifest_files_destroy_cb(uintptr_t data);
+static struct json* find_manifest_file(struct manifest_files* mf, char* relative_path);
 static int link_backups(char* data_dir, struct pgbackrest_backup_info* from_bck, struct pgbackrest_backup_info* to_bck);
 
 int
@@ -2137,8 +2146,7 @@ get_and_set_file_manifest(struct art* manifests, struct pgbackrest_backup_info* 
    struct json* pg_file = NULL;
    struct json* pg_files = NULL;
    time_t timestamp;
-   struct json* ref_manifest = NULL;
-   struct json_iterator* iter = NULL;
+   struct manifest_files* ref_files = NULL;
    char* info[MANIFEST_COLUMN_COUNT];
 
    if (backup == NULL)
@@ -2149,51 +2157,35 @@ get_and_set_file_manifest(struct art* manifests, struct pgbackrest_backup_info* 
    pg_files = (struct json*)pgmoneta_json_get(pg_manifest, MANIFEST_KEY_FILES);
    if (pg_files == NULL)
    {
-      pgmoneta_json_create(&pg_files);
+      if (insert_manifest_files(manifests, backup->backup_id, &pg_files))
+      {
+         pgmoneta_log_error("Failed to put files into manifest cache");
+         goto error;
+      }
       if (pgmoneta_json_put(pg_manifest, MANIFEST_KEY_FILES, (uintptr_t)pg_files, ValueJSONRef))
       {
          pgmoneta_log_error("Failed to put files into manifest");
-         goto error;
-      }
-      if (pgmoneta_art_insert(manifests, backup->backup_id, (uintptr_t)pg_files, ValueJSON))
-      {
-         pgmoneta_log_error("Failed to put files into manifest cache");
          goto error;
       }
    }
 
    if (reference_backup_id != NULL)
    {
-      bool found = false;
-      ref_manifest = (struct json*)pgmoneta_art_search(manifests, reference_backup_id);
-      if (ref_manifest == NULL)
+      ref_files = (struct manifest_files*)pgmoneta_art_search(manifests, reference_backup_id);
+      if (ref_files == NULL)
       {
          pgmoneta_log_error("failed to get backup %s", reference_backup_id);
          goto error;
       }
-      if (pgmoneta_json_iterator_create(ref_manifest, &iter))
-      {
-         goto error;
-      }
-      while (pgmoneta_json_iterator_next(iter))
-      {
-         char* p = NULL;
-         pg_file = (struct json*)pgmoneta_value_data(iter->value);
-         p = (char*)pgmoneta_json_get(pg_file, MANIFEST_FILE_KEY_PATH);
-         if (pgmoneta_compare_string(p, relative_path))
-         {
-            found = true;
-            if (pgmoneta_json_append(pg_files, (uintptr_t)pg_file, ValueJSONRef))
-            {
-               pgmoneta_log_error("Failed to add file to file array: %s", relative_path);
-               goto error;
-            }
-            break;
-         }
-      }
-      if (!found)
+      pg_file = find_manifest_file(ref_files, relative_path);
+      if (pg_file == NULL)
       {
          pgmoneta_log_error("Failed to find referenced file manifest %s in backup %s", relative_path, reference_backup_id);
+         goto error;
+      }
+      if (pgmoneta_json_append(pg_files, (uintptr_t)pg_file, ValueJSONRef))
+      {
+         pgmoneta_log_error("Failed to add file to file array: %s", relative_path);
          goto error;
       }
    }
@@ -2233,12 +2225,94 @@ get_and_set_file_manifest(struct art* manifests, struct pgbackrest_backup_info* 
    pgmoneta_csv_write(writer, MANIFEST_COLUMN_COUNT, info);
 
    free(file_path);
-   pgmoneta_json_iterator_destroy(iter);
    return 0;
 error:
    free(file_path);
-   pgmoneta_json_iterator_destroy(iter);
    return 1;
+}
+
+static int
+insert_manifest_files(struct art* manifests, char* backup_id, struct json** files)
+{
+   struct manifest_files* mf = NULL;
+   struct value_config vc = {.destroy_data = &manifest_files_destroy_cb,
+                             .to_string = NULL};
+
+   mf = (struct manifest_files*)calloc(1, sizeof(struct manifest_files));
+   if (mf == NULL)
+   {
+      goto error;
+   }
+
+   if (pgmoneta_json_create(&mf->files))
+   {
+      goto error;
+   }
+
+   if (pgmoneta_art_insert_with_config(manifests, backup_id, (uintptr_t)mf, &vc))
+   {
+      goto error;
+   }
+
+   *files = mf->files;
+   return 0;
+error:
+   manifest_files_destroy_cb((uintptr_t)mf);
+   return 1;
+}
+
+static void
+manifest_files_destroy_cb(uintptr_t data)
+{
+   struct manifest_files* mf = (struct manifest_files*)data;
+
+   if (mf == NULL)
+   {
+      return;
+   }
+
+   pgmoneta_art_destroy(mf->index);
+   pgmoneta_json_destroy(mf->files);
+   free(mf);
+}
+
+static struct json*
+find_manifest_file(struct manifest_files* mf, char* relative_path)
+{
+   struct json_iterator* iter = NULL;
+
+   // a referenced backup is already fully migrated, so the index never goes stale
+   if (mf->index == NULL)
+   {
+      if (pgmoneta_art_create(&mf->index))
+      {
+         goto error;
+      }
+      if (pgmoneta_json_iterator_create(mf->files, &iter))
+      {
+         goto error;
+      }
+      while (pgmoneta_json_iterator_next(iter))
+      {
+         struct json* file = (struct json*)pgmoneta_value_data(iter->value);
+         char* path = (char*)pgmoneta_json_get(file, MANIFEST_FILE_KEY_PATH);
+
+         // ValueRef: the entries stay owned by mf->files
+         if (path != NULL && !pgmoneta_art_contains_key(mf->index, path) &&
+             pgmoneta_art_insert(mf->index, path, (uintptr_t)file, ValueRef))
+         {
+            goto error;
+         }
+      }
+      pgmoneta_json_iterator_destroy(iter);
+   }
+
+   return (struct json*)pgmoneta_art_search(mf->index, relative_path);
+error:
+   pgmoneta_json_iterator_destroy(iter);
+   pgmoneta_art_destroy(mf->index);
+   mf->index = NULL;
+   return NULL;
 }
 
 static int
