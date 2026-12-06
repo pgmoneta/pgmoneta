@@ -137,13 +137,17 @@ verify_chain_broken(int server, struct backup* backup, char** problem)
  * reconstructed pg_control for the block size and whether checksums are on,
  * then verify every page of every checksummable file under the root.
  *
+ * start_lsn is the start LSN of the backup being verified, the newest in the
+ * chain, never that of an older one, which could hide real corruption. Pages
+ * at or after it are skipped; 0 means unknown and every page is checked.
+ *
  * Returns 1 and sets *problem (caller frees) on the first page that fails.
  * Returns 0 when every page verifies, or when the cluster has no page checksums
  * or no readable pg_control (there is then nothing that can be checked, exactly
  * as the normal verify path treats such a backup).
  */
 static int
-verify_deep_pages(int server, char* recon_base, char** problem)
+verify_deep_pages(int server, char* recon_base, uint64_t start_lsn, char** problem)
 {
    struct control_file_data* controldata = NULL;
    struct deque* files = NULL;
@@ -202,7 +206,7 @@ verify_deep_pages(int server, char* recon_base, char** problem)
          uint16_t stored = 0;
          int number_of_bad = 0;
 
-         if (pgmoneta_page_verify_file(full, (size_t)blcksz, relseg_size, segno,
+         if (pgmoneta_page_verify_file(full, (size_t)blcksz, relseg_size, segno, start_lsn,
                                        &blockno, &computed, &stored, &number_of_bad))
          {
             if (number_of_bad > 0)
@@ -751,7 +755,9 @@ pgmoneta_verify(SSL* ssl, int client_fd, int server, uint8_t compression, uint8_
        * return dead tuples, so it is not caught by the page check above.
        */
       if (verify_deep_chain(server, backup, &deep_problem) ||
-          verify_deep_pages(server, recon_base, &deep_problem) ||
+          verify_deep_pages(server, recon_base,
+                            pgmoneta_get_lsn(backup->start_lsn_hi32, backup->start_lsn_lo32),
+                            &deep_problem) ||
           verify_deep_vm_consistency(server, recon_base, &deep_problem))
       {
          struct json* outcome = NULL;

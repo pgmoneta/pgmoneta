@@ -85,6 +85,7 @@ Omar Ahmed <omar.ahmed75566@gmail.com>
 Anant Kumar <170962632+antcybersec@users.noreply.github.com>
 Kartik Jarali <kartikjarali@gmail.com>
 Ahmed Elsherbiny <ahmedelsherbiny7474@gmail.com>
+Seeya Vhora <seeyavhora5557@gmail.com>
 ```
 
 ## Committers

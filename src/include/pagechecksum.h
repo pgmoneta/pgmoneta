@@ -78,12 +78,14 @@ pgmoneta_page_is_new(void* page, size_t block_size);
  * @param page The page
  * @param block_size The block size
  * @param blockno The block number within the relation
- * @param computed [out] The computed checksum, set unless the page is empty
- * @param stored [out] The checksum found in the page, set unless the page is empty
- * @return true if the page is intact, or is empty and therefore has nothing to verify
+ * @param start_lsn The start LSN of the backup, or 0 if unknown
+ * @param computed [out] The computed checksum, set unless the page is skipped
+ * @param stored [out] The checksum found in the page, set unless the page is skipped
+ * @return true if the page is intact, or is new (pd_upper is zero) or has an LSN
+ * at or after start_lsn and is therefore skipped, as PostgreSQL does
  */
 bool
-pgmoneta_page_verify(void* page, size_t block_size, uint32_t blockno,
+pgmoneta_page_verify(void* page, size_t block_size, uint32_t blockno, uint64_t start_lsn,
                      uint16_t* computed, uint16_t* stored);
 
 /**
@@ -110,6 +112,7 @@ pgmoneta_page_checksummable(char* path, uint32_t* segno);
  * @param block_size The block size of the cluster
  * @param relseg_size The number of blocks in a segment
  * @param segno The segment the file holds
+ * @param start_lsn The start LSN of the backup, or 0 if unknown
  * @param blockno [out] The first block that failed, when one did
  * @param computed [out] The checksum that block should have carried
  * @param stored [out] The checksum it did carry
@@ -118,7 +121,7 @@ pgmoneta_page_checksummable(char* path, uint32_t* segno);
  */
 int
 pgmoneta_page_verify_file(char* path, size_t block_size, uint32_t relseg_size,
-                          uint32_t segno, uint32_t* blockno,
+                          uint32_t segno, uint64_t start_lsn, uint32_t* blockno,
                           uint16_t* computed, uint16_t* stored,
                           int* number_of_bad);
 
