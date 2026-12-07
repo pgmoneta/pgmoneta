@@ -6442,6 +6442,17 @@ pgmoneta_string_to_uint64(char* str, bool strict, uint64_t* number)
       goto error;
    }
 
+   /* strtoull accepts a minus sign and negates the result as unsigned. */
+   char* start = str;
+   while (isspace((unsigned char)*start))
+   {
+      start++;
+   }
+   if (*start == '-')
+   {
+      goto error;
+   }
+
    n = strtoull(str, &endptr, 10);
    if (errno == ERANGE)
    {
