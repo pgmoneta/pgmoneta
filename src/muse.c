@@ -41,6 +41,7 @@
 #include <getopt.h>
 #include <inttypes.h>
 #include <libgen.h>
+#include <signal.h>
 #include <time.h>
 
 static bool match_opt(char* optname, char* optshort, char* optlong);
@@ -63,6 +64,8 @@ main(int argc, char** argv)
    char* server_name = NULL;
    char* workspace = NULL;
    bool dry_run = false;
+   bool walg = false;
+   struct sigaction interrupt_action = {0};
 
    struct main_configuration* config = NULL;
 
@@ -178,7 +181,7 @@ main(int argc, char** argv)
    config = (struct main_configuration*)shmem;
    if (backup_id != NULL)
    {
-      if (!backup_exists(config->muse.source_data_dir, backup_id))
+      if (config->muse.source_tool == TOOL_PGBACKREST && !backup_exists(config->muse.source_data_dir, backup_id))
       {
          errx(1, "Unable to find backup %s at %s", backup_id, config->muse.source_data_dir);
       }
@@ -195,8 +198,22 @@ main(int argc, char** argv)
       memcpy(&config->common.log_path[0], logfile, MIN((size_t)MISC_LENGTH - 1, strlen(logfile)));
    }
 
-   get_workspace(config->workspace, &workspace);
-   if (pgmoneta_mkdir(workspace))
+   walg = config->muse.source_tool == TOOL_WALG;
+   if (walg)
+   {
+      interrupt_action.sa_handler = pgmoneta_interrupt_walg;
+      sigemptyset(&interrupt_action.sa_mask);
+      if (sigaction(SIGINT, &interrupt_action, NULL) || sigaction(SIGTERM, &interrupt_action, NULL))
+      {
+         err(1, "pgmoneta-muse: Unable to install WAL-G interruption handlers");
+      }
+   }
+
+   if (!dry_run || config->muse.source_tool == TOOL_PGBACKREST)
+   {
+      get_workspace(config->workspace, &workspace);
+   }
+   if (workspace != NULL && pgmoneta_mkdir(workspace))
    {
       errx(1, "pgmoneta-muse: Unable to create workspace %s", workspace);
    }
@@ -220,12 +237,19 @@ main(int argc, char** argv)
    pgmoneta_stop_logging();
    pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
 
-   pgmoneta_delete_directory(workspace);
+   if (workspace != NULL)
+   {
+      pgmoneta_delete_directory(workspace);
+   }
 
    free(workspace);
    if (dry_run)
    {
       printf("pgmoneta-muse: Dry run of %s passed, nothing was written\n", backup_id);
+   }
+   else if (walg)
+   {
+      printf("pgmoneta-muse: Imported WAL-G backup %s\n", backup_id);
    }
    else
    {
@@ -237,7 +261,10 @@ error:
    pgmoneta_stop_logging();
    pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
 
-   pgmoneta_delete_directory(workspace);
+   if (workspace != NULL)
+   {
+      pgmoneta_delete_directory(workspace);
+   }
 
    free(workspace);
    errx(1, "pgmoneta-muse: Failed to migrate source backup(s) from %s, see logs for more details", backup_id);

@@ -635,6 +635,16 @@ int
 pgmoneta_read_control_data(int server, char* directory, struct control_file_data** controldata);
 
 /**
+ * Read and verify pg_control using the source PostgreSQL major version.
+ * @param pg_version The PostgreSQL major version
+ * @param directory The data directory
+ * @param controldata [out] The verified control data
+ * @return 0 on success, 1 otherwise
+ */
+int
+pgmoneta_read_control_data_version(int pg_version, char* directory, struct control_file_data** controldata);
+
+/**
  * Read the database page layout from the full backup associated with a backup.
  * @param server The server
  * @param label The backup label

@@ -34,6 +34,8 @@ extern "C" {
 #endif
 
 #include <deque.h>
+#include <art.h>
+#include <signal.h>
 
 /**
  * Create a tar archive of the given directories
@@ -44,14 +46,29 @@ extern "C" {
 int
 pgmoneta_tar(struct deque* directories, char* dst);
 
+/** Supplying this structure selects strict import extraction (no overwrite).
+ * Optional limits for importing regular files and directories only.
+ * Reuse the same state across partitions to reject duplicate files and bound
+ * their cumulative size. The caller owns files and initializes extracted_size.
+ */
+struct tar_options
+{
+   int compression;                          /**< Compression filter for the input archive. */
+   uint64_t limit;                           /**< Maximum cumulative uncompressed size in bytes. */
+   uint64_t extracted_size;                  /**< Uncompressed bytes extracted from previous partitions. */
+   struct art* files;                        /**< Caller-owned set of file paths used to reject duplicates. */
+   const volatile sig_atomic_t* interrupted; /**< Optional import cancellation flag. */
+};
+
 /**
  * Extract a tar archive to the given directory
  * @param src The path to the tar file
  * @param dst The destination directory
+ * @param options Optional import limits, or NULL for normal extraction
  * @return 0 upon success, otherwise 1
  */
 int
-pgmoneta_untar(char* src, char* dst);
+pgmoneta_untar(char* src, char* dst, struct tar_options* options);
 
 #ifdef __cplusplus
 }

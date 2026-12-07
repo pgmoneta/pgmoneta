@@ -59,6 +59,30 @@ extern "C" {
 #define MANIFEST_FILE_KEY_LAST_MODIFIED      "Last-Modified"
 #define MANIFEST_FILE_KEY_CHECKSUM           "Checksum"
 
+/**
+ * Build WAL ranges across timelines.
+ * @param lsn_start First backup LSN
+ * @param lsn_stop End backup LSN
+ * @param start_tli Starting timeline
+ * @param stop_tli Ending timeline
+ * @param history_path Timeline history file, required across timelines
+ * @param wal_ranges [out] Caller-owned JSON array
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_manifest_build_wal_ranges(char* lsn_start, char* lsn_stop, uint32_t start_tli, uint32_t stop_tli, char* history_path, struct json** wal_ranges);
+
+/**
+ * Add a file to the CSV and PostgreSQL manifests.
+ * @param files Destination PostgreSQL file array
+ * @param file File metadata; ownership transfers on success unless reference is true
+ * @param writer Destination CSV writer
+ * @param reference Keep caller ownership of file
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_manifest_add_file(struct json* files, struct json* file, struct csv_writer* writer, bool reference);
+
 /** @struct manifest_file
  * Defines a manifest file
  */
