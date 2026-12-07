@@ -640,6 +640,114 @@ write_test_input(char* path, char* data, size_t size)
    return fclose(f) != 0;
 }
 
+/* decodes an LZ4 block file like the restore does, with chunk bytes of input per call */
+static int
+lz4_block_decode(char* src, size_t src_size, size_t chunk, unsigned char* expected, size_t expected_size)
+{
+   struct compressor* decompressor = NULL;
+   char out[65536];
+   size_t pos = 0;
+   size_t total = 0;
+   size_t n = 0;
+   size_t produced = 0;
+   bool last = false;
+   bool finished = false;
+   int ret = 1;
+
+   if (pgmoneta_compressor_create(COMPRESSION_CLIENT_LZ4, &decompressor))
+   {
+      goto done;
+   }
+
+   do
+   {
+      n = MIN(chunk, src_size - pos);
+      last = pos + n == src_size;
+      pgmoneta_compressor_prepare(decompressor, src + pos, n, last);
+      finished = false;
+      while (!finished)
+      {
+         if (decompressor->decompress(decompressor, out, sizeof(out), &produced, &finished))
+         {
+            goto done;
+         }
+         if (total + produced > expected_size || memcmp(out, expected + total, produced) != 0)
+         {
+            goto done;
+         }
+         total += produced;
+      }
+      pos += n;
+   }
+   while (!last);
+
+   ret = total == expected_size ? 0 : 1;
+
+done:
+   pgmoneta_compressor_destroy(decompressor);
+   return ret;
+}
+
+MCTF_TEST(test_compression_lz4_stream_decode_file)
+{
+   /* a file written by pgmoneta_lz4c_file() with an odd number of 4096 byte blocks and a short last one */
+   char* input = "test_lz4_stream_decode";
+   char* lz4 = "test_lz4_stream_decode.lz4";
+   unsigned char* data = NULL;
+   char* compressed = NULL;
+   FILE* f = NULL;
+   size_t size = 0;
+   size_t csize = 0;
+   uint32_t seed = 1844;
+
+   data = malloc(13 * 4096);
+   MCTF_ASSERT_PTR_NONNULL(data, cleanup, "allocation failed");
+
+   /* a random 6000 byte pattern repeated, so a block matches data from two blocks back */
+   for (size_t i = 0; i < 13 * 4096; i++)
+   {
+      seed = seed * 1103515245 + 12345;
+      data[i] = i < 6000 ? (unsigned char)('a' + ((seed >> 16) % 26)) : data[i - 6000];
+   }
+
+   for (int blocks = 3; blocks <= 12; blocks++)
+   {
+      size = (size_t)(blocks - 1) * 4096 + 1234;
+
+      MCTF_ASSERT_INT_EQ(write_test_input(input, (char*)data, size), 0, cleanup, "could not write %s", input);
+      MCTF_ASSERT_INT_EQ(pgmoneta_lz4c_file(input, lz4), 0, cleanup, "lz4 compression failed");
+
+      csize = (size_t)pgmoneta_get_file_size(lz4);
+      compressed = malloc(csize);
+      MCTF_ASSERT_PTR_NONNULL(compressed, cleanup, "allocation failed");
+      f = fopen(lz4, "rb");
+      MCTF_ASSERT_PTR_NONNULL(f, cleanup, "could not open %s", lz4);
+      MCTF_ASSERT(fread(compressed, 1, csize, f) == csize, cleanup, "could not read %s", lz4);
+      fclose(f);
+      f = NULL;
+
+      MCTF_ASSERT_INT_EQ(lz4_block_decode(compressed, csize, BUFFER_SIZE, data, size), 0, cleanup,
+                         "streaming decode of a %d block file failed", blocks);
+      MCTF_ASSERT_INT_EQ(lz4_block_decode(compressed, csize, 4093, data, size), 0, cleanup,
+                         "streaming decode of a %d block file in 4093 byte pieces failed", blocks);
+
+      free(compressed);
+      compressed = NULL;
+      remove(lz4);
+   }
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   free(compressed);
+   free(data);
+   remove(input);
+   remove(lz4);
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_compression_zstd_zst_suffix)
 {
    /* pgmoneta-muse decompresses pgBackRest files, which end in .zst */

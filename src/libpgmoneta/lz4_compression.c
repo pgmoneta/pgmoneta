@@ -78,6 +78,8 @@ struct lz4_compressor
    size_t in_capacity;
    size_t in_size;
    char out_buf[2][LZ4_COMPRESSBOUND(BLOCK_BYTES)];
+   /* must stay back to back, like the buffers in lz4_compress() */
+   char dec_buf[2][BLOCK_BYTES];
    size_t out_capacity;
    size_t out_size;
    size_t out_pos;
@@ -832,7 +834,7 @@ lz4_compressor_decompress(struct compressor* compressor, void* out_buf, size_t o
 
    if (this->state == LZ4_PROCESS)
    {
-      dsize = LZ4_decompress_safe_continue(this->decompress_strm, this->in_buf[this->in_buf_idx], this->out_buf[this->out_buf_idx], this->compressed_bytes, this->out_capacity);
+      dsize = LZ4_decompress_safe_continue(this->decompress_strm, this->in_buf[this->in_buf_idx], this->dec_buf[this->out_buf_idx], this->compressed_bytes, BLOCK_BYTES);
 
       if (dsize < 0)
       {
@@ -850,7 +852,7 @@ lz4_compressor_decompress(struct compressor* compressor, void* out_buf, size_t o
    if (this->state == LZ4_FLUSH)
    {
       bytes_to_write = MIN(out_capacity, this->out_size - this->out_pos);
-      memcpy(out_buf, this->out_buf[this->out_buf_idx] + this->out_pos, bytes_to_write);
+      memcpy(out_buf, this->dec_buf[this->out_buf_idx] + this->out_pos, bytes_to_write);
       this->out_pos += bytes_to_write;
       *out_size = bytes_to_write;
       if (this->out_pos >= this->out_size)
