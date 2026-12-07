@@ -5419,14 +5419,16 @@ pgmoneta_split(const char* string, char*** results, int* count, char delimiter)
    int num_objects = 0;
    char* token = NULL;
 
-   *results = NULL;
-   *count = 0;
+   if (results != NULL)
+   {
+      *results = NULL;
+   }
+   if (count != NULL)
+   {
+      *count = 0;
+   }
 
    if (!string || !results || !count)
-   {
-      goto error;
-   }
-   if (pgmoneta_copy_string(string, &temp))
    {
       goto error;
    }
@@ -5442,6 +5444,11 @@ pgmoneta_split(const char* string, char*** results, int* count, char delimiter)
       *results = temp_results;
       temp_results = NULL;
       return 0;
+   }
+
+   if (pgmoneta_copy_string(string, &temp))
+   {
+      goto error;
    }
 
    token = strtok(temp, delim_str);
