@@ -71,11 +71,6 @@ pgmoneta_wal_parse_gist_xlog_delete_v16(struct gist_xlog_delete* wrapper, void* 
    ptr += sizeof(transaction_id);
    memcpy(&wrapper->data.v16.ntodelete, ptr, sizeof(uint32_t));
    ptr += sizeof(uint8_t);
-   if (wrapper->data.v16.ntodelete > 0)
-   {
-      memcpy(wrapper->data.v16.offsets, ptr,
-             wrapper->data.v16.ntodelete * sizeof(offset_number));
-   }
 }
 
 // Formatting function for version 15
