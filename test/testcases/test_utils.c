@@ -257,6 +257,52 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_utils_string_to_uint64_negative)
+{
+   char* inputs[] = {"-1", "-42", " -1", "\t\n-42", "-18446744073709551615", "-0"};
+
+   for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+   {
+      for (int strict = 0; strict <= 1; strict++)
+      {
+         uint64_t number = 123;
+         MCTF_ASSERT(pgmoneta_string_to_uint64(inputs[i], strict, &number) != 0,
+                     cleanup, "negative unsigned input must be rejected");
+         MCTF_ASSERT(number == 123, cleanup, "failed conversion must not overwrite the output");
+      }
+   }
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_utils_string_to_uint64_valid)
+{
+   struct
+   {
+      char* input;
+      bool strict;
+      uint64_t expected;
+   } cases[] = {
+      {"0", true, 0},
+      {"18446744073709551615", true, UINT64_MAX},
+      {" +42", true, 42},
+      {"\t42", true, 42},
+      {"16.4", false, 16},
+      {"42-1", false, 42}};
+
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      uint64_t number = 0;
+      MCTF_ASSERT(pgmoneta_string_to_uint64(cases[i].input, cases[i].strict, &number) == 0,
+                  cleanup, "valid unsigned input must be accepted");
+      MCTF_ASSERT(number == cases[i].expected, cleanup, "unexpected unsigned value");
+   }
+
+cleanup:
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_utils_base64)
 {
    char* original = "hello world";
