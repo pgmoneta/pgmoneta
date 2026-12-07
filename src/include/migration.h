@@ -46,6 +46,10 @@ extern "C" {
 int
 pgmoneta_migrate(char* backup_id, char* server, char* workspace, bool dry_run);
 
+/** Import one full backup from a local WAL-G repository. */
+int
+pgmoneta_migrate_walg(char* backup_id, char* server, char* workspace, bool dry_run);
+
 /**
  * Migrate backups from pgbackrest. Backups and WAL that are already in the
  * target base directory are never changed, and a failed migration removes
