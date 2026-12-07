@@ -39,6 +39,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+static int configure_import_filter(struct archive* a, int compression, char* path);
 static int write_tar_directory(struct archive* a, char* src);
 static int write_tar_file(struct archive* a, char* src, char* dst);
 
@@ -107,7 +108,7 @@ error:
 }
 
 int
-pgmoneta_untar(char* src, char* dst)
+pgmoneta_untar(char* src, char* dst, struct tar_options* options)
 {
    struct archive* a = NULL;
    struct archive_entry* entry = NULL;
@@ -145,14 +146,23 @@ pgmoneta_untar(char* src, char* dst)
    {
       goto error;
    }
+   if (options != NULL && configure_import_filter(a, options->compression, src))
+   {
+      goto error;
+   }
    if (archive_read_open_filename(a, src, 10240) != ARCHIVE_OK)
    {
-      pgmoneta_log_error("Failed to open the tar file for reading");
+      pgmoneta_log_error("Failed to open the tar file for reading: %s", archive_error_string(a));
       goto error;
    }
 
    while ((status = archive_read_next_header(a, &entry)) == ARCHIVE_OK)
    {
+      if (options != NULL && options->interrupted != NULL && *options->interrupted)
+      {
+         goto error;
+      }
+
       entry_size = archive_entry_size(entry);
       if (entry_size < 0 || extracted_size > UINT64_MAX - (uint64_t)entry_size)
       {
@@ -160,6 +170,23 @@ pgmoneta_untar(char* src, char* dst)
          goto error;
       }
       extracted_size += (uint64_t)entry_size;
+      if (options != NULL)
+      {
+         if (options->extracted_size > options->limit ||
+             extracted_size > options->limit - options->extracted_size)
+         {
+            pgmoneta_log_error("TAR import exceeds the configured size limit: %s", src);
+            goto error;
+         }
+         if (archive_entry_filetype(entry) != AE_IFREG && archive_entry_filetype(entry) != AE_IFDIR)
+         {
+            goto error;
+         }
+         if (archive_entry_hardlink(entry) != NULL)
+         {
+            goto error;
+         }
+      }
    }
    if (status != ARCHIVE_EOF)
    {
@@ -169,6 +196,16 @@ pgmoneta_untar(char* src, char* dst)
    archive_read_free(a);
    a = NULL;
 
+   /* Supplying import options enables the strict no-overwrite policy.
+    * Their fields additionally enforce compression, size and file-set limits. */
+   if (options != NULL)
+   {
+      if (extracted_size == 0 || options->files == NULL)
+      {
+         goto error;
+      }
+      flags |= ARCHIVE_EXTRACT_NO_OVERWRITE;
+   }
    free_space = pgmoneta_free_space(dst);
    if (extracted_size > 0 && (free_space == 0 || extracted_size > (uint64_t)free_space))
    {
@@ -181,6 +218,10 @@ pgmoneta_untar(char* src, char* dst)
    {
       goto error;
    }
+   if (options != NULL && configure_import_filter(a, options->compression, src))
+   {
+      goto error;
+   }
    if (archive_read_open_filename(a, src, 10240) != ARCHIVE_OK)
    {
       pgmoneta_log_error("Failed to open the tar file for reading: %s", archive_error_string(a));
@@ -189,11 +230,33 @@ pgmoneta_untar(char* src, char* dst)
 
    while ((status = archive_read_next_header(a, &entry)) == ARCHIVE_OK)
    {
+      if (options != NULL && options->interrupted != NULL && *options->interrupted)
+      {
+         goto error;
+      }
+
       entry_path = archive_entry_pathname(entry);
       if (entry_path == NULL)
       {
          pgmoneta_log_error("TAR entry has no pathname");
          goto error;
+      }
+      while (options != NULL && (entry_path[0] == '/' || pgmoneta_starts_with((char*)entry_path, "./")))
+      {
+         entry_path += entry_path[0] == '/' ? 1 : 2;
+      }
+      if (options != NULL && (strstr(entry_path, "//") != NULL || strstr(entry_path, "/./") != NULL ||
+                              pgmoneta_ends_with((char*)entry_path, "/.")))
+      {
+         goto error;
+      }
+      if (options != NULL && archive_entry_filetype(entry) == AE_IFREG)
+      {
+         if (pgmoneta_art_contains_key(options->files, (char*)entry_path) ||
+             pgmoneta_art_insert(options->files, (char*)entry_path, (uintptr_t)true, ValueBool))
+         {
+            goto error;
+         }
       }
       length = pgmoneta_snprintf(dst_file_path, sizeof(dst_file_path), "%s/%s", destination, entry_path);
       if (length < 0 || (size_t)length >= sizeof(dst_file_path))
@@ -225,6 +288,10 @@ pgmoneta_untar(char* src, char* dst)
       goto error;
    }
    archive_read_free(a);
+   if (options != NULL)
+   {
+      options->extracted_size += extracted_size;
+   }
    free(destination);
    return 0;
 
@@ -235,6 +302,34 @@ error:
       archive_read_free(a);
    }
    return 1;
+}
+
+static int
+configure_import_filter(struct archive* a, int compression, char* path)
+{
+   int status = ARCHIVE_OK;
+
+   if (compression == COMPRESSION_CLIENT_LZ4)
+   {
+      status = archive_read_support_filter_lz4(a);
+   }
+   else if (compression == COMPRESSION_CLIENT_ZSTD)
+   {
+      status = archive_read_support_filter_zstd(a);
+   }
+
+   /* Libarchive can register an external decoder when native support is absent. */
+   if (status == ARCHIVE_WARN)
+   {
+      pgmoneta_log_warn("TAR decompression for %s: %s", path, archive_error_string(a));
+      return 0;
+   }
+   if (status != ARCHIVE_OK)
+   {
+      pgmoneta_log_error("Failed to configure TAR decompression for %s: %s", path, archive_error_string(a));
+      return 1;
+   }
+   return 0;
 }
 
 static int

@@ -1300,6 +1300,55 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_manifest_wal_ranges)
+{
+   struct json* ranges = NULL;
+   struct json_iterator* iter = NULL;
+   struct json* range = NULL;
+   char history[MAX_PATH];
+   FILE* file = NULL;
+
+   pgmoneta_test_setup();
+   snprintf(history, sizeof(history), "%s/manifest_history_%d", pgmoneta_get_tmpdir(), getpid());
+   MCTF_ASSERT_INT_EQ(pgmoneta_manifest_build_wal_ranges("0/100", "0/300", 1, 1, NULL, &ranges), 0, cleanup, "same timeline range failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_array_length(ranges), 1, cleanup, "expected one range");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_iterator_create(ranges, &iter), 0, cleanup, "iterator failed");
+   MCTF_ASSERT(pgmoneta_json_iterator_next(iter), cleanup, "missing range");
+   range = (struct json*)pgmoneta_value_data(iter->value);
+   MCTF_ASSERT(pgmoneta_compare_string((char*)pgmoneta_json_get(range, "Start-LSN"), "0/100"), cleanup, "start LSN changed");
+   MCTF_ASSERT(pgmoneta_compare_string((char*)pgmoneta_json_get(range, "End-LSN"), "0/300"), cleanup, "end LSN changed");
+   pgmoneta_json_iterator_destroy(iter);
+   iter = NULL;
+   pgmoneta_json_destroy(ranges);
+   ranges = NULL;
+   file = fopen(history, "w");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "history open failed");
+   fprintf(file, "1\t0/00000200\ttest promotion\n");
+   fclose(file);
+   file = NULL;
+   MCTF_ASSERT_INT_EQ(pgmoneta_manifest_build_wal_ranges("0/100", "0/300", 1, 2, history, &ranges), 0, cleanup, "history range failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_array_length(ranges), 2, cleanup, "expected two ranges");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_iterator_create(ranges, &iter), 0, cleanup, "iterator failed");
+   MCTF_ASSERT(pgmoneta_json_iterator_next(iter), cleanup, "missing first range");
+   range = (struct json*)pgmoneta_value_data(iter->value);
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_get(range, "Timeline"), 1, cleanup, "first timeline changed");
+   MCTF_ASSERT(pgmoneta_compare_string((char*)pgmoneta_json_get(range, "End-LSN"), "0/00000200"), cleanup, "switch LSN changed");
+   MCTF_ASSERT(pgmoneta_json_iterator_next(iter), cleanup, "missing second range");
+   range = (struct json*)pgmoneta_value_data(iter->value);
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_get(range, "Timeline"), 2, cleanup, "second timeline changed");
+   MCTF_ASSERT(pgmoneta_compare_string((char*)pgmoneta_json_get(range, "Start-LSN"), "0/00000200"), cleanup, "switch LSN changed");
+cleanup:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   unlink(history);
+   pgmoneta_json_iterator_destroy(iter);
+   pgmoneta_json_destroy(ranges);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 MCTF_TEST_NEGATIVE(test_relink_copy_failure)
 {
    char base_dir[MAX_PATH] = {0};
@@ -1432,5 +1481,143 @@ cleanup:
       pgmoneta_test_config_restore();
    }
    pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_manifest_add_file)
+{
+   struct json* files = NULL;
+   struct json* references = NULL;
+   struct json* file = NULL;
+   struct json* borrowed = NULL;
+   struct csv_writer* writer = NULL;
+   FILE* input = NULL;
+   char path[MAX_PATH];
+   char line[64];
+
+   pgmoneta_test_setup();
+   snprintf(path, sizeof(path), "%s/manifest_add_%d.csv", pgmoneta_get_tmpdir(), getpid());
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&files), 0, cleanup, "files allocation failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&references), 0, cleanup, "references allocation failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&file), 0, cleanup, "file allocation failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_put(file, MANIFEST_FILE_KEY_PATH, (uintptr_t)"base/1/file", ValueString), 0, cleanup, "path insertion failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_put(file, MANIFEST_FILE_KEY_CHECKSUM, (uintptr_t)"checksum", ValueString), 0, cleanup, "checksum insertion failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_csv_writer_init(path, &writer), 0, cleanup, "writer failed");
+   borrowed = file;
+   MCTF_ASSERT_INT_EQ(pgmoneta_manifest_add_file(files, file, writer, false), 0, cleanup, "owned file failed");
+   file = NULL;
+   MCTF_ASSERT_INT_EQ(pgmoneta_manifest_add_file(references, borrowed, writer, true), 0, cleanup, "referenced file failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_array_length(files), 1, cleanup, "owned file missing");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_array_length(references), 1, cleanup, "referenced file missing");
+   pgmoneta_csv_writer_destroy(writer);
+   writer = NULL;
+   input = fopen(path, "r");
+   MCTF_ASSERT_PTR_NONNULL(input, cleanup, "CSV read failed");
+   for (size_t i = 0; i < 2; i++)
+   {
+      MCTF_ASSERT_PTR_NONNULL(fgets(line, sizeof(line), input), cleanup, "CSV row missing");
+      MCTF_ASSERT(pgmoneta_compare_string(line, "base/1/file,checksum\n"), cleanup, "CSV row changed");
+   }
+cleanup:
+   if (input != NULL)
+   {
+      fclose(input);
+   }
+   if (writer != NULL)
+   {
+      pgmoneta_csv_writer_destroy(writer);
+   }
+   unlink(path);
+   pgmoneta_json_destroy(file);
+   pgmoneta_json_destroy(references);
+   pgmoneta_json_destroy(files);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_manifest_wal_ranges_missing_history)
+{
+   struct json* ranges = NULL;
+
+   pgmoneta_test_setup();
+   MCTF_ASSERT_INT_EQ(pgmoneta_manifest_build_wal_ranges("0/100", "0/300", 1, 2, NULL, &ranges), 1, cleanup, "missing history accepted");
+   MCTF_ASSERT_PTR_NULL(ranges, cleanup, "failed range was published");
+cleanup:
+   pgmoneta_json_destroy(ranges);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_manifest_import_special_filenames)
+{
+   char* names[] = {"base/1/plain", "base/1/comma,name", "base/1/quote\"name", "base/1/comma,quote\"name", "base/1/back\\slash"};
+   struct json* manifest = NULL;
+   struct json* parsed = NULL;
+   struct json* ranges = NULL;
+   struct json_iterator* iter = NULL;
+   struct json* files = NULL;
+   struct json* file = NULL;
+   struct csv_writer* writer = NULL;
+   struct csv_reader* reader = NULL;
+   char** columns = NULL;
+   int count = 0;
+   int result;
+   char path[MAX_PATH];
+   char json_path[MAX_PATH];
+
+   snprintf(path, sizeof(path), "%s/manifest_special_%d.csv", pgmoneta_get_tmpdir(), getpid());
+   snprintf(json_path, sizeof(json_path), "%s/manifest_special_%d.json", pgmoneta_get_tmpdir(), getpid());
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&files), 0, cleanup, "files allocation failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_csv_writer_init(path, &writer), 0, cleanup, "writer init failed");
+   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&file), 0, cleanup, "file allocation failed");
+      MCTF_ASSERT_INT_EQ(pgmoneta_json_put(file, MANIFEST_FILE_KEY_PATH, (uintptr_t)names[i], ValueString), 0, cleanup, "path insertion failed");
+      MCTF_ASSERT_INT_EQ(pgmoneta_json_put(file, MANIFEST_FILE_KEY_CHECKSUM, (uintptr_t)"checksum", ValueString), 0, cleanup, "checksum insertion failed");
+      pgmoneta_json_put(file, MANIFEST_FILE_KEY_SIZE, 0, ValueUInt64);
+      pgmoneta_json_put(file, MANIFEST_FILE_KEY_LAST_MODIFIED, (uintptr_t)"2026-01-01 00:00:00 GMT", ValueString);
+      pgmoneta_json_put(file, MANIFEST_FILE_KEY_CHECKSUM_ALGORITHM, (uintptr_t)"SHA512", ValueString);
+      MCTF_ASSERT_INT_EQ(pgmoneta_manifest_add_file(files, file, writer, false), 0, cleanup, "manifest insertion failed");
+      file = NULL;
+   }
+   result = pgmoneta_csv_writer_destroy(writer);
+   writer = NULL;
+   MCTF_ASSERT_INT_EQ(result, 0, cleanup, "writer close failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_csv_reader_init(path, &reader), 0, cleanup, "reader init failed");
+   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+   {
+      MCTF_ASSERT(pgmoneta_csv_next_row(reader, &count, &columns), cleanup, "CSV row missing");
+      MCTF_ASSERT_INT_EQ(count, 2, cleanup, "CSV column count changed");
+      MCTF_ASSERT_STR_EQ(columns[0], names[i], cleanup, "CSV filename changed");
+      MCTF_ASSERT_STR_EQ(columns[1], "checksum", cleanup, "CSV checksum changed");
+      free(columns);
+      columns = NULL;
+   }
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&manifest), 0, cleanup, "manifest allocation failed");
+   pgmoneta_json_put(manifest, MANIFEST_KEY_VERSION, 1, ValueInt32);
+   pgmoneta_json_put(manifest, MANIFEST_KEY_FILES, (uintptr_t)files, ValueJSONRef);
+   MCTF_ASSERT_INT_EQ(pgmoneta_manifest_build_wal_ranges("0/100", "0/200", 1, 1, NULL, &ranges), 0, cleanup, "WAL ranges failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_put(manifest, MANIFEST_KEY_WAL_RANGES, (uintptr_t)ranges, ValueJSON), 0, cleanup, "range insertion failed");
+   ranges = NULL;
+   MCTF_ASSERT_INT_EQ(pgmoneta_write_postgresql_manifest(manifest, json_path), 0, cleanup, "manifest write failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_read_file(json_path, &parsed), 0, cleanup, "manifest JSON invalid");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_iterator_create((struct json*)pgmoneta_json_get(parsed, MANIFEST_KEY_FILES), &iter), 0, cleanup, "iterator failed");
+   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+   {
+      MCTF_ASSERT(pgmoneta_json_iterator_next(iter), cleanup, "JSON file entry missing");
+      MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get((struct json*)pgmoneta_value_data(iter->value), MANIFEST_FILE_KEY_PATH), names[i], cleanup, "JSON filename changed");
+   }
+cleanup:
+   pgmoneta_json_iterator_destroy(iter);
+   pgmoneta_json_destroy(parsed);
+   pgmoneta_json_destroy(manifest);
+   pgmoneta_json_destroy(ranges);
+   unlink(json_path);
+   free(columns);
+   pgmoneta_csv_reader_destroy(reader);
+   pgmoneta_csv_writer_destroy(writer);
+   pgmoneta_json_destroy(file);
+   pgmoneta_json_destroy(files);
+   unlink(path);
    MCTF_FINISH();
 }

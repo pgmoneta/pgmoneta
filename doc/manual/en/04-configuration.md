@@ -305,7 +305,7 @@ extra = /tmp/myfile1, /tmp/myfile2, /tmp/mydir1, /tmp/mydir2
 | Property | Default | Unit | Required | Description |
 | :------- | :------ | :--- | :------- | :---------- |
 | source_password | | String | No | The master password to the source backups. |
-| source_tool | | String | No | The source backup tool to migrate from (`pgbackrest`). |
+| source_tool | | String | No | The source backup tool to migrate from (`pgbackrest` or `wal-g`). |
 | source_data_dir | | String | No | The source root backup data archive directory. |
 | source_wal_dir | | String | No | The direct source root WAL segments archive directory. For PgBackRest this is the archive directory of the server you are migrating to. |
 
