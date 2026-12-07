@@ -361,13 +361,13 @@ source_password
   The master password to the source backups.
 
 source_tool
-  The source backup tool to migrate from (``pgbackrest``).
+  The source backup tool to migrate from (``pgbackrest`` or ``barman``).
 
 source_data_dir
-  The source root backup data archive directory.
+  The source root backup data archive directory. For Barman this is the ``base`` directory of the server.
 
 source_wal_dir
-  The direct source root WAL segments archive directory. For PgBackRest this is the archive directory of the server you are migrating to.   
+  The direct source root WAL segments archive directory. For PgBackRest this is the archive directory of the server you are migrating to. For Barman this is the ``wals`` directory of the server.
 
 REPORTING BUGS
 ==============

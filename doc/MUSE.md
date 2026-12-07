@@ -1,6 +1,6 @@
 # pgmoneta-muse (beta)
 
-pgmoneta-muse is pgmoneta's backup migrator. It currently supports migrating backups and WAL segments from pgbackrest.
+pgmoneta-muse is pgmoneta's backup migrator. It currently supports migrating backups and WAL segments from pgbackrest and Barman.
 
 ## Migration from pgbackrest
 pgmoneta-muse currently supports migrating file level incremental backups and full backups to pgmoneta. 
@@ -45,4 +45,40 @@ source_password=zWaf6XtpjIVZC5444yXB+cgFDFl7MxGlgkZSaoPvTGirhPygu4jOKOXf9LO4vjfO
 source_tool = pgbackrest
 source_data_dir = /home/haoranzhang/workspace/pgbackrest_repo
 source_wal_dir = /home/haoranzhang/workspace/pgbackrest_repo/18-1
+```
+
+## Migration from Barman
+pgmoneta-muse migrates Barman full backups and PostgreSQL 17 block level incremental backups to pgmoneta. An incremental backup is migrated together with all its parents, and becomes an incremental backup in pgmoneta.
+
+### Supported
+- `backup_method = postgres` in plain format, or in tar format with gzip, lz4 or zstd compression
+- `backup_method = rsync`
+- WAL that is uncompressed or compressed with gzip, bzip2, zstd or lz4
+
+### Not supported
+- Encrypted backups and WAL
+- Tablespaces
+- WAL compressed with xz, snappy or a custom compression
+- Backups that are not in `DONE` status
+
+### Usage
+Point `source_data_dir` to the `base` directory of the Barman server and `source_wal_dir` to its `wals` directory, and use the Barman backup ID with `-b`. pgmoneta-muse reads the `backup.info` of a backup from `base/<backup_id>/` or from `meta/` next to `base`, where newer Barman versions keep it.
+
+```
+pgmoneta-muse -s primary -b 20260621T223831 -c ~/workspace/pgmoneta.conf
+```
+
+```
+[pgmoneta]
+log_type = file
+log_level = info
+log_path = /tmp/pgmoneta_muse.log
+base_dir = /home/pgmoneta/backup
+compression = zstd
+encryption = none
+
+[muse]
+source_tool = barman
+source_data_dir = /var/lib/barman/pg/base
+source_wal_dir = /var/lib/barman/pg/wals
 ```
