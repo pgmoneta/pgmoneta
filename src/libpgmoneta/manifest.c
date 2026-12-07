@@ -39,11 +39,23 @@
 #include <workers.h>
 
 /* system */
+#include <ctype.h>
 #include <dirent.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+
+struct timeline_history
+{
+   uint32_t tli;
+   // max lsn is FFFFFFFF/FFFFFFFF which takes 17 bytes
+   char lsn[18];
+};
+
+static int read_history(char* history_path, struct deque** switch_points);
+static int timeline_history_create(struct timeline_history** entry);
+static int wal_range_create(uint32_t tli, char* start_lsn, char* stop_lsn, struct json** range);
 
 static void
 build_deque(struct deque* deque, struct csv_reader* reader, char** f);
@@ -981,4 +993,234 @@ pgmoneta_manifest_write_directory_entries(struct csv_writer* writer, char* base,
    closedir(dir);
 
    return 0;
+}
+
+int
+pgmoneta_manifest_build_wal_ranges(char* lsn_start, char* lsn_stop, uint32_t start_tli, uint32_t stop_tli, char* history_path, struct json** wal_ranges)
+{
+   struct json* ranges = NULL;
+   struct json* range = NULL;
+   char* cur_lsn = NULL;
+   struct deque* switch_points = NULL;
+   struct timeline_history* entry = NULL;
+   struct deque_iterator* iter = NULL;
+
+   if (wal_ranges == NULL)
+   {
+      return 1;
+   }
+   *wal_ranges = NULL;
+   if (lsn_start == NULL || lsn_stop == NULL || start_tli == 0 || start_tli > stop_tli)
+   {
+      return 1;
+   }
+   if (pgmoneta_json_create(&ranges))
+   {
+      goto error;
+   }
+
+   if (start_tli != stop_tli)
+   {
+      if (history_path == NULL || !pgmoneta_exists(history_path))
+      {
+         pgmoneta_log_error("Failed to find the corresponding history to build WAL ranges at %s", history_path);
+         goto error;
+      }
+      if (read_history(history_path, &switch_points))
+      {
+         pgmoneta_log_error("Failed to read history at %s", history_path);
+         goto error;
+      }
+
+      if (pgmoneta_deque_iterator_create(switch_points, &iter))
+      {
+         pgmoneta_log_error("Failed to create deque iterator for switch points");
+         goto error;
+      }
+
+      cur_lsn = lsn_start;
+      while (pgmoneta_deque_iterator_next(iter))
+      {
+         entry = (struct timeline_history*)pgmoneta_value_data(iter->value);
+         if (entry->tli < start_tli)
+         {
+            continue;
+         }
+         if (wal_range_create(entry->tli, cur_lsn, entry->lsn, &range))
+         {
+            pgmoneta_log_error("Failed to create WAL range");
+            goto error;
+         }
+         if (pgmoneta_json_append(ranges, (uintptr_t)range, ValueJSON))
+         {
+            goto error;
+         }
+         range = NULL;
+         cur_lsn = entry->lsn;
+      }
+      if (wal_range_create(stop_tli, cur_lsn, lsn_stop, &range))
+      {
+         pgmoneta_log_error("Failed to create WAL range");
+         goto error;
+      }
+      if (pgmoneta_json_append(ranges, (uintptr_t)range, ValueJSON))
+      {
+         goto error;
+      }
+      range = NULL;
+   }
+   else
+   {
+      if (wal_range_create(start_tli, lsn_start, lsn_stop, &range))
+      {
+         pgmoneta_log_error("Failed to create WAL range");
+         goto error;
+      }
+      if (pgmoneta_json_append(ranges, (uintptr_t)range, ValueJSON))
+      {
+         goto error;
+      }
+   }
+
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(switch_points);
+   *wal_ranges = ranges;
+   return 0;
+error:
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(switch_points);
+   pgmoneta_json_destroy(range);
+   pgmoneta_json_destroy(ranges);
+   return 1;
+}
+
+static int
+read_history(char* history_path, struct deque** switch_points)
+{
+   struct deque* sp = NULL;
+   FILE* file = NULL;
+   char line[1024];
+   char* ptr = NULL;
+   uint32_t timeline;
+   uint32_t high;
+   uint32_t low;
+   struct timeline_history* entry = NULL;
+
+   *switch_points = NULL;
+   if (pgmoneta_deque_create(false, &sp))
+   {
+      goto error;
+   }
+   if (pgmoneta_fopen_secure(history_path, "r", &file))
+   {
+      pgmoneta_log_error("Failed to read history file %s", history_path);
+      goto error;
+   }
+
+   while (fgets(line, sizeof(line), file) != NULL)
+   {
+      ptr = line;
+      while (isspace((unsigned char)(*ptr)))
+      {
+         ptr++;
+      }
+
+      if (*ptr == '#' || *ptr == '\0')
+      {
+         continue;
+      }
+      if (sscanf(ptr, "%u\t%X/%08X", &timeline, &high, &low) != 3)
+      {
+         pgmoneta_log_error("Failed to parse line %s", ptr);
+         goto error;
+      }
+      if (timeline_history_create(&entry))
+      {
+         pgmoneta_log_error("Failed to create timeline history entry");
+         goto error;
+      }
+      entry->tli = timeline;
+      snprintf(entry->lsn, sizeof(entry->lsn), "%X/%08X", high, low);
+      if (pgmoneta_deque_add(sp, NULL, (uintptr_t)entry, ValueMem))
+      {
+         free(entry);
+         goto error;
+      }
+   }
+
+   if (ferror(file))
+   {
+      goto error;
+   }
+   fclose(file);
+   *switch_points = sp;
+   return 0;
+error:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   pgmoneta_deque_destroy(sp);
+   return 1;
+}
+
+static int
+timeline_history_create(struct timeline_history** entry)
+{
+   struct timeline_history* e = NULL;
+   e = malloc(sizeof(struct timeline_history));
+   if (e == NULL)
+   {
+      return 1;
+   }
+   memset(e, 0, sizeof(struct timeline_history));
+   *entry = e;
+
+   return 0;
+}
+
+static int
+wal_range_create(uint32_t tli, char* start_lsn, char* stop_lsn, struct json** range)
+{
+   struct json* r = NULL;
+   *range = NULL;
+   if (pgmoneta_json_create(&r))
+   {
+      pgmoneta_log_error("Failed to create range json");
+      goto error;
+   }
+   if (pgmoneta_json_put(r, "Timeline", (uintptr_t)tli, ValueUInt32))
+   {
+      pgmoneta_log_error("Failed to put timeline");
+      goto error;
+   }
+   if (pgmoneta_json_put(r, "Start-LSN", (uintptr_t)start_lsn, ValueString))
+   {
+      pgmoneta_log_error("Failed to put start LSN");
+      goto error;
+   }
+   if (pgmoneta_json_put(r, "End-LSN", (uintptr_t)stop_lsn, ValueString))
+   {
+      pgmoneta_log_error("Failed to put end LSN");
+      goto error;
+   }
+   *range = r;
+   return 0;
+error:
+   pgmoneta_json_destroy(r);
+   return 1;
+}
+
+int
+pgmoneta_manifest_add_file(struct json* files, struct json* file, struct csv_writer* writer, bool reference)
+{
+   char* columns[MANIFEST_COLUMN_COUNT];
+
+   columns[MANIFEST_PATH_INDEX] = (char*)pgmoneta_json_get(file, MANIFEST_FILE_KEY_PATH);
+   columns[MANIFEST_CHECKSUM_INDEX] = (char*)pgmoneta_json_get(file, MANIFEST_FILE_KEY_CHECKSUM);
+   if (pgmoneta_csv_write(writer, MANIFEST_COLUMN_COUNT, columns))
+   {
+      return 1;
+   }
+   return pgmoneta_json_append(files, (uintptr_t)file, reference ? ValueJSONRef : ValueJSON);
 }

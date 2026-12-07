@@ -107,46 +107,93 @@ error:
 }
 
 int
-pgmoneta_untar(char* src, char* dst)
+pgmoneta_untar(char* src, char* dst, struct tar_options* options)
 {
    struct archive* a = NULL;
    struct archive_entry* entry = NULL;
    la_int64_t entry_size = 0;
    uint64_t extracted_size = 0;
    unsigned long free_space = 0;
+   char dst_file_path[MAX_PATH];
+   char* destination = NULL;
+   const char* entry_path = NULL;
+   int status;
+   int length;
+   int flags = 0;
 
    if (src == NULL || dst == NULL)
    {
       goto error;
    }
 
-   a = archive_read_new();
-   archive_read_support_format_tar(a);
+   destination = options != NULL ? realpath(dst, NULL) : strdup(dst);
+   if (destination == NULL)
+   {
+      goto error;
+   }
 
+   a = archive_read_new();
+   if (a == NULL || archive_read_support_format_tar(a) != ARCHIVE_OK)
+   {
+      goto error;
+   }
+   if (options != NULL)
+   {
+      if (options->compression == COMPRESSION_CLIENT_LZ4 && archive_read_support_filter_lz4(a) != ARCHIVE_OK)
+      {
+         goto error;
+      }
+      if (options->compression == COMPRESSION_CLIENT_ZSTD && archive_read_support_filter_zstd(a) != ARCHIVE_OK)
+      {
+         goto error;
+      }
+   }
    if (archive_read_open_filename(a, src, 10240) != ARCHIVE_OK)
    {
       pgmoneta_log_error("Failed to open the tar file for reading");
       goto error;
    }
 
-   while (archive_read_next_header(a, &entry) == ARCHIVE_OK)
+   while ((status = archive_read_next_header(a, &entry)) == ARCHIVE_OK)
    {
       entry_size = archive_entry_size(entry);
-      if (entry_size > 0)
+      if (entry_size < 0 || extracted_size > UINT64_MAX - (uint64_t)entry_size)
       {
-         if (extracted_size > UINT64_MAX - (uint64_t)entry_size)
+         goto error;
+      }
+      extracted_size += (uint64_t)entry_size;
+      if (options != NULL)
+      {
+         if (options->extracted_size > options->limit ||
+             extracted_size > options->limit - options->extracted_size)
          {
-            pgmoneta_log_error("Extracted TAR size overflow for file: %s", src);
             goto error;
          }
-         extracted_size += (uint64_t)entry_size;
+         if (archive_entry_filetype(entry) != AE_IFREG && archive_entry_filetype(entry) != AE_IFDIR)
+         {
+            goto error;
+         }
+         if (archive_entry_hardlink(entry) != NULL)
+         {
+            goto error;
+         }
       }
    }
-
-   archive_read_close(a);
+   if (status != ARCHIVE_EOF)
+   {
+      goto error;
+   }
    archive_read_free(a);
    a = NULL;
 
+   if (options != NULL)
+   {
+      if (extracted_size == 0 || options->files == NULL)
+      {
+         goto error;
+      }
+      flags = ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_SYMLINKS | ARCHIVE_EXTRACT_NO_OVERWRITE;
+   }
    free_space = pgmoneta_free_space(dst);
    if (extracted_size > 0 && (free_space == 0 || extracted_size > (uint64_t)free_space))
    {
@@ -155,45 +202,78 @@ pgmoneta_untar(char* src, char* dst)
    }
 
    a = archive_read_new();
-   archive_read_support_format_tar(a);
-
+   if (a == NULL || archive_read_support_format_tar(a) != ARCHIVE_OK)
+   {
+      goto error;
+   }
+   if (options != NULL)
+   {
+      if (options->compression == COMPRESSION_CLIENT_LZ4 && archive_read_support_filter_lz4(a) != ARCHIVE_OK)
+      {
+         goto error;
+      }
+      if (options->compression == COMPRESSION_CLIENT_ZSTD && archive_read_support_filter_zstd(a) != ARCHIVE_OK)
+      {
+         goto error;
+      }
+   }
    if (archive_read_open_filename(a, src, 10240) != ARCHIVE_OK)
    {
-      pgmoneta_log_error("Failed to open the tar file for reading");
       goto error;
    }
 
-   while (archive_read_next_header(a, &entry) == ARCHIVE_OK)
+   while ((status = archive_read_next_header(a, &entry)) == ARCHIVE_OK)
    {
-      char dst_file_path[MAX_PATH];
-      char* entry_path = (char*)archive_entry_pathname(entry);
-
-      memset(dst_file_path, 0, sizeof(dst_file_path));
-      if (pgmoneta_ends_with(dst, "/"))
+      entry_path = archive_entry_pathname(entry);
+      if (entry_path == NULL)
       {
-         pgmoneta_snprintf(dst_file_path, sizeof(dst_file_path), "%s%s", dst, entry_path);
+         goto error;
       }
-      else
+      while (options != NULL && (entry_path[0] == '/' || pgmoneta_starts_with((char*)entry_path, "./")))
       {
-         pgmoneta_snprintf(dst_file_path, sizeof(dst_file_path), "%s/%s", dst, entry_path);
+         entry_path += entry_path[0] == '/' ? 1 : 2;
       }
-
+      if (options != NULL && (strstr(entry_path, "//") != NULL || strstr(entry_path, "/./") != NULL ||
+                              pgmoneta_ends_with((char*)entry_path, "/.")))
+      {
+         goto error;
+      }
+      if (options != NULL && archive_entry_filetype(entry) == AE_IFREG)
+      {
+         if (pgmoneta_art_contains_key(options->files, (char*)entry_path) ||
+             pgmoneta_art_insert(options->files, (char*)entry_path, (uintptr_t)true, ValueBool))
+         {
+            goto error;
+         }
+      }
+      length = snprintf(dst_file_path, sizeof(dst_file_path), "%s/%s", destination, entry_path);
+      if (length < 0 || (size_t)length >= sizeof(dst_file_path))
+      {
+         goto error;
+      }
       archive_entry_set_pathname(entry, dst_file_path);
-      if (archive_read_extract(a, entry, 0) != ARCHIVE_OK)
+      if (archive_read_extract(a, entry, flags) != ARCHIVE_OK)
       {
          pgmoneta_log_error("Failed to extract entry: %s", archive_error_string(a));
          goto error;
       }
    }
-
-   archive_read_close(a);
+   if (status != ARCHIVE_EOF || archive_read_close(a) != ARCHIVE_OK)
+   {
+      goto error;
+   }
    archive_read_free(a);
+   if (options != NULL)
+   {
+      options->extracted_size += extracted_size;
+   }
+   free(destination);
    return 0;
 
 error:
+   free(destination);
    if (a != NULL)
    {
-      archive_read_close(a);
       archive_read_free(a);
    }
    return 1;

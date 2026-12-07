@@ -30,6 +30,8 @@
 #include <pgmoneta.h>
 #include <compression.h>
 #include <extraction.h>
+#include <lz4_compression.h>
+#include <unistd.h>
 #include <files.h>
 #include <logging.h>
 #include <stream.h>
@@ -42,6 +44,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+struct bounded_vfile
+{
+   struct vfile super;
+   struct vfile* destination;
+   uint64_t written;
+   uint64_t limit;
+};
+static int bounded_vfile_write(struct vfile* vfile, void* buffer, size_t size, bool last_chunk);
+static int bounded_vfile_close(struct vfile* vfile);
+static struct vfile* bounded_vfile_create(struct vfile* destination, uint64_t limit);
 
 static uint32_t
 normalize_file_type(uint32_t type)
@@ -376,7 +389,7 @@ extract_archive_to_directory(char* file_path, uint32_t type, struct deque* failu
       goto error;
    }
 
-   if (pgmoneta_untar(archive_path, destination))
+   if (pgmoneta_untar(archive_path, destination, NULL))
    {
       goto error;
    }
@@ -469,4 +482,125 @@ error:
    free(from);
    free(to);
    return 1;
+}
+
+static int
+bounded_vfile_write(struct vfile* vfile, void* buffer, size_t size, bool last_chunk)
+{
+   struct bounded_vfile* bounded = (struct bounded_vfile*)vfile;
+   if (!bounded || !bounded->destination)
+   {
+      return 1;
+   }
+   if (bounded->written > bounded->limit || size > bounded->limit - bounded->written)
+   {
+      return 1;
+   }
+   if (bounded->destination->write(bounded->destination, buffer, size, last_chunk))
+   {
+      return 1;
+   }
+   bounded->written += size;
+   return 0;
+}
+
+static int
+bounded_vfile_close(struct vfile* vfile)
+{
+   struct bounded_vfile* bounded = (struct bounded_vfile*)vfile;
+   int result = 0;
+   if (bounded && bounded->destination)
+   {
+      result = bounded->destination->close(bounded->destination);
+      free(bounded->destination);
+      bounded->destination = NULL;
+   }
+   return result;
+}
+
+static struct vfile*
+bounded_vfile_create(struct vfile* destination, uint64_t limit)
+{
+   struct bounded_vfile* bounded = calloc(1, sizeof(struct bounded_vfile));
+   if (!bounded)
+   {
+      return NULL;
+   }
+   bounded->super.type = destination->type;
+   memcpy(bounded->super.name, destination->name, sizeof(bounded->super.name));
+   bounded->super.write = bounded_vfile_write;
+   bounded->super.close = bounded_vfile_close;
+   bounded->destination = destination;
+   bounded->limit = limit;
+   return (struct vfile*)bounded;
+}
+
+int
+pgmoneta_extract_file_bounded(char* source, char* destination, int compression, uint64_t output_limit)
+{
+   struct vfile* reader = NULL;
+   struct vfile* writer = NULL;
+   struct vfile* bounded_writer = NULL;
+   struct streamer* streamer = NULL;
+   char buffer[32768];
+   size_t size;
+   bool last_chunk = false;
+   int type = COMPRESSION_NONE;
+   int result = 1;
+
+   if (compression == COMPRESSION_CLIENT_LZ4)
+   {
+      type = COMPRESSION_SERVER_LZ4;
+   }
+   else if (compression == COMPRESSION_CLIENT_ZSTD)
+   {
+      type = COMPRESSION_SERVER_ZSTD;
+   }
+   if (type == COMPRESSION_NONE || pgmoneta_vfile_create_local(source, "r", &reader))
+   {
+      goto done;
+   }
+   if (pgmoneta_vfile_create_local(destination, "wb", &writer) || pgmoneta_streamer_create(STREAMER_MODE_RESTORE, ENCRYPTION_NONE, type, &streamer))
+   {
+      goto done;
+   }
+   bounded_writer = bounded_vfile_create(writer, output_limit);
+   if (!bounded_writer)
+   {
+      goto done;
+   }
+   writer = NULL;
+   if (type == COMPRESSION_SERVER_LZ4)
+   {
+      pgmoneta_compressor_destroy(streamer->compressor);
+      streamer->compressor = NULL;
+      if (pgmoneta_lz4_frame_decompressor_create(&streamer->compressor))
+      {
+         goto done;
+      }
+   }
+   if (pgmoneta_streamer_add_destination(streamer, bounded_writer))
+   {
+      goto done;
+   }
+   bounded_writer = NULL;
+   while (!last_chunk)
+   {
+      if (reader->read(reader, buffer, sizeof(buffer), &size, &last_chunk) ||
+          pgmoneta_streamer_write(streamer, buffer, size, last_chunk))
+      {
+         goto done;
+      }
+   }
+   result = 0;
+done:
+   pgmoneta_vfile_destroy(reader);
+   pgmoneta_vfile_destroy(writer);
+   pgmoneta_vfile_destroy(bounded_writer);
+   pgmoneta_streamer_destroy(streamer);
+   if (result)
+   {
+      unlink(destination);
+   }
+   return result;
 }
