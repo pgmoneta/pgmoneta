@@ -181,7 +181,7 @@ jobs:
             libssh libssh-devel libatomic \
             python3-docutils bzip2 bzip2-devel \
             libarchive libarchive-devel libyaml-devel \
-            check check-devel llvm \
+            llvm \
             libasan libubsan \
             net-tools procps-ng ncurses-devel \
             util-linux sudo which zstd \
@@ -292,7 +292,6 @@ jobs:
             bzip2 \
             zstd \
             lz4 \
-            check \
             docutils \
             pandoc \
             postgresql${POSTGRESQL_VERSION}
@@ -359,7 +358,7 @@ jobs:
             libzstd-dev liblz4-dev \
             libssh-dev libbz2-dev \
             libarchive-dev libyaml-dev \
-            libncurses-dev check \
+            libncurses-dev \
             python3-docutils
 
       - name: Install PostgreSQL ${{ env.PG_VERSION }}
@@ -387,7 +386,7 @@ jobs:
           mkdir build && cd build
           cmake -DCMAKE_BUILD_TYPE=Debug -DDOCS=FALSE ..
           make -j$(nproc)
-          test -x test/pgmoneta-test || { echo "pgmoneta-test was not built (is 'check' installed?)"; exit 1; }
+          test -x test/pgmoneta-test || { echo "pgmoneta-test was not built"; exit 1; }
 
       - name: Set up PostgreSQL
         run: |
