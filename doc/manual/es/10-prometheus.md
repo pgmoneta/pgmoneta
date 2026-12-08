@@ -318,7 +318,7 @@ Indica si PostgreSQL está operando en modo FIPS.
 
 **El método de detección varía según la versión de PostgreSQL:**
 
-**PostgreSQL 14-17:**
+**PostgreSQL 15-17:**
 - Utiliza `pgmoneta_ext_fips()` de la extensión pgmoneta\_ext
 - Requiere que pgmoneta\_ext esté instalada (opcional; devuelve 0 si no está instalada)
 - Verifica el OpenSSL interno del backend de PostgreSQL (compatible con OpenSSL 1.1 y 3.0)

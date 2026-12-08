@@ -246,23 +246,9 @@ error:
 
 MCTF_TEST(test_pgmoneta_server_zstd_backup_restore)
 {
-   char* pg_version_str = NULL;
-   int pg_version = 0;
    struct main_configuration* config = NULL;
 
    pgmoneta_test_setup();
-
-   /* wal_compression = zstd was introduced in PostgreSQL 15. */
-   pg_version_str = getenv("TEST_PG_VERSION");
-   if (pg_version_str != NULL && strlen(pg_version_str) > 0)
-   {
-      pg_version = atoi(pg_version_str);
-   }
-   if (pg_version < 15)
-   {
-      MCTF_SKIP("server-zstd WAL compression requires PostgreSQL 15+; TEST_PG_VERSION=%s",
-                pg_version_str != NULL ? pg_version_str : "(unset)");
-   }
 
    config = (struct main_configuration*)shmem;
 
@@ -334,11 +320,6 @@ MCTF_TEST(test_pgmoneta_server_lz4_backup_restore)
 {
    pgmoneta_test_setup();
 
-   if (test_pg_version() < 15)
-   {
-      MCTF_SKIP("server-side backup compression requires PostgreSQL 15+");
-   }
-
    MCTF_ASSERT(server_lz4_backup_restore("\ncompression = server-lz4\n", false) == 0,
                cleanup, "backup and restore with server-lz4 failed");
 
@@ -350,11 +331,6 @@ cleanup:
 MCTF_TEST(test_pgmoneta_server_lz4_aes_backup_restore)
 {
    pgmoneta_test_setup();
-
-   if (test_pg_version() < 15)
-   {
-      MCTF_SKIP("server-side backup compression requires PostgreSQL 15+");
-   }
 
    MCTF_ASSERT(server_lz4_backup_restore("\ncompression = server-lz4\nencryption = aes\n", false) == 0,
                cleanup, "backup and restore with server-lz4 and aes failed");
@@ -371,7 +347,7 @@ MCTF_TEST(test_pgmoneta_server_lz4_incremental_backup_restore)
 
    pgmoneta_test_setup();
 
-   /* PostgreSQL 14-16 incrementals are read through pgmoneta_ext, not received as a server archive */
+   /* PostgreSQL 15-16 incrementals are read through pgmoneta_ext, not received as a server archive */
    if (test_pg_version() < 17)
    {
       MCTF_SKIP("server-side incremental archives require PostgreSQL 17+");
@@ -409,8 +385,6 @@ cleanup:
 
 MCTF_TEST(test_not_double_compression_full_backup)
 {
-   char* pg_version_str = NULL;
-   int pg_version = 0;
    struct main_configuration* config = NULL;
    struct json* response = NULL;
    struct json* b0 = NULL;
@@ -418,18 +392,6 @@ MCTF_TEST(test_not_double_compression_full_backup)
    char* data_dir = NULL;
 
    pgmoneta_test_setup();
-
-   /* wal_compression = zstd was introduced in PostgreSQL 15. */
-   pg_version_str = getenv("TEST_PG_VERSION");
-   if (pg_version_str != NULL && strlen(pg_version_str) > 0)
-   {
-      pg_version = atoi(pg_version_str);
-   }
-   if (pg_version < 15)
-   {
-      MCTF_SKIP("server-zstd WAL compression requires PostgreSQL 15+; TEST_PG_VERSION=%s",
-                pg_version_str != NULL ? pg_version_str : "(unset)");
-   }
 
    config = (struct main_configuration*)shmem;
 
@@ -476,8 +438,6 @@ cleanup:
 
 MCTF_TEST(test_not_double_compression_incremental_backup)
 {
-   char* pg_version_str = NULL;
-   int pg_version = 0;
    struct main_configuration* config = NULL;
    struct json* response = NULL;
    struct json* b1 = NULL;
@@ -485,18 +445,6 @@ MCTF_TEST(test_not_double_compression_incremental_backup)
    char* data_dir = NULL;
 
    pgmoneta_test_setup();
-
-   /* wal_compression = zstd was introduced in PostgreSQL 15. */
-   pg_version_str = getenv("TEST_PG_VERSION");
-   if (pg_version_str != NULL && strlen(pg_version_str) > 0)
-   {
-      pg_version = atoi(pg_version_str);
-   }
-   if (pg_version < 15)
-   {
-      MCTF_SKIP("server-zstd WAL compression requires PostgreSQL 15+; TEST_PG_VERSION=%s",
-                pg_version_str != NULL ? pg_version_str : "(unset)");
-   }
 
    config = (struct main_configuration*)shmem;
 
@@ -544,24 +492,10 @@ cleanup:
 
 MCTF_TEST(test_not_double_compression_wal_files)
 {
-   char* pg_version_str = NULL;
-   int pg_version = 0;
    struct main_configuration* config = NULL;
    char* wal_dir = NULL;
 
    pgmoneta_test_setup();
-
-   /* wal_compression = zstd was introduced in PostgreSQL 15. */
-   pg_version_str = getenv("TEST_PG_VERSION");
-   if (pg_version_str != NULL && strlen(pg_version_str) > 0)
-   {
-      pg_version = atoi(pg_version_str);
-   }
-   if (pg_version < 15)
-   {
-      MCTF_SKIP("server-zstd WAL compression requires PostgreSQL 15+; TEST_PG_VERSION=%s",
-                pg_version_str != NULL ? pg_version_str : "(unset)");
-   }
 
    config = (struct main_configuration*)shmem;
 

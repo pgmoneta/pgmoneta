@@ -1411,9 +1411,9 @@ pgbackrest_manifest_validate(struct pgbackrest_manifest* manifest)
       pgmoneta_log_error("Expecting database system ID in the manifest");
       goto error;
    }
-   if (manifest->db_version <= 14)
+   if (manifest->db_version < POSTGRESQL_MIN_VERSION)
    {
-      pgmoneta_log_error("Backup db version is below 15: %" PRIu64, manifest->db_version);
+      pgmoneta_log_error("Backup db version is below %d: %" PRIu64, POSTGRESQL_MIN_VERSION, manifest->db_version);
       goto error;
    }
    return 0;
@@ -2600,11 +2600,6 @@ add_pg_manifest_info(struct pgbackrest_manifest* manifest, struct json* pg_manif
    if (manifest == NULL || pg_manifest == NULL)
    {
       pgmoneta_log_error("Invalid input for add_pg_manifest_info");
-      goto error;
-   }
-   if (manifest->db_version < 13)
-   {
-      pgmoneta_log_error("manifest is not supported for postgres version below 13");
       goto error;
    }
    if (manifest->db_version < 17)

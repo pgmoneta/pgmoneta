@@ -163,7 +163,7 @@ These detected values are used when calculating incremental backup file sizes,
 processing WAL pages and segments, and reconstructing files during restore.
 This avoids relying on hard-coded default page and segment sizes.
 
-## Incremental backup for PostgreSQL 14-16
+## Incremental backup for PostgreSQL 15-16
 
 ### Working
 
@@ -180,16 +180,16 @@ This section will provide a brief idea of how `pgmoneta` performs incremental ba
 * Copy all the WAL segments after and including the WAL segment in which start LSN is present
 * Generate manifest file over the incremental backup data directory
 
-Incremental backups on PostgreSQL 14-16 request an immediate (fast) checkpoint when the backup starts, the same as full backups. This means the backup does not wait for a spread checkpoint, which can take up to `checkpoint_completion_target` x `checkpoint_timeout`. The tradeoff is a burst of I/O on a busy primary at the start of the backup.
+Incremental backups on PostgreSQL 15-16 request an immediate (fast) checkpoint when the backup starts, the same as full backups. This means the backup does not wait for a spread checkpoint, which can take up to `checkpoint_completion_target` x `checkpoint_timeout`. The tradeoff is a burst of I/O on a busy primary at the start of the backup.
 
 ### Dependencies
 
-For PostgreSQL version 14-16, we rely on `pgmoneta` native block-level incremental solutions for backups. To facilitate this solution `pgmoneta` highly depends on [pgmoneta_ext](https://github.com/pgmoneta/pgmoneta_ext) extension and PostgreSQL's system administration functions. Following are the list of admin functions `pgmoneta` depends on:
+For PostgreSQL version 15-16, we rely on `pgmoneta` native block-level incremental solutions for backups. To facilitate this solution `pgmoneta` highly depends on [pgmoneta_ext](https://github.com/pgmoneta/pgmoneta_ext) extension and PostgreSQL's system administration functions. Following are the list of admin functions `pgmoneta` depends on:
 
 | Function                    | System administration function | Minimum Privilege | Parameters | Description                                            |
 |-----------------------------|---|--------|------------|--------------------------------------------------------|
-| `pgmoneta_server_backup_start`    |   pg_start_backup/pg_backup_start |    EXECUTE    | label | Returns a row with the backup start lsn |
-| `pgmoneta_server_backup_stop`    |   pg_stop_backup/pg_backup_stop |    EXECUTE    | None | Returns a row with two columns - backup stop lsn and the backup label file contents  |
+| `pgmoneta_server_backup_start`    |   pg_backup_start |    EXECUTE    | label | Returns a row with the backup start lsn |
+| `pgmoneta_server_backup_stop`    |   pg_backup_stop |    EXECUTE    | None | Returns a row with two columns - backup stop lsn and the backup label file contents  |
 
 For complete information on the server api refer [this](https://github.com/pgmoneta/pgmoneta/blob/main/doc/manual/en/80-server-api.md)
 
@@ -205,7 +205,7 @@ You can read more about these functions and their required privileges over [here
 
 ### Setup
 
-Let's assume we want to make setup for PostgreSQL 14. Make sure PostgreSQL 14 is installed on your system. Since our solution depends on `pgmoneta_ext`, build and install the extension for version 14 using the following commands:
+Let's assume we want to make setup for PostgreSQL 15. Make sure PostgreSQL 15 is installed on your system. Since our solution depends on `pgmoneta_ext`, build and install the extension for version 15 using the following commands:
 
 ```
 git clone https://github.com/pgmoneta/pgmoneta_ext
@@ -217,7 +217,7 @@ make
 sudo make install
 ```
 
-If multiple PostgreSQL versions are present modify the `PATH` variable such that binary path of version 14 appears first.
+If multiple PostgreSQL versions are present modify the `PATH` variable such that binary path of version 15 appears first.
 
 **Initialize a PostgreSQL cluster**
 
@@ -251,13 +251,12 @@ cat > init-permissions.sh << 'OUTER_EOF'
 #!/bin/bash
 
 # Check input parameters
-if [ $# -lt 2 ]; then
-    echo "Usage: $0 <connection_user_name> <postgres_version>"
+if [ $# -lt 1 ]; then
+    echo "Usage: $0 <connection_user_name>"
     exit 1
 fi
 
 CONN_USER_NAME="$1"
-PG_VERSION="$2"
 
 SCRIPT_BASE_NAME=$(basename -s .sh "$0")
 OUTPUT_SQL_FILE="${SCRIPT_BASE_NAME}.sql"
@@ -311,26 +310,15 @@ GRANT EXECUTE ON FUNCTION pgmoneta_ext_get_blocks(text, bigint[], integer) TO $C
 -- Privilege to read server files
 GRANT pg_read_server_files TO $CONN_USER_NAME;
 
--- Backup function privileges depending on version
+-- Backup function privileges
+GRANT EXECUTE ON FUNCTION pg_backup_start(text, boolean) TO $CONN_USER_NAME;
+GRANT EXECUTE ON FUNCTION pg_backup_stop(boolean) TO $CONN_USER_NAME;
 EOF
-
-# Version-based backup grants
-if [ "$PG_VERSION" -ge 15 ]; then
-  cat <<EOF >> "$OUTPUT_SQL_FILE"
-  GRANT EXECUTE ON FUNCTION pg_backup_start(text, boolean) TO $CONN_USER_NAME;
-  GRANT EXECUTE ON FUNCTION pg_backup_stop(boolean) TO $CONN_USER_NAME;
-  EOF
-else
-  cat <<EOF >> "$OUTPUT_SQL_FILE"
-  GRANT EXECUTE ON FUNCTION pg_start_backup(text, boolean, boolean) TO $CONN_USER_NAME;
-  GRANT EXECUTE ON FUNCTION pg_stop_backup(boolean, boolean) TO $CONN_USER_NAME;
-  EOF
-fi
 
 OUTER_EOF
 
 chmod 755 ./init-permissions.sh
-./init-permissions.sh repl 14
+./init-permissions.sh repl
 psql -f init-permissions.sql postgres
 ```
 

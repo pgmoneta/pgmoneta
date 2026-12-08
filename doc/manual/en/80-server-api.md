@@ -81,8 +81,7 @@ Request a binary chunk of relation file from the server. It takes as an argument
 Under the hood, this API calls `pg_read_binary_file(text, bigint, bigint, boolean)` admin function which returns the data in `bytea` format. The API is also responsible for serializing incoming `bytea` to binary.
 
 Privileges: 
-- pg_read_server_files | SUPERUSER (PostgreSQL +11)
-- SUPERUSER (otherwise)
+- pg_read_server_files | SUPERUSER
 
 Note: connection user must be granted `EXECUTE` privilege on the function `pg_read_binary_file(text, bigint, bigint, boolean)`
 
@@ -91,8 +90,7 @@ Note: connection user must be granted `EXECUTE` privilege on the function `pg_re
 Force a checkpoint into the cluster. Under the hood, it first calls `CHECKPOINT;` command and then retrieves the checkpoint LSN by executing `SELECT checkpoint_lsn, timeline_id FROM pg_control_checkpoint();`. Useful while performing backups/incremental backups.
 
 Privileges:
-- pg_checkpoint | SUPERUSER (PostgreSQL 15+)
-- SUPERUSER (PostgreSQL 13/14)
+- pg_checkpoint | SUPERUSER
 
 **pgmoneta_server_file_stat**
 
@@ -127,9 +125,9 @@ Note: connection user must be granted `EXECUTE` privilege on the function `pg_st
 Accepts a backup label as input and invokes `do_pg_backup_start()` internally, this marks the onset of a backup. It returns a LSN which represents the starting point of backup.
 
 Privileges:
-- Default (for all PostgreSQL 14+)
+- Default (all supported PostgreSQL versions)
 
-Note: connection user must be granted `EXECUTE` privilege on the function `pg_backup_start(text, boolean)` for PostgreSQL version 15+ and `pg_start_backup(text, boolean, boolean)` for PostgreSQL version < 15.
+Note: connection user must be granted `EXECUTE` privilege on the function `pg_backup_start(text, boolean)`.
 
 **pgmoneta_server_backup_stop**
 
@@ -145,6 +143,6 @@ Label file contents (returned by this API):
 - START TIME
 
 Privileges:
-- Default (for all PostgreSQL 14+)
+- Default (all supported PostgreSQL versions)
 
-Note: connection user must be granted `EXECUTE` privilege on the function `pg_backup_stop(boolean)` for PostgreSQL version 15+ and `pg_stop_backup(boolean, boolean)` for PostgreSQL version < 15.
+Note: connection user must be granted `EXECUTE` privilege on the function `pg_backup_stop(boolean)`.

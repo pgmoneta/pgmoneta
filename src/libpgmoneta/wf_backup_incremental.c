@@ -74,9 +74,9 @@ static int upload_manifest(SSL* ssl, int socket, char* path);
  */
 static int incr_backup_execute_17_plus(char* name __attribute__((unused)), struct art* nodes);
 /**
- * Handle incremental backup for PostgreSQL version 14-16
+ * Handle incremental backup for PostgreSQL version 15-16
  */
-static int incr_backup_execute_14_to_16(char* name __attribute__((unused)), struct art* nodes);
+static int incr_backup_execute_15_to_16(char* name __attribute__((unused)), struct art* nodes);
 /**
  * Get the size of the incremental file
  */
@@ -206,7 +206,7 @@ incr_backup_name(void)
 }
 
 static int
-incr_backup_execute_14_to_16(char* name __attribute__((unused)), struct art* nodes)
+incr_backup_execute_15_to_16(char* name __attribute__((unused)), struct art* nodes)
 {
    int server = -1;
    char* label = NULL;
@@ -1013,7 +1013,7 @@ incr_backup_execute_17_plus(char* name __attribute__((unused)), struct art* node
    tag = pgmoneta_append(tag, "pgmoneta_");
    tag = pgmoneta_append(tag, label);
 
-   pgmoneta_create_base_backup_message(config->common.servers[server].version, true, tag, true,
+   pgmoneta_create_base_backup_message(true, tag, true,
                                        max_rate,
                                        config->compression_type, config->compression_level,
                                        pgmoneta_is_progress_enabled(server), &basebackup_msg);
@@ -1229,7 +1229,7 @@ incr_backup_execute(char* name __attribute__((unused)), struct art* nodes)
 
    if (config->common.servers[server].version < 17)
    {
-      return incr_backup_execute_14_to_16(name, nodes);
+      return incr_backup_execute_15_to_16(name, nodes);
    }
    else
    {
