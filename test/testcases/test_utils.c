@@ -2301,6 +2301,54 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_utils_set_proc_title_strict)
+{
+#if defined(__linux__) || defined(__APPLE__)
+   struct main_configuration* config = NULL;
+   unsigned int original = UPDATE_PROCESS_TITLE_VERBOSE;
+   char area[512];
+   char* argv[2];
+   char* title = "pgmoneta: test/strict";
+   size_t length = strlen(title);
+   int nonzero = 0;
+
+   pgmoneta_test_setup();
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration is null");
+   original = config->update_process_title;
+
+   /* A command line longer than the 256 byte title buffer */
+   memset(area, 'x', sizeof(area) - 1);
+   area[sizeof(area) - 1] = '\0';
+   argv[0] = area;
+   argv[1] = NULL;
+
+   config->update_process_title = UPDATE_PROCESS_TITLE_STRICT;
+   pgmoneta_set_proc_title(1, argv, "test", "strict");
+
+   MCTF_ASSERT_STR_EQ(area, title, cleanup, "process title mismatch");
+   for (size_t i = length; i < sizeof(area); i++)
+   {
+      if (area[i] != '\0')
+      {
+         nonzero++;
+      }
+   }
+   MCTF_ASSERT_INT_EQ(nonzero, 0, cleanup, "bytes after the process title are not cleared");
+
+cleanup:
+   if (config != NULL)
+   {
+      config->update_process_title = original;
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+#else
+   MCTF_SKIP("the process title is only written over argv on Linux and macOS");
+#endif
+}
+
 MCTF_TEST(test_utils_delete_directory_null)
 {
    MCTF_ASSERT_INT_EQ(pgmoneta_delete_directory(NULL), 1, cleanup, "delete_directory(NULL) should fail safely");

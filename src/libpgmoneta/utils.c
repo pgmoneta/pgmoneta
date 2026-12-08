@@ -1151,19 +1151,20 @@ pgmoneta_set_proc_title(int argc, char** argv, char* s1, char* s2)
    // the update_process_title policy
    if (config->update_process_title == UPDATE_PROCESS_TITLE_STRICT)
    {
-      size = max_process_title_size;
+      // cut the title to the initial length, which stays the limit
+      size = MIN(strlen(title), (size_t)max_process_title_size);
    }
    else
    {
       // here we can set the title to a full description
       size = strlen(title) + 1;
+
+      // keep track of how long the title is now
+      max_process_title_size = size;
    }
 
    memcpy(*argv, title, size);
    memset(*argv + size, 0, 1);
-
-   // keep track of how long the title is now
-   max_process_title_size = size;
 #else
    setproctitle("-pgmoneta: %s%s%s",
                 s1 != NULL ? s1 : "",
