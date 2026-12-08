@@ -137,6 +137,7 @@ static int pgbackrest_handle_pg_wal(uint32_t start_tli, uint32_t stop_tli, char*
 static int write_backup_manifest(char* target_backup_data_path, struct json* pg_manifest);
 static int set_backup_info(char* target_backup_data_path, struct pgbackrest_backup_info* backup_info, struct pgbackrest_manifest* manifest, struct backup** backup);
 static int get_current_timeline(char* wal_name, uint32_t* tli);
+static int check_wal_complete(uint32_t start_tli, uint32_t stop_tli, char* target_backup_data_path, char* wal_start, char* wal_stop);
 static int build_wal_ranges(char* lsn_start, char* lsn_stop, uint32_t start_tli, uint32_t stop_tli, char* history_path, struct json** wal_ranges);
 static int read_history(char* history_path, struct deque** switch_points);
 static int timeline_history_create(struct timeline_history** entry);
@@ -2188,6 +2189,12 @@ pgbackrest_handle_pg_wal(uint32_t start_tli, uint32_t stop_tli, char* wal_dir, c
       pgmoneta_log_info("Copied wal segment %s to %s" PG_WAL_DIR, entry->d_name, target_backup_data_path);
    }
    closedir(dir);
+   dir = NULL;
+
+   if (check_wal_complete(start_tli, stop_tli, target_backup_data_path, wal_start, wal_stop))
+   {
+      goto error;
+   }
 
    if (stop_tli > 1)
    {
@@ -2235,6 +2242,67 @@ error:
    {
       pgmoneta_json_destroy(wal_ranges);
    }
+   return 1;
+}
+
+static int
+check_wal_complete(uint32_t start_tli, uint32_t stop_tli, char* target_backup_data_path, char* wal_start, char* wal_stop)
+{
+   char path[MAX_PATH];
+   char log_hex[9];
+   char seg_hex[9];
+   char* name = NULL;
+   size_t segsize = 0;
+   uint64_t segs_per_log = 0;
+   uint64_t start_segno = 0;
+   uint64_t stop_segno = 0;
+   bool found = false;
+
+   memset(path, 0, sizeof(path));
+   snprintf(path, sizeof(path), "%s" PG_WAL_DIR "%s", target_backup_data_path, wal_start);
+   segsize = pgmoneta_get_file_size(path);
+   if (!pgmoneta_exists(path) || segsize == 0 || (segsize & (segsize - 1)) != 0)
+   {
+      pgmoneta_log_error("WAL segment %s is missing from the pgBackRest archive", wal_start);
+      goto error;
+   }
+
+   segs_per_log = 0x100000000ULL / segsize;
+
+   memset(log_hex, 0, sizeof(log_hex));
+   memset(seg_hex, 0, sizeof(seg_hex));
+   memcpy(log_hex, wal_start + 8, 8);
+   memcpy(seg_hex, wal_start + 16, 8);
+   start_segno = strtoull(log_hex, NULL, 16) * segs_per_log + strtoull(seg_hex, NULL, 16);
+   memcpy(log_hex, wal_stop + 8, 8);
+   memcpy(seg_hex, wal_stop + 16, 8);
+   stop_segno = strtoull(log_hex, NULL, 16) * segs_per_log + strtoull(seg_hex, NULL, 16);
+
+   for (uint64_t segno = start_segno; segno <= stop_segno; segno++)
+   {
+      found = false;
+      for (uint32_t tli = start_tli; tli <= stop_tli && !found; tli++)
+      {
+         name = pgmoneta_wal_file_name(tli, segno, (int)segsize);
+         memset(path, 0, sizeof(path));
+         snprintf(path, sizeof(path), "%s" PG_WAL_DIR "%s", target_backup_data_path, name);
+         found = pgmoneta_exists(path);
+         if (!found && tli == stop_tli)
+         {
+            pgmoneta_log_error("WAL segment %s is missing from the pgBackRest archive", name);
+         }
+         free(name);
+         name = NULL;
+      }
+      if (!found)
+      {
+         goto error;
+      }
+   }
+
+   return 0;
+
+error:
    return 1;
 }
 
