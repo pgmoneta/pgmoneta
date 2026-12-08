@@ -171,6 +171,8 @@ pgmoneta_init_main_configuration(void* shm)
 
    config = (struct main_configuration*)shm;
 
+   atomic_init(&config->cluster_notify, false);
+   atomic_init(&config->cluster_refresh, false);
    config->running = true;
 
    config->compression_type = COMPRESSION_CLIENT_ZSTD;
@@ -326,7 +328,7 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
          }
          else
          {
-            if (pgmoneta_starts_with(trimmed_line, "unix_socket_dir") || pgmoneta_starts_with(trimmed_line, "base_dir") || pgmoneta_starts_with(trimmed_line, "workspace") || pgmoneta_starts_with(trimmed_line, "ssh_base_dir") || pgmoneta_starts_with(trimmed_line, "ssh_private_key_file") || pgmoneta_starts_with(trimmed_line, "ssh_public_key_file") || pgmoneta_starts_with(trimmed_line, "log_path") || pgmoneta_starts_with(trimmed_line, "tls_cert_file") || pgmoneta_starts_with(trimmed_line, "tls_key_file") || pgmoneta_starts_with(trimmed_line, "tls_ca_file") || pgmoneta_starts_with(trimmed_line, "pidfile"))
+            if (pgmoneta_starts_with(trimmed_line, "unix_socket_dir") || pgmoneta_starts_with(trimmed_line, "base_dir") || pgmoneta_starts_with(trimmed_line, "workspace") || pgmoneta_starts_with(trimmed_line, "ssh_base_dir") || pgmoneta_starts_with(trimmed_line, "ssh_private_key_file") || pgmoneta_starts_with(trimmed_line, "ssh_public_key_file") || pgmoneta_starts_with(trimmed_line, "log_path") || pgmoneta_starts_with(trimmed_line, "tls_cert_file") || pgmoneta_starts_with(trimmed_line, "tls_key_file") || pgmoneta_starts_with(trimmed_line, "tls_ca_file") || pgmoneta_starts_with(trimmed_line, "pidfile") || pgmoneta_starts_with(trimmed_line, "cluster_ca_file"))
             {
                extract_syskey_value(trimmed_line, &key, &value);
             }
@@ -795,6 +797,67 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
                   else
                   {
                      unknown = true;
+                  }
+               }
+               else if (pgmoneta_compare_string(key, "cluster_port"))
+               {
+                  if (strcmp(section, "pgmoneta") || strlen(value) > 5 || as_int(value, &config->cluster.port) ||
+                      config->cluster.port < 0 || config->cluster.port > UINT16_MAX)
+                  {
+                     config->cluster.invalid = true;
+                  }
+               }
+               else if (pgmoneta_compare_string(key, "cluster_id"))
+               {
+                  if (strcmp(section, "pgmoneta") || strlen(value) >= sizeof(config->cluster.identity))
+                  {
+                     config->cluster.invalid = true;
+                  }
+                  else
+                  {
+                     strcpy(config->cluster.identity, value);
+                  }
+               }
+               else if (pgmoneta_compare_string(key, "cluster_peer"))
+               {
+                  int index = config->cluster.number_of_peers;
+                  if (strcmp(section, "pgmoneta") || index >= CLUSTERING_MAX_PEERS ||
+                      pgmoneta_clustering_parse_peer(value, &config->cluster.peers[index]))
+                  {
+                     config->cluster.invalid = true;
+                  }
+                  else
+                  {
+                     config->cluster.number_of_peers++;
+                  }
+               }
+               else if (pgmoneta_compare_string(key, "cluster_ca_file"))
+               {
+                  if (strcmp(section, "pgmoneta") || strlen(value) >= sizeof(config->cluster_ca_file))
+                  {
+                     config->cluster.invalid = true;
+                  }
+                  else
+                  {
+                     strcpy(config->cluster_ca_file, value);
+                  }
+               }
+               else if (pgmoneta_compare_string(key, "cluster_source"))
+               {
+                  if (idx_server <= 0 || strcmp(section, srv.name) || strlen(value) >= sizeof(srv.cluster_source))
+                  {
+                     config->cluster.invalid = true;
+                  }
+                  else
+                  {
+                     strcpy(srv.cluster_source, value);
+                  }
+               }
+               else if (pgmoneta_compare_string(key, "cluster_enabled"))
+               {
+                  if (idx_server <= 0 || strcmp(section, srv.name) || as_bool(value, &srv.cluster_enabled))
+                  {
+                     config->cluster.invalid = true;
                   }
                }
                else if (pgmoneta_compare_string(key, "management"))
@@ -2259,6 +2322,12 @@ pgmoneta_validate_main_configuration(void* shm)
    if (config->backlog < 16)
    {
       config->backlog = 16;
+   }
+
+   if (pgmoneta_clustering_validate(config))
+   {
+      pgmoneta_log_fatal("Invalid backup distribution configuration");
+      return 1;
    }
 
    if (config->common.number_of_servers <= 0)
@@ -6554,6 +6623,13 @@ transfer_configuration(struct main_configuration* config, struct main_configurat
          changed = true;
       }
    }
+   if (memcmp(&config->cluster, &reload->cluster, sizeof(config->cluster)) != 0 ||
+       strcmp(config->cluster_ca_file, reload->cluster_ca_file) != 0)
+   {
+      pgmoneta_log_warn("Restart required for backup distribution settings");
+      changed = true;
+   }
+
    if (restart_int("number_of_servers", config->common.number_of_servers, reload->common.number_of_servers))
    {
       changed = true;
@@ -6593,6 +6669,11 @@ copy_server(struct server* dst, struct server* src)
 {
    bool changed = false;
 
+   if (restart_int("cluster_enabled", dst->cluster_enabled, src->cluster_enabled) ||
+       restart_string("cluster_source", dst->cluster_source, src->cluster_source))
+   {
+      changed = true;
+   }
    if (restart_string("name", &dst->name[0], &src->name[0]))
    {
       changed = true;

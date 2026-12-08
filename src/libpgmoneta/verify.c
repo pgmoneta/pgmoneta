@@ -1201,6 +1201,45 @@ server_cleanup:
 }
 
 int
+pgmoneta_parse_sha512_entry(char* entry, char** checksum, char** filename)
+{
+   size_t hash_length = strspn(entry, "0123456789abcdefABCDEF");
+   char* path;
+   char* end;
+
+   if (hash_length != 128 || strncmp(entry + hash_length, " *./", 4) != 0)
+   {
+      return 1;
+   }
+   path = entry + hash_length + 4;
+   end = strchr(path, '\n');
+   if (end == NULL || end[1] != '\0')
+   {
+      return 1;
+   }
+   *end = '\0';
+
+   for (const char* component = path;;)
+   {
+      size_t length = strcspn(component, "/");
+      if (length == 0 || (length == 1 && component[0] == '.') ||
+          (length == 2 && component[0] == '.' && component[1] == '.'))
+      {
+         return 1;
+      }
+      if (component[length] == '\0')
+      {
+         break;
+      }
+      component += length + 1;
+   }
+   entry[hash_length] = '\0';
+   *checksum = entry;
+   *filename = path;
+   return 0;
+}
+
+int
 pgmoneta_verify_sha512(int server, char* label, bool missing_ok, struct deque* failed)
 {
    char* root = NULL;
@@ -1247,18 +1286,13 @@ pgmoneta_verify_sha512(int server, char* label, bool missing_ok, struct deque* f
 
       line++;
 
-      hash = strtok(&buffer[0], " ");
-      filename = strtok(NULL, "\n");
-      if (hash == NULL || filename == NULL || strlen(filename) < 3)
+      if (pgmoneta_parse_sha512_entry(buffer, &hash, &filename))
       {
          pgmoneta_log_error("Verify: %s/%s: %s formatting error at line %d",
                             config->common.servers[server].name, label, sha512_path, line);
          ret = 1;
          continue;
       }
-
-      /* skip the "*./" in front of the path */
-      filename += 3;
 
       /* backup.info is rewritten after the backup (retain, annotate, verification) */
       if (pgmoneta_compare_string(filename, "backup.info"))

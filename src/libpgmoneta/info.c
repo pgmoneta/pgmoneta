@@ -489,38 +489,29 @@ pgmoneta_load_info_file(char* path, struct backup** backup)
 
    while ((fgets(&buffer[0], sizeof(buffer), file)) != NULL)
    {
-      char key[INFO_BUFFER_SIZE];
-      char value[INFO_BUFFER_SIZE];
+      char* key = buffer;
+      char* value = strchr(buffer, '=');
+      char* end = strchr(buffer, '\n');
       char* ptr = NULL;
 
-      memset(&key[0], 0, sizeof(key));
-      memset(&value[0], 0, sizeof(value));
-
-      ptr = strtok(&buffer[0], "=");
-
-      if (ptr == NULL)
+      if (value == NULL || value == key || end == NULL)
       {
          goto error;
       }
+      *value++ = '\0';
+      *end = '\0';
 
-      memcpy(&key[0], ptr, strlen(ptr));
-
-      ptr = strtok(NULL, "=");
-
-      if (ptr == NULL)
+      if (pgmoneta_compare_string(INFO_PGMONETA_VERSION, key))
       {
-         goto error;
+         if (strlen(value) >= sizeof(bck->version))
+         {
+            goto error;
+         }
+         strcpy(bck->version, value);
       }
-
-      memcpy(&value[0], ptr, strlen(ptr) - 1);
-
-      if (pgmoneta_compare_string(INFO_PGMONETA_VERSION, &key[0]))
+      else if (pgmoneta_compare_string(INFO_STATUS, key))
       {
-         memcpy(&bck->version[0], &value[0], strlen(&value[0]));
-      }
-      else if (pgmoneta_compare_string(INFO_STATUS, &key[0]))
-      {
-         if (pgmoneta_compare_string("1", &value[0]))
+         if (pgmoneta_compare_string("1", value))
          {
             bck->valid = VALID_TRUE;
          }
@@ -529,156 +520,197 @@ pgmoneta_load_info_file(char* path, struct backup** backup)
             bck->valid = VALID_FALSE;
          }
       }
-      else if (pgmoneta_compare_string(INFO_LABEL, &key[0]))
+      else if (pgmoneta_compare_string(INFO_LABEL, key))
       {
-         memcpy(&bck->label[0], &value[0], strlen(&value[0]));
+         if (strlen(value) >= sizeof(bck->label))
+         {
+            goto error;
+         }
+         strcpy(bck->label, value);
       }
-      else if (pgmoneta_compare_string(INFO_WAL, &key[0]))
+      else if (pgmoneta_compare_string(INFO_WAL, key))
       {
-         memcpy(&bck->wal[0], &value[0], strlen(&value[0]));
+         if (strlen(value) >= sizeof(bck->wal))
+         {
+            goto error;
+         }
+         strcpy(bck->wal, value);
       }
-      else if (pgmoneta_compare_string(INFO_BACKUP, &key[0]))
+      else if (pgmoneta_compare_string(INFO_BACKUP, key))
       {
-         bck->backup_size = strtoul(&value[0], &ptr, 10);
+         bck->backup_size = strtoul(value, &ptr, 10);
       }
-      else if (pgmoneta_compare_string(INFO_RESTORE, &key[0]))
+      else if (pgmoneta_compare_string(INFO_RESTORE, key))
       {
-         bck->restore_size = strtoul(&value[0], &ptr, 10);
+         bck->restore_size = strtoul(value, &ptr, 10);
       }
-      else if (pgmoneta_compare_string(INFO_BIGGEST_FILE, &key[0]))
+      else if (pgmoneta_compare_string(INFO_BIGGEST_FILE, key))
       {
-         bck->biggest_file_size = strtoul(&value[0], &ptr, 10);
+         bck->biggest_file_size = strtoul(value, &ptr, 10);
       }
-      else if (pgmoneta_compare_string(INFO_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_ELAPSED, key))
       {
-         bck->total_elapsed_time = atof(&value[0]);
+         bck->total_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_BASEBACKUP_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_BASEBACKUP_ELAPSED, key))
       {
-         bck->basebackup_elapsed_time = atof(&value[0]);
+         bck->basebackup_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_HASH_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_HASH_ELAPSED, key))
       {
-         bck->hash_elapsed_time = atof(&value[0]);
+         bck->hash_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_MANIFEST_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_MANIFEST_ELAPSED, key))
       {
-         bck->manifest_elapsed_time = atof(&value[0]);
+         bck->manifest_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_COMPRESSION_ZSTD_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_COMPRESSION_ZSTD_ELAPSED, key))
       {
-         bck->compression_zstd_elapsed_time = atof(&value[0]);
+         bck->compression_zstd_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_COMPRESSION_BZIP2_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_COMPRESSION_BZIP2_ELAPSED, key))
       {
-         bck->compression_bzip2_elapsed_time = atof(&value[0]);
+         bck->compression_bzip2_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_COMPRESSION_GZIP_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_COMPRESSION_GZIP_ELAPSED, key))
       {
-         bck->compression_gzip_elapsed_time = atof(&value[0]);
+         bck->compression_gzip_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_COMPRESSION_LZ4_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_COMPRESSION_LZ4_ELAPSED, key))
       {
-         bck->compression_lz4_elapsed_time = atof(&value[0]);
+         bck->compression_lz4_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_ENCRYPTION_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_ENCRYPTION_ELAPSED, key))
       {
-         bck->encryption_elapsed_time = atof(&value[0]);
+         bck->encryption_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_LINKING_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_LINKING_ELAPSED, key))
       {
-         bck->linking_elapsed_time = atof(&value[0]);
+         bck->linking_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_REMOTE_SSH_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_REMOTE_SSH_ELAPSED, key))
       {
-         bck->remote_ssh_elapsed_time = atof(&value[0]);
+         bck->remote_ssh_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_REMOTE_AZURE_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_REMOTE_AZURE_ELAPSED, key))
       {
-         bck->remote_azure_elapsed_time = atof(&value[0]);
+         bck->remote_azure_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_REMOTE_S3_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_REMOTE_S3_ELAPSED, key))
       {
-         bck->remote_s3_elapsed_time = atof(&value[0]);
+         bck->remote_s3_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_REMOTE_GCS_ELAPSED, &key[0]))
+      else if (pgmoneta_compare_string(INFO_REMOTE_GCS_ELAPSED, key))
       {
-         bck->remote_gcs_elapsed_time = atof(&value[0]);
+         bck->remote_gcs_elapsed_time = atof(value);
       }
-      else if (pgmoneta_compare_string(INFO_MAJOR_VERSION, &key[0]))
+      else if (pgmoneta_compare_string(INFO_MAJOR_VERSION, key))
       {
-         bck->major_version = atoi(&value[0]);
+         bck->major_version = atoi(value);
       }
-      else if (pgmoneta_compare_string(INFO_MINOR_VERSION, &key[0]))
+      else if (pgmoneta_compare_string(INFO_MINOR_VERSION, key))
       {
-         bck->minor_version = atoi(&value[0]);
+         bck->minor_version = atoi(value);
       }
-      else if (pgmoneta_compare_string(INFO_KEEP, &key[0]))
+      else if (pgmoneta_compare_string(INFO_KEEP, key))
       {
-         bck->keep = atoi(&value[0]) == 1 ? true : false;
+         bck->keep = atoi(value) == 1 ? true : false;
       }
-      else if (pgmoneta_compare_string(INFO_TABLESPACES, &key[0]))
+      else if (pgmoneta_compare_string(INFO_TABLESPACES, key))
       {
-         bck->number_of_tablespaces = strtoul(&value[0], &ptr, 10);
+         bck->number_of_tablespaces = strtoul(value, &ptr, 10);
+         if (bck->number_of_tablespaces > MAX_NUMBER_OF_TABLESPACES)
+         {
+            goto error;
+         }
       }
-      else if (pgmoneta_starts_with(&key[0], "TABLESPACE_OID"))
+      else if (pgmoneta_starts_with(key, "TABLESPACE_OID"))
       {
-         memcpy(&bck->tablespaces_oids[tbl_idx], &value[0], strlen(&value[0]));
+         if (tbl_idx >= MAX_NUMBER_OF_TABLESPACES || strlen(value) >= sizeof(bck->tablespaces_oids[tbl_idx]))
+         {
+            goto error;
+         }
+         strcpy(bck->tablespaces_oids[tbl_idx], value);
       }
-      else if (pgmoneta_starts_with(&key[0], "TABLESPACE_PATH"))
+      else if (pgmoneta_starts_with(key, "TABLESPACE_PATH"))
       {
-         memcpy(&bck->tablespaces_paths[tbl_idx], &value[0], strlen(&value[0]));
+         if (tbl_idx >= MAX_NUMBER_OF_TABLESPACES || strlen(value) >= sizeof(bck->tablespaces_paths[tbl_idx]))
+         {
+            goto error;
+         }
+         strcpy(bck->tablespaces_paths[tbl_idx], value);
          /* This one is last */
          tbl_idx++;
       }
-      else if (pgmoneta_starts_with(&key[0], "TABLESPACE"))
+      else if (pgmoneta_starts_with(key, "TABLESPACE"))
       {
-         memcpy(&bck->tablespaces[tbl_idx], &value[0], strlen(&value[0]));
+         if (tbl_idx >= MAX_NUMBER_OF_TABLESPACES || strlen(value) >= sizeof(bck->tablespaces[tbl_idx]))
+         {
+            goto error;
+         }
+         strcpy(bck->tablespaces[tbl_idx], value);
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_START_WALPOS))
+      else if (pgmoneta_starts_with(key, INFO_START_WALPOS))
       {
-         sscanf(&value[0], "%X/%X", &bck->start_lsn_hi32, &bck->start_lsn_lo32);
+         sscanf(value, "%X/%X", &bck->start_lsn_hi32, &bck->start_lsn_lo32);
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_END_WALPOS))
+      else if (pgmoneta_starts_with(key, INFO_END_WALPOS))
       {
-         sscanf(&value[0], "%X/%X", &bck->end_lsn_hi32, &bck->end_lsn_lo32);
+         sscanf(value, "%X/%X", &bck->end_lsn_hi32, &bck->end_lsn_lo32);
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_CHKPT_WALPOS))
+      else if (pgmoneta_starts_with(key, INFO_CHKPT_WALPOS))
       {
-         sscanf(&value[0], "%X/%X", &bck->checkpoint_lsn_hi32, &bck->checkpoint_lsn_lo32);
+         sscanf(value, "%X/%X", &bck->checkpoint_lsn_hi32, &bck->checkpoint_lsn_lo32);
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_START_TIMELINE))
+      else if (pgmoneta_starts_with(key, INFO_START_TIMELINE))
       {
-         bck->start_timeline = atoi(&value[0]);
+         bck->start_timeline = atoi(value);
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_END_TIMELINE))
+      else if (pgmoneta_starts_with(key, INFO_END_TIMELINE))
       {
-         bck->end_timeline = atoi(&value[0]);
+         bck->end_timeline = atoi(value);
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_COMMENTS))
+      else if (pgmoneta_starts_with(key, INFO_COMMENTS))
       {
-         memcpy(&bck->comments[0], &value[0], strlen(&value[0]));
+         if (strlen(value) >= sizeof(bck->comments))
+         {
+            goto error;
+         }
+         strcpy(bck->comments, value);
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_EXTRA))
+      else if (pgmoneta_starts_with(key, INFO_EXTRA))
       {
-         memcpy(&bck->comments[0], &value[0], strlen(&value[0]));
+         if (strlen(value) >= sizeof(bck->comments))
+         {
+            goto error;
+         }
+         strcpy(bck->comments, value);
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_COMPRESSION))
+      else if (pgmoneta_starts_with(key, INFO_COMPRESSION))
       {
-         bck->compression = migrate_compression_value(atoi(&value[0]));
+         bck->compression = migrate_compression_value(atoi(value));
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_ENCRYPTION))
+      else if (pgmoneta_starts_with(key, INFO_ENCRYPTION))
       {
-         bck->encryption = atoi(&value[0]);
+         bck->encryption = atoi(value);
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_TYPE))
+      else if (pgmoneta_starts_with(key, INFO_TYPE))
       {
-         bck->type = atoi(&value[0]);
+         bck->type = atoi(value);
       }
-      else if (pgmoneta_starts_with(&key[0], INFO_PARENT))
+      else if (pgmoneta_starts_with(key, INFO_PARENT))
       {
-         memcpy(&bck->parent_label[0], &value[0], strlen(&value[0]));
+         if (strlen(value) >= sizeof(bck->parent_label))
+         {
+            goto error;
+         }
+         strcpy(bck->parent_label, value);
       }
+   }
+
+   if (ferror(file))
+   {
+      goto error;
    }
 
    *backup = bck;
