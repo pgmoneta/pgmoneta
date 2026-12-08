@@ -1353,6 +1353,42 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_configuration_home_unset)
+{
+   char* home = NULL;
+   void* shmem = NULL;
+   struct main_configuration* config = NULL;
+
+   if (getenv("HOME") != NULL)
+   {
+      home = strdup(getenv("HOME"));
+      MCTF_ASSERT_PTR_NONNULL(home, cleanup, "could not copy HOME");
+   }
+   unsetenv("HOME");
+
+   MCTF_ASSERT(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem) == 0,
+               cleanup, "failed to create shared memory for the test configuration");
+   MCTF_ASSERT_PTR_NONNULL(shmem, cleanup, "shared memory pointer is NULL");
+
+   pgmoneta_init_main_configuration(shmem);
+   config = (struct main_configuration*)shmem;
+
+   MCTF_ASSERT_INT_EQ(config->common.home_dir[0], '\0', cleanup,
+                      "home_dir must stay empty when HOME is not set");
+
+cleanup:
+   if (home != NULL)
+   {
+      setenv("HOME", home, 1);
+      free(home);
+   }
+   if (shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_configuration_extra_bounds)
 {
    char path[] = "/tmp/pgmoneta_extra_bounds_XXXXXX";
