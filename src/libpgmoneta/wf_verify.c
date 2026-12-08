@@ -63,6 +63,7 @@ static void do_verify(struct worker_common* wc);
 static bool page_checksums = false;
 static size_t page_block_size = 0;
 static uint32_t page_relseg_size = 0;
+static uint64_t page_start_lsn = 0;
 
 struct workflow*
 pgmoneta_create_verify(void)
@@ -152,6 +153,9 @@ verify_execute(char* name __attribute__((unused)), struct art* nodes)
    page_checksums = false;
    {
       struct control_file_data* controldata = NULL;
+      struct backup* backup = (struct backup*)pgmoneta_art_search(nodes, NODE_BACKUP);
+
+      page_start_lsn = backup != NULL ? pgmoneta_get_lsn(backup->start_lsn_hi32, backup->start_lsn_lo32) : 0;
 
       if (!pgmoneta_read_control_data(server, (char*)pgmoneta_art_search(nodes, NODE_TARGET_BASE), &controldata) &&
           controldata != NULL)
@@ -379,7 +383,7 @@ do_verify(struct worker_common* wc)
          uint16_t stored = 0;
          int number_of_bad = 0;
 
-         if (pgmoneta_page_verify_file(f, page_block_size, page_relseg_size, segno,
+         if (pgmoneta_page_verify_file(f, page_block_size, page_relseg_size, segno, page_start_lsn,
                                        &blockno, &computed, &stored, &number_of_bad))
          {
             char status[MISC_LENGTH];

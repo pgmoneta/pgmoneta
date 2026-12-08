@@ -55,6 +55,9 @@
 /* pd_checksum sits after pd_lsn, which is 8 bytes. */
 #define PD_CHECKSUM_OFFSET 8
 
+/* pd_upper follows pd_checksum, pd_flags and pd_lower, 2 bytes each. */
+#define PD_UPPER_OFFSET 14
+
 static const uint32_t base_offsets[N_SUMS] = {
    0x5B1F36E9, 0xB8525960, 0x02AB50AA, 0x1DE66D2A,
    0x79FF467A, 0x9BB9F8A3, 0x217E7CD2, 0x83E13D2C,
@@ -159,14 +162,38 @@ pgmoneta_page_is_new(void* page, size_t block_size)
    return true;
 }
 
+static uint64_t
+page_lsn(void* page)
+{
+   uint32_t xlogid = 0;
+   uint32_t xrecoff = 0;
+
+   memcpy(&xlogid, (char*)page, sizeof(xlogid));
+   memcpy(&xrecoff, (char*)page + sizeof(xlogid), sizeof(xrecoff));
+
+   return ((uint64_t)xlogid << 32) | xrecoff;
+}
+
 bool
-pgmoneta_page_verify(void* page, size_t block_size, uint32_t blockno,
+pgmoneta_page_verify(void* page, size_t block_size, uint32_t blockno, uint64_t start_lsn,
                      uint16_t* computed, uint16_t* stored)
 {
    uint16_t c = 0;
    uint16_t s = 0;
+   uint16_t upper = 0;
 
-   if (pgmoneta_page_is_new(page, block_size))
+   /* PostgreSQL's PageIsNew: a page not yet initialized has pd_upper zero
+    * and carries no checksum, even when it was torn while being written. */
+   memcpy(&upper, (char*)page + PD_UPPER_OFFSET, sizeof(upper));
+   if (upper == 0)
+   {
+      return true;
+   }
+
+   /* A page written at or after the start of the backup may have been torn
+    * while it was read, and WAL replay restores it, so it is skipped as
+    * basebackup.c does. A start LSN of 0 is unknown, so every page is checked. */
+   if (start_lsn != 0 && page_lsn(page) >= start_lsn)
    {
       return true;
    }
@@ -311,7 +338,7 @@ pgmoneta_page_checksummable(char* path, uint32_t* segno)
 
 int
 pgmoneta_page_verify_file(char* path, size_t block_size, uint32_t relseg_size,
-                          uint32_t segno, uint32_t* blockno,
+                          uint32_t segno, uint64_t start_lsn, uint32_t* blockno,
                           uint16_t* computed, uint16_t* stored,
                           int* number_of_bad)
 {
@@ -361,7 +388,7 @@ pgmoneta_page_verify_file(char* path, size_t block_size, uint32_t relseg_size,
          goto error;
       }
 
-      if (!pgmoneta_page_verify(page, block_size, block + segno * relseg_size, &c, &s))
+      if (!pgmoneta_page_verify(page, block_size, block + segno * relseg_size, start_lsn, &c, &s))
       {
          if (bad == 0)
          {
