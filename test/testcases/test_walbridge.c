@@ -1833,33 +1833,18 @@ count_complete_records(struct walfile* wf)
    return count;
 }
 
-MCTF_TEST(test_walbridge_reader_cross_segment)
+/* Segment 1 ends with the head of a record whose body continues on the first
+ * page of segment 2 */
+static int
+craft_cross_segment_pair(const char* seg_a, const char* seg_b)
 {
-   char base[PATH_MAX];
-   char seg_a[PATH_MAX];
-   char seg_b[PATH_MAX];
-   char seg_c[PATH_MAX];
    char* buf = NULL;
    FILE* fd = NULL;
-   struct walfile* wf = NULL;
-   struct deque_iterator* iter = NULL;
    uint64_t sysid = 0x0102030405060708ULL;
    uint32_t seg_size = 32768;
    uint32_t blcksz = 8192;
    uint8_t expect[94];
-   int count = 0;
-   int found_recon = 0;
    int i = 0;
-
-   pgmoneta_snprintf(base, sizeof(base), "%s", "/tmp/walbridge_test_crossseg");
-   pgmoneta_mkdir(base);
-   pgmoneta_snprintf(seg_a, sizeof(seg_a), "%s/%s", base, "000000010000000000000001");
-   pgmoneta_snprintf(seg_b, sizeof(seg_b), "%s/%s", base, "000000010000000000000002");
-   pgmoneta_snprintf(seg_c, sizeof(seg_c), "%s/%s", base, "000000010000000000000005");
-
-   unlink(seg_a);
-   unlink(seg_b);
-   unlink(seg_c);
 
    for (i = 0; i < 94; i++)
    {
@@ -1868,7 +1853,10 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
 
    /* ---------------- craft segment A (logSegNo 1, base LSN 32768) ----- */
    buf = calloc(1, seg_size);
-   MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
+   if (buf == NULL)
+   {
+      goto error;
+   }
 
    write_long_header_craft(buf, XLP_LONG_HEADER, 32768, 0, sysid, seg_size, blcksz);
    write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 40960, 0);
@@ -1903,8 +1891,10 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
    }
 
    fd = fopen(seg_a, "wb");
-   MCTF_ASSERT_PTR_NONNULL(fd, cleanup, "open seg_a failed");
-   MCTF_ASSERT_INT_EQ(fwrite(buf, 1, seg_size, fd), (int)seg_size, cleanup, "write seg_a failed");
+   if (fd == NULL || fwrite(buf, 1, seg_size, fd) != seg_size)
+   {
+      goto error;
+   }
    fclose(fd);
    fd = NULL;
    free(buf);
@@ -1912,7 +1902,10 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
 
    /* ---------------- craft segment B (logSegNo 2, base LSN 65536) ----- */
    buf = calloc(1, seg_size);
-   MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
+   if (buf == NULL)
+   {
+      goto error;
+   }
 
    /* first page carries the 56-byte continuation of the record started in A */
    write_long_header_craft(buf, XLP_LONG_HEADER | XLP_FIRST_IS_CONTRECORD, 65536, 56,
@@ -1934,12 +1927,60 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
    write_filler_craft(buf, 24600, 8144, 0x54); /* fills page 3, ends at LSN 32768 (EOF) */
 
    fd = fopen(seg_b, "wb");
-   MCTF_ASSERT_PTR_NONNULL(fd, cleanup, "open seg_b failed");
-   MCTF_ASSERT_INT_EQ(fwrite(buf, 1, seg_size, fd), (int)seg_size, cleanup, "write seg_b failed");
+   if (fd == NULL || fwrite(buf, 1, seg_size, fd) != seg_size)
+   {
+      goto error;
+   }
    fclose(fd);
    fd = NULL;
    free(buf);
    buf = NULL;
+
+   return 0;
+
+error:
+   if (fd)
+   {
+      fclose(fd);
+   }
+   free(buf);
+   return 1;
+}
+
+MCTF_TEST(test_walbridge_reader_cross_segment)
+{
+   char base[PATH_MAX];
+   char seg_a[PATH_MAX];
+   char seg_b[PATH_MAX];
+   char seg_c[PATH_MAX];
+   char* buf = NULL;
+   FILE* fd = NULL;
+   struct walfile* wf = NULL;
+   struct deque_iterator* iter = NULL;
+   uint64_t sysid = 0x0102030405060708ULL;
+   uint32_t seg_size = 32768;
+   uint32_t blcksz = 8192;
+   uint8_t expect[94];
+   int count = 0;
+   int found_recon = 0;
+   int i = 0;
+
+   pgmoneta_snprintf(base, sizeof(base), "%s", "/tmp/walbridge_test_crossseg");
+   pgmoneta_mkdir(base);
+   pgmoneta_snprintf(seg_a, sizeof(seg_a), "%s/%s", base, "000000010000000000000001");
+   pgmoneta_snprintf(seg_b, sizeof(seg_b), "%s/%s", base, "000000010000000000000002");
+   pgmoneta_snprintf(seg_c, sizeof(seg_c), "%s/%s", base, "000000010000000000000005");
+
+   unlink(seg_a);
+   unlink(seg_b);
+   unlink(seg_c);
+
+   for (i = 0; i < 94; i++)
+   {
+      expect[i] = (uint8_t)i;
+   }
+
+   MCTF_ASSERT_INT_EQ(craft_cross_segment_pair(seg_a, seg_b), 0, cleanup, "craft seg_a/seg_b failed");
 
    /* ---------------- craft segment C (logSegNo 5, empty) -------------- */
    buf = calloc(1, seg_size);
@@ -2044,6 +2085,200 @@ cleanup:
    unlink(seg_a);
    unlink(seg_b);
    unlink(seg_c);
+   rmdir(base);
+   MCTF_FINISH();
+}
+
+static void
+reset_partial_record_craft(void)
+{
+   if (partial_record != NULL)
+   {
+      free(partial_record->xlog_record);
+      free(partial_record->data_buffer);
+      memset(partial_record, 0, sizeof(*partial_record));
+   }
+}
+
+static char*
+read_file_craft(const char* path, size_t size)
+{
+   FILE* fd = fopen(path, "rb");
+   char* buf = NULL;
+
+   if (fd == NULL)
+   {
+      return NULL;
+   }
+   buf = malloc(size);
+   if (buf != NULL && fread(buf, 1, size, fd) != size)
+   {
+      free(buf);
+      buf = NULL;
+   }
+   fclose(fd);
+   return buf;
+}
+
+static int
+rewrite_matches_craft(const char* in, const char* out)
+{
+   struct walfile* wf = NULL;
+   char* a = NULL;
+   char* b = NULL;
+   int rc = 1;
+
+   if (pgmoneta_read_walfile(-1, (char*)in, &wf) == 0 && pgmoneta_write_walfile(wf, -1, (char*)out) == 0)
+   {
+      a = read_file_craft(in, 32768);
+      b = read_file_craft(out, 32768);
+      rc = (a == NULL || b == NULL || memcmp(a, b, 32768) != 0);
+   }
+   pgmoneta_destroy_walfile(wf);
+   free(a);
+   free(b);
+   return rc;
+}
+
+MCTF_TEST(test_walbridge_writer_keeps_leading_continuation)
+{
+   char base[PATH_MAX];
+   char seg_a[PATH_MAX];
+   char seg_b[PATH_MAX];
+   char out[PATH_MAX];
+
+   pgmoneta_snprintf(base, sizeof(base), "%s", "/tmp/walbridge_test_writer_lead_cont");
+   pgmoneta_mkdir(base);
+   pgmoneta_snprintf(seg_a, sizeof(seg_a), "%s/%s", base, "000000010000000000000001");
+   pgmoneta_snprintf(seg_b, sizeof(seg_b), "%s/%s", base, "000000010000000000000002");
+   pgmoneta_snprintf(out, sizeof(out), "%s/%s", base, "out");
+
+   MCTF_ASSERT_INT_EQ(craft_cross_segment_pair(seg_a, seg_b), 0, cleanup, "craft failed");
+   reset_partial_record_craft();
+   MCTF_ASSERT_INT_EQ(rewrite_matches_craft(seg_b, out), 0, cleanup,
+                      "a segment starting with a continuation must be rewritten unchanged");
+
+cleanup:
+   unlink(seg_a);
+   unlink(seg_b);
+   unlink(out);
+   rmdir(base);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_writer_keeps_trailing_record_head)
+{
+   char base[PATH_MAX];
+   char seg_a[PATH_MAX];
+   char seg_b[PATH_MAX];
+   char out[PATH_MAX];
+
+   pgmoneta_snprintf(base, sizeof(base), "%s", "/tmp/walbridge_test_writer_trail_head");
+   pgmoneta_mkdir(base);
+   pgmoneta_snprintf(seg_a, sizeof(seg_a), "%s/%s", base, "000000010000000000000001");
+   pgmoneta_snprintf(seg_b, sizeof(seg_b), "%s/%s", base, "000000010000000000000002");
+   pgmoneta_snprintf(out, sizeof(out), "%s/%s", base, "out");
+
+   MCTF_ASSERT_INT_EQ(craft_cross_segment_pair(seg_a, seg_b), 0, cleanup, "craft failed");
+   reset_partial_record_craft();
+   MCTF_ASSERT_INT_EQ(rewrite_matches_craft(seg_a, out), 0, cleanup,
+                      "a segment ending mid-record must be rewritten unchanged");
+
+cleanup:
+   reset_partial_record_craft();
+   unlink(seg_a);
+   unlink(seg_b);
+   unlink(out);
+   rmdir(base);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_writer_patches_cross_segment_record)
+{
+   char base[PATH_MAX];
+   char seg_a[PATH_MAX];
+   char seg_b[PATH_MAX];
+   char out_dir[PATH_MAX];
+   char out_a[PATH_MAX];
+   char out_b[PATH_MAX];
+   struct walfile* wfs[2] = {NULL, NULL};
+   struct walfile* wf = NULL;
+   struct deque_iterator* iter = NULL;
+   char* in_buf = NULL;
+   char* out_buf = NULL;
+   int count = 0;
+   int found = 0;
+
+   pgmoneta_snprintf(base, sizeof(base), "%s", "/tmp/walbridge_test_writer_xseg_patch");
+   pgmoneta_snprintf(out_dir, sizeof(out_dir), "%s/out", base);
+   pgmoneta_mkdir(base);
+   pgmoneta_mkdir(out_dir);
+   pgmoneta_snprintf(seg_a, sizeof(seg_a), "%s/%s", base, "000000010000000000000001");
+   pgmoneta_snprintf(seg_b, sizeof(seg_b), "%s/%s", base, "000000010000000000000002");
+   pgmoneta_snprintf(out_a, sizeof(out_a), "%s/%s", out_dir, "000000010000000000000001");
+   pgmoneta_snprintf(out_b, sizeof(out_b), "%s/%s", out_dir, "000000010000000000000002");
+
+   MCTF_ASSERT_INT_EQ(craft_cross_segment_pair(seg_a, seg_b), 0, cleanup, "craft failed");
+   reset_partial_record_craft();
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_walfile(-1, seg_a, &wfs[0]), 0, cleanup, "read seg_a failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_walfile(-1, seg_b, &wfs[1]), 0, cleanup, "read seg_b failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_iterator_create(wfs[1]->records, &iter), 0, cleanup, "iterator create failed");
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      struct decoded_xlog_record* rec = (struct decoded_xlog_record*)iter->value->data;
+      if (!rec->partial && rec->lsn == 32704 + 32768)
+      {
+         rec->header.xl_xid = 7;
+         found = 1;
+      }
+   }
+   pgmoneta_deque_iterator_destroy(iter);
+   iter = NULL;
+   MCTF_ASSERT_INT_EQ(found, 1, cleanup, "the cross-segment record must be decoded in seg_b");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_patch_walfiles(wfs, 2), 0, cleanup, "patch failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_write_walfile(wfs[0], -1, out_a), 0, cleanup, "write seg_a failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_write_walfile(wfs[1], -1, out_b), 0, cleanup, "write seg_b failed");
+
+   in_buf = read_file_craft(seg_a, 32768);
+   out_buf = read_file_craft(out_a, 32768);
+   MCTF_ASSERT(in_buf != NULL && out_buf != NULL, cleanup, "read back seg_a failed");
+   MCTF_ASSERT_INT_EQ(memcmp(in_buf, out_buf, 32704), 0, cleanup, "seg_a must be unchanged before the patched header");
+   MCTF_ASSERT_INT_EQ((int)((struct xlog_record*)(out_buf + 32704))->xl_xid, 7, cleanup, "the header in seg_a must be patched");
+   MCTF_ASSERT_INT_EQ(memcmp(in_buf + 32704 + SIZE_OF_XLOG_RECORD, out_buf + 32704 + SIZE_OF_XLOG_RECORD,
+                             32768 - 32704 - SIZE_OF_XLOG_RECORD),
+                      0, cleanup, "the record body in seg_a must be unchanged");
+   free(in_buf);
+   free(out_buf);
+   in_buf = read_file_craft(seg_b, 32768);
+   out_buf = read_file_craft(out_b, 32768);
+   MCTF_ASSERT(in_buf != NULL && out_buf != NULL, cleanup, "read back seg_b failed");
+   MCTF_ASSERT_INT_EQ(memcmp(in_buf, out_buf, 32768), 0, cleanup, "seg_b must be unchanged");
+
+   reset_partial_record_craft();
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(out_a, &wf, &count), 0, cleanup, "parse of rewritten seg_a failed");
+   pgmoneta_destroy_walfile(wf);
+   wf = NULL;
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(out_b, &wf, &count), 0, cleanup, "the patched record must pass CRC validation");
+   MCTF_ASSERT_INT_EQ(count, 5, cleanup, "rewritten seg_b must yield the cross-segment record + 4 fillers");
+
+cleanup:
+   reset_partial_record_craft();
+   if (iter)
+   {
+      pgmoneta_deque_iterator_destroy(iter);
+   }
+   pgmoneta_destroy_walfile(wf);
+   pgmoneta_destroy_walfile(wfs[0]);
+   pgmoneta_destroy_walfile(wfs[1]);
+   free(in_buf);
+   free(out_buf);
+   unlink(seg_a);
+   unlink(seg_b);
+   unlink(out_a);
+   unlink(out_b);
+   rmdir(out_dir);
    rmdir(base);
    MCTF_FINISH();
 }
@@ -2395,6 +2630,178 @@ cleanup:
    }
    unlink(seg);
    unlink(seg_partial);
+   rmdir(base);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_reader_record_ends_at_segment_end)
+{
+   char base[PATH_MAX];
+   char seg[PATH_MAX];
+   char* buf = NULL;
+   FILE* fd = NULL;
+   struct walfile* wf = NULL;
+   struct deque_iterator* iter = NULL;
+   uint32_t seg_size = 8192;
+   int count = 0;
+   int partial = 0;
+
+   pgmoneta_snprintf(base, sizeof(base), "%s", "/tmp/walbridge_test_record_ends_at_segment_end");
+   pgmoneta_mkdir(base);
+   pgmoneta_snprintf(seg, sizeof(seg), "%s/%s", base, "000000010000000000000001");
+   unlink(seg);
+
+   buf = calloc(1, seg_size);
+   MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
+
+   write_long_header_craft(buf, XLP_LONG_HEADER, 8192, 0, 0x0102030405060708ULL, seg_size, 8192);
+   write_filler_craft(buf, SIZE_OF_XLOG_LONG_PHD, seg_size - SIZE_OF_XLOG_LONG_PHD - SIZE_OF_XLOG_RECORD, 0x41);
+
+   fd = fopen(seg, "wb");
+   MCTF_ASSERT_PTR_NONNULL(fd, cleanup, "open seg failed");
+   MCTF_ASSERT_INT_EQ(fwrite(buf, 1, seg_size, fd), (int)seg_size, cleanup, "write seg failed");
+   fclose(fd);
+   fd = NULL;
+
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(seg, &wf, &count), 0, cleanup, "parse failed");
+   MCTF_ASSERT_INT_EQ(count, 1, cleanup, "the record that fills the segment must be decoded");
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_iterator_create(wf->records, &iter), 0, cleanup, "iterator failed");
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      struct decoded_xlog_record* rec = (struct decoded_xlog_record*)iter->value->data;
+      if (rec != NULL && rec->partial)
+      {
+         partial++;
+      }
+   }
+   MCTF_ASSERT_INT_EQ(partial, 0, cleanup, "a segment ending on a record boundary has no incomplete record");
+
+cleanup:
+   pgmoneta_deque_iterator_destroy(iter);
+   if (fd)
+   {
+      fclose(fd);
+   }
+   free(buf);
+   if (wf)
+   {
+      pgmoneta_destroy_walfile(wf);
+   }
+   unlink(seg);
+   rmdir(base);
+   MCTF_FINISH();
+}
+
+static int
+write_two_page_craft(const char* path, uint32_t page1_rem_len)
+{
+   uint32_t seg_size = 16384;
+   char* buf = calloc(1, seg_size);
+   FILE* fd = NULL;
+   int rc = 1;
+
+   if (buf == NULL)
+   {
+      return 1;
+   }
+   write_long_header_craft(buf, XLP_LONG_HEADER, 16384, 0, 0x0102030405060708ULL, seg_size, 8192);
+   write_filler_craft(buf, SIZE_OF_XLOG_LONG_PHD, 8192 - SIZE_OF_XLOG_LONG_PHD - SIZE_OF_XLOG_RECORD, 0x41);
+   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 24576, page1_rem_len);
+   write_filler_craft(buf, 8192 + SIZE_OF_XLOG_SHORT_PHD, 300, 0x42);
+
+   fd = fopen(path, "wb");
+   if (fd != NULL && fwrite(buf, 1, seg_size, fd) == seg_size)
+   {
+      rc = 0;
+   }
+   if (fd != NULL)
+   {
+      fclose(fd);
+   }
+   free(buf);
+   return rc;
+}
+
+MCTF_TEST(test_walbridge_reader_ignores_rem_len_without_contrecord)
+{
+   char base[PATH_MAX];
+   char seg[PATH_MAX];
+   struct walfile* wf = NULL;
+   int count = 0;
+
+   pgmoneta_snprintf(base, sizeof(base), "%s", "/tmp/walbridge_test_rem_len_without_contrecord");
+   pgmoneta_mkdir(base);
+   pgmoneta_snprintf(seg, sizeof(seg), "%s/%s", base, "000000010000000000000001");
+   unlink(seg);
+
+   MCTF_ASSERT_INT_EQ(write_two_page_craft(seg, 64), 0, cleanup, "write seg failed");
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(seg, &wf, &count), 0, cleanup, "parse failed");
+   MCTF_ASSERT_INT_EQ(count, 2, cleanup, "the record that starts the second page must not be skipped");
+
+cleanup:
+   if (wf)
+   {
+      pgmoneta_destroy_walfile(wf);
+   }
+   unlink(seg);
+   rmdir(base);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_writer_rem_len_for_record_starting_page)
+{
+   char base[PATH_MAX];
+   char seg[PATH_MAX];
+   char out_dir[PATH_MAX];
+   char out[PATH_MAX];
+   struct walfile* wf = NULL;
+   struct walfile* wf2 = NULL;
+   struct xlog_page_header_data header;
+   FILE* fd = NULL;
+   int count = 0;
+
+   pgmoneta_snprintf(base, sizeof(base), "%s", "/tmp/walbridge_test_writer_rem_len");
+   pgmoneta_snprintf(out_dir, sizeof(out_dir), "%s/out", base);
+   pgmoneta_mkdir(base);
+   pgmoneta_mkdir(out_dir);
+   pgmoneta_snprintf(seg, sizeof(seg), "%s/%s", base, "000000010000000000000001");
+   pgmoneta_snprintf(out, sizeof(out), "%s/%s", out_dir, "000000010000000000000001");
+   unlink(seg);
+   unlink(out);
+
+   MCTF_ASSERT_INT_EQ(write_two_page_craft(seg, 0), 0, cleanup, "write seg failed");
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(seg, &wf, &count), 0, cleanup, "parse failed");
+   MCTF_ASSERT_INT_EQ(count, 2, cleanup, "both crafted records must be decoded");
+   MCTF_ASSERT_INT_EQ(pgmoneta_write_walfile(wf, -1, out), 0, cleanup, "write walfile failed");
+
+   fd = fopen(out, "rb");
+   MCTF_ASSERT_PTR_NONNULL(fd, cleanup, "open written segment failed");
+   MCTF_ASSERT_INT_EQ(fseek(fd, 8192, SEEK_SET), 0, cleanup, "seek failed");
+   MCTF_ASSERT_INT_EQ((int)fread(&header, SIZE_OF_XLOG_SHORT_PHD, 1, fd), 1, cleanup, "read page header failed");
+   fclose(fd);
+   fd = NULL;
+   MCTF_ASSERT_INT_EQ(header.xlp_info & XLP_FIRST_IS_CONTRECORD, 0, cleanup, "no record continues onto the second page");
+   MCTF_ASSERT_INT_EQ((int)header.xlp_rem_len, 0, cleanup, "xlp_rem_len must be 0 when a record starts the page");
+
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(out, &wf2, &count), 0, cleanup, "parse of written segment failed");
+   MCTF_ASSERT_INT_EQ(count, 2, cleanup, "the written segment must keep both records");
+
+cleanup:
+   if (fd)
+   {
+      fclose(fd);
+   }
+   if (wf)
+   {
+      pgmoneta_destroy_walfile(wf);
+   }
+   if (wf2)
+   {
+      pgmoneta_destroy_walfile(wf2);
+   }
+   unlink(out);
+   rmdir(out_dir);
+   unlink(seg);
    rmdir(base);
    MCTF_FINISH();
 }

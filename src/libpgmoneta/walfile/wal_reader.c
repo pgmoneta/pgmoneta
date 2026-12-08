@@ -38,6 +38,7 @@
 #include <wal.h>
 #include <walfile.h>
 #include <walfile/pg_control.h>
+#include <walfile/relpath.h>
 #include <walfile/rmgr.h>
 #include <walfile/rm.h>
 #include <walfile/rm_database.h>
@@ -245,7 +246,8 @@ xlog_from_file_name(char* fname, timeline_id* tli, xlog_seg_no* logSegNo, int wa
 }
 
 char*
-pgmoneta_wal_array_desc(char* buf, void* array, size_t elem_size, int count)
+pgmoneta_wal_array_desc(char* buf, void* array, size_t elem_size, int count,
+                        char* (*elem_desc)(char* buf, void* elem, void* data), void* data)
 {
    if (count == 0)
    {
@@ -255,7 +257,7 @@ pgmoneta_wal_array_desc(char* buf, void* array, size_t elem_size, int count)
    buf = pgmoneta_format_and_append(buf, " [");
    for (int i = 0; i < count; i++)
    {
-      buf = pgmoneta_format_and_append(buf, "%u", *(offset_number*)((char*)array + elem_size * i));
+      buf = elem_desc(buf, (char*)array + elem_size * i, data);
       if (i < count - 1)
       {
          buf = pgmoneta_format_and_append(buf, ", ");
@@ -263,6 +265,33 @@ pgmoneta_wal_array_desc(char* buf, void* array, size_t elem_size, int count)
    }
    buf = pgmoneta_format_and_append(buf, "]");
    return buf;
+}
+
+char*
+pgmoneta_wal_offset_elem_desc(char* buf, void* offset, void* data __attribute__((unused)))
+{
+   offset_number value;
+
+   memcpy(&value, offset, sizeof(offset_number));
+   return pgmoneta_format_and_append(buf, "%u", value);
+}
+
+char*
+pgmoneta_wal_redirect_elem_desc(char* buf, void* offset, void* data __attribute__((unused)))
+{
+   offset_number value[2];
+
+   memcpy(value, offset, sizeof(value));
+   return pgmoneta_format_and_append(buf, "%u->%u", value[0], value[1]);
+}
+
+char*
+pgmoneta_wal_oid_elem_desc(char* buf, void* relid, void* data __attribute__((unused)))
+{
+   oid value;
+
+   memcpy(&value, relid, sizeof(oid));
+   return pgmoneta_format_and_append(buf, "%u", value);
 }
 
 static void
@@ -506,6 +535,7 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
       goto error;
    }
    XLOG_SEG_NO_OFFEST_TO_REC_PTR(logSegNo, 0, wal_segz_bytes, base);
+   wal_file->base_lsn = base;
 
    /*
     * A single XLOG record can physically span a segment boundary: PostgreSQL
@@ -564,7 +594,7 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
        */
       if (partial_record->xlog_record_bytes_read == 0)
       {
-         decoded = malloc(sizeof(struct decoded_xlog_record));
+         decoded = calloc(1, sizeof(struct decoded_xlog_record));
          if (decoded == NULL)
          {
             pgmoneta_log_fatal("Error: Could not allocate memory for decoded");
@@ -613,24 +643,6 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
          bytes_read = fread(page_header, SIZE_OF_XLOG_SHORT_PHD, 1, file);
          if (feof(file))
          {
-            decoded = calloc(1, sizeof(struct decoded_xlog_record));
-            if (decoded == NULL)
-            {
-               pgmoneta_log_fatal("Error: Could not allocate memory for decoded");
-               free(page_header);
-               page_header = NULL;
-               goto error;
-            }
-            decoded->partial = true;
-            if (pgmoneta_deque_add(wal_file->records, NULL, (uintptr_t)decoded, ValueRef))
-            {
-               free(decoded);
-               decoded = NULL;
-               free(page_header);
-               page_header = NULL;
-               goto error;
-            }
-            decoded = NULL;
             free(page_header);
             page_header = NULL;
             goto finish;
@@ -642,7 +654,11 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
             page_header = NULL;
             goto error;
          }
-         next_record = MAXALIGN(ftell(file) + page_header->xlp_rem_len);
+         next_record = ftell(file);
+         if (is_continuation_page(page_header->xlp_info, page_header->xlp_rem_len))
+         {
+            next_record = MAXALIGN(next_record + page_header->xlp_rem_len);
+         }
          free(page_header);
          page_header = NULL;
          continue;
@@ -1414,10 +1430,10 @@ get_record_block_ref_info(char* buf, struct decoded_xlog_record* record, bool pr
             goto error;
          }
 
-         buf = pgmoneta_format_and_append(buf, "blkref #%d: rel %s/%s/%s forknum %d blk %u",
+         buf = pgmoneta_format_and_append(buf, "blkref #%d: rel %s/%s/%s fork %s blk %u",
                                           block_id,
                                           spcname, dbname, relname,
-                                          forknum,
+                                          pgmoneta_wal_get_fork_name(forknum),
                                           blk);
 
          if (XLogRecHasBlockImage(record, block_id))
@@ -1499,10 +1515,10 @@ get_record_block_ref_info(char* buf, struct decoded_xlog_record* record, bool pr
          if (forknum != MAIN_FORKNUM)
          {
             buf = pgmoneta_format_and_append(buf,
-                                             ", blkref #%d: rel %s/%s/%s fork %d blk %u",
+                                             ", blkref #%d: rel %s/%s/%s fork %s blk %u",
                                              block_id,
                                              spcname, dbname, relname,
-                                             forknum,
+                                             pgmoneta_wal_get_fork_name(forknum),
                                              blk);
          }
          else
@@ -1590,180 +1606,20 @@ get_record_block_tag_extended(struct decoded_xlog_record* pRecord, int id, struc
 char*
 enhance_description(char* record_desc, uint8_t rmid, uint8_t info)
 {
+   char* id = NULL;
+
    if (!record_desc)
    {
       return NULL;
    }
 
-   char* operation_desc = NULL;
-
-   switch (rmid)
+   id = pgmoneta_rmgr_identify(rmid, info);
+   if (id == NULL)
    {
-      case RM_HEAP_ID:
-      {
-         uint8_t heap_info = info & XLOG_HEAP_OPMASK;
-         switch (heap_info)
-         {
-            case XLOG_HEAP_INSERT:
-               operation_desc = pgmoneta_format_and_append(NULL, "INSERT %s", record_desc);
-               break;
-            case XLOG_HEAP_DELETE:
-               operation_desc = pgmoneta_format_and_append(NULL, "DELETE %s", record_desc);
-               break;
-            case XLOG_HEAP_UPDATE:
-               operation_desc = pgmoneta_format_and_append(NULL, "UPDATE %s", record_desc);
-               break;
-            case XLOG_HEAP_HOT_UPDATE:
-               operation_desc = pgmoneta_format_and_append(NULL, "HOT_UPDATE %s", record_desc);
-               break;
-            case XLOG_HEAP_TRUNCATE:
-               operation_desc = pgmoneta_format_and_append(NULL, "TRUNCATE %s", record_desc);
-               break;
-            case XLOG_HEAP_INPLACE:
-               operation_desc = pgmoneta_format_and_append(NULL, "INPLACE %s", record_desc);
-               break;
-            default:
-               pgmoneta_copy_string(record_desc, &operation_desc);
-               break;
-         }
-         break;
-      }
-      case RM_BTREE_ID:
-      {
-         uint8_t btree_info = info & ~XLR_INFO_MASK;
-         switch (btree_info)
-         {
-            case XLOG_BTREE_INSERT_LEAF:
-               operation_desc = pgmoneta_format_and_append(NULL, "INSERT_LEAF %s", record_desc);
-               break;
-            case XLOG_BTREE_INSERT_UPPER:
-               operation_desc = pgmoneta_format_and_append(NULL, "INSERT_UPPER %s", record_desc);
-               break;
-            case XLOG_BTREE_SPLIT_L:
-               operation_desc = pgmoneta_format_and_append(NULL, "SPLIT_L %s", record_desc);
-               break;
-            case XLOG_BTREE_SPLIT_R:
-               operation_desc = pgmoneta_format_and_append(NULL, "SPLIT_R %s", record_desc);
-               break;
-            case XLOG_BTREE_DELETE:
-               operation_desc = pgmoneta_format_and_append(NULL, "DELETE %s", record_desc);
-               break;
-            default:
-               pgmoneta_copy_string(record_desc, &operation_desc);
-               break;
-         }
-         break;
-      }
-      case RM_XACT_ID:
-      {
-         uint8_t xact_info = info & XLOG_XACT_OPMASK;
-         switch (xact_info)
-         {
-            case XLOG_XACT_COMMIT:
-               operation_desc = pgmoneta_format_and_append(NULL, "COMMIT %s", record_desc);
-               break;
-            case XLOG_XACT_ABORT:
-               operation_desc = pgmoneta_format_and_append(NULL, "ABORT %s", record_desc);
-               break;
-            case XLOG_XACT_PREPARE:
-               operation_desc = pgmoneta_format_and_append(NULL, "PREPARE %s", record_desc);
-               break;
-            case XLOG_XACT_COMMIT_PREPARED:
-               operation_desc = pgmoneta_format_and_append(NULL, "COMMIT_PREPARED %s", record_desc);
-               break;
-            case XLOG_XACT_ABORT_PREPARED:
-               operation_desc = pgmoneta_format_and_append(NULL, "ABORT_PREPARED %s", record_desc);
-               break;
-            default:
-               pgmoneta_copy_string(record_desc, &operation_desc);
-               break;
-         }
-         break;
-      }
-      case RM_STANDBY_ID:
-      {
-         uint8_t standby_info = info & ~XLR_INFO_MASK;
-         switch (standby_info)
-         {
-            case XLOG_STANDBY_LOCK:
-               operation_desc = pgmoneta_format_and_append(NULL, "LOCK %s", record_desc);
-               break;
-            case XLOG_RUNNING_XACTS:
-               operation_desc = pgmoneta_format_and_append(NULL, "RUNNING_XACTS %s", record_desc);
-               break;
-            default:
-               pgmoneta_copy_string(record_desc, &operation_desc);
-               break;
-         }
-         break;
-      }
-      case RM_XLOG_ID:
-      {
-         uint8_t xlog_info = info & ~XLR_INFO_MASK;
-         switch (xlog_info)
-         {
-            case XLOG_CHECKPOINT_SHUTDOWN:
-               operation_desc = pgmoneta_format_and_append(NULL, "CHECKPOINT_SHUTDOWN %s", record_desc);
-               break;
-            case XLOG_CHECKPOINT_ONLINE:
-               operation_desc = pgmoneta_format_and_append(NULL, "CHECKPOINT_ONLINE %s", record_desc);
-               break;
-            case XLOG_NOOP:
-               operation_desc = pgmoneta_format_and_append(NULL, "NOOP %s", record_desc);
-               break;
-            case XLOG_NEXTOID:
-               operation_desc = pgmoneta_format_and_append(NULL, "NEXTOID %s", record_desc);
-               break;
-            case XLOG_SWITCH:
-               operation_desc = pgmoneta_format_and_append(NULL, "SWITCH %s", record_desc);
-               break;
-            case XLOG_BACKUP_END:
-               operation_desc = pgmoneta_format_and_append(NULL, "BACKUP_END %s", record_desc);
-               break;
-            case XLOG_PARAMETER_CHANGE:
-               operation_desc = pgmoneta_format_and_append(NULL, "PARAMETER_CHANGE %s", record_desc);
-               break;
-            case XLOG_RESTORE_POINT:
-               operation_desc = pgmoneta_format_and_append(NULL, "RESTORE_POINT %s", record_desc);
-               break;
-            case XLOG_FPW_CHANGE:
-               operation_desc = pgmoneta_format_and_append(NULL, "FPW_CHANGE %s", record_desc);
-               break;
-            case XLOG_END_OF_RECOVERY:
-               operation_desc = pgmoneta_format_and_append(NULL, "END_OF_RECOVERY %s", record_desc);
-               break;
-            case XLOG_FPI_FOR_HINT:
-               operation_desc = pgmoneta_format_and_append(NULL, "FPI_FOR_HINT %s", record_desc);
-               break;
-            case XLOG_FPI:
-               operation_desc = pgmoneta_format_and_append(NULL, "FPI %s", record_desc);
-               break;
-            case XLOG_CHECKPOINT_REDO:
-               operation_desc = pgmoneta_format_and_append(NULL, "CHECKPOINT_REDO %s", record_desc);
-               break;
-            case XLOG_LOGICAL_DECODING_STATUS_CHANGE:
-               if (server_config->version >= 19)
-               {
-                  operation_desc = pgmoneta_format_and_append(NULL, "LOGICAL_DECODING_STATUS_CHANGE %s", record_desc);
-               }
-               else
-               {
-                  pgmoneta_copy_string(record_desc, &operation_desc);
-               }
-               break;
-            default:
-               pgmoneta_copy_string(record_desc, &operation_desc);
-               break;
-         }
-         break;
-      }
-      default:
-         // For other resource managers, just use the original description
-         pgmoneta_copy_string(record_desc, &operation_desc);
-         break;
+      return pgmoneta_format_and_append(NULL, "UNKNOWN (%x) %s", info & ~XLR_INFO_MASK, record_desc);
    }
 
-   return operation_desc;
+   return pgmoneta_format_and_append(NULL, "%s %s", id, record_desc);
 }
 
 void

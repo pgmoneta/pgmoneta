@@ -59,7 +59,7 @@ pgmoneta_wal_parse_gist_xlog_delete_v15(struct gist_xlog_delete* wrapper, void* 
    char* ptr = (char*)rec;
    memcpy(&wrapper->data.v15.latestRemovedXid, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v15.ntodelete, ptr, sizeof(uint32_t));
+   memcpy(&wrapper->data.v15.ntodelete, ptr, sizeof(uint16_t));
 }
 
 // Parsing function for version 16
@@ -69,8 +69,9 @@ pgmoneta_wal_parse_gist_xlog_delete_v16(struct gist_xlog_delete* wrapper, void* 
    char* ptr = (char*)rec;
    memcpy(&wrapper->data.v16.snapshotConflictHorizon, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v16.ntodelete, ptr, sizeof(uint32_t));
-   ptr += sizeof(uint8_t);
+   memcpy(&wrapper->data.v16.ntodelete, ptr, sizeof(uint16_t));
+   ptr += sizeof(uint16_t);
+   memcpy(&wrapper->data.v16.is_catalog_rel, ptr, sizeof(uint8_t));
 }
 
 // Formatting function for version 15
@@ -78,7 +79,7 @@ char*
 pgmoneta_wal_format_gist_xlog_delete_v15(struct gist_xlog_delete* wrapper, char* buf)
 {
    struct gist_xlog_delete_v15* xlrec = &wrapper->data.v15;
-   buf = pgmoneta_format_and_append(buf, "latestRemovedXid: %u; ntodelete: %u", xlrec->latestRemovedXid, xlrec->ntodelete);
+   buf = pgmoneta_format_and_append(buf, "delete: latestRemovedXid %u, nitems: %u", xlrec->latestRemovedXid, xlrec->ntodelete);
    return buf;
 }
 
@@ -87,8 +88,12 @@ char*
 pgmoneta_wal_format_gist_xlog_delete_v16(struct gist_xlog_delete* wrapper, char* buf)
 {
    struct gist_xlog_delete_v16* xlrec = &wrapper->data.v16;
-   buf = pgmoneta_format_and_append(buf, "delete: snapshot_conflict_horizon_id %u, nitems: %u",
+   buf = pgmoneta_format_and_append(buf, "delete: snapshotConflictHorizon %u, nitems: %u",
                                     xlrec->snapshotConflictHorizon, xlrec->ntodelete);
+   if (server_config->version >= 17)
+   {
+      buf = pgmoneta_format_and_append(buf, ", isCatalogRel %c", xlrec->is_catalog_rel ? 'T' : 'F');
+   }
    return buf;
 }
 
@@ -131,6 +136,8 @@ pgmoneta_wal_parse_gist_xlog_page_reuse_v16(struct gist_xlog_page_reuse* wrapper
    memcpy(&wrapper->data.v16.block, ptr, sizeof(block_id));
    ptr += sizeof(block_id);
    memcpy(&wrapper->data.v16.snapshot_conflict_horizon, ptr, sizeof(struct full_transaction_id));
+   ptr += sizeof(struct full_transaction_id);
+   memcpy(&wrapper->data.v16.is_catalog_rel, ptr, sizeof(bool));
 }
 
 char*
@@ -200,11 +207,15 @@ pgmoneta_wal_format_gist_xlog_page_reuse_v16(struct gist_xlog_page_reuse* wrappe
       goto error;
    }
 
-   buf = pgmoneta_format_and_append(buf, "rel %s/%s/%s; blk %u; snapshot_conflict_horizon_id %u:%u",
+   buf = pgmoneta_format_and_append(buf, "rel %s/%s/%s; blk %u; snapshotConflictHorizon %u:%u",
                                     spcname, dbname,
                                     relname, xlrec->block,
                                     EPOCH_FROM_FULL_TRANSACTION_ID(xlrec->snapshot_conflict_horizon),
                                     XID_FROM_FULL_TRANSACTION_ID(xlrec->snapshot_conflict_horizon));
+   if (server_config->version >= 17)
+   {
+      buf = pgmoneta_format_and_append(buf, ", isCatalogRel %c", xlrec->is_catalog_rel ? 'T' : 'F');
+   }
 
    free(dbname);
    free(spcname);

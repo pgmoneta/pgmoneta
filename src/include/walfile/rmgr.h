@@ -80,9 +80,9 @@ extern "C" {
 #define RM_GENERIC_ID    20
 #define RM_LOGICALMSG_ID 21
 
-#define PG_RMGR(symname, name, desc) \
-   {                                 \
-      name, desc}
+#define PG_RMGR(symname, name, desc, identify) \
+   {                                           \
+      name, desc, identify}
 #define PG_RMGR_SUMMARY(symname, name, number_of_records) \
    {                                                      \
       name, number_of_records}
@@ -103,6 +103,7 @@ struct rmgr_data
 {
    char* name;                                                      /**< The name of the resource manager */
    char* (*rm_desc)(char* buf, struct decoded_xlog_record* record); /**< Function pointer to the RMGR description function */
+   char* (*rm_identify)(uint8_t info);                              /**< Function pointer to the RMGR record type name function */
 };
 
 /**
@@ -153,6 +154,15 @@ extern struct rmgr_stats rmgr_stats_table[RM_MAX_ID + 1];
  */
 char*
 pgmoneta_rmgr_get_name(uint8_t rmid);
+
+/**
+ * Get the record type name of a WAL record, as pg_waldump prints it
+ * @param rmid The resource manager ID
+ * @param info The record's xl_info
+ * @return The record type name, or NULL when the type is unknown
+ */
+char*
+pgmoneta_rmgr_identify(uint8_t rmid, uint8_t info);
 
 #ifdef __cplusplus
 }

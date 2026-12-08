@@ -179,7 +179,7 @@ check_point_format_v17(struct check_point* wrapper, char* buf)
                                          "tli %u; prev tli %u; fpw %s; wal_level %s; xid %u:%u; oid %u; multi %u; offset %u; "
                                          "oldest xid %u in DB %s; oldest multi %u in DB %s; "
                                          "oldest/newest commit timestamp xid: %u/%u; "
-                                         "oldest running xid %u",
+                                         "oldest running xid %u;",
                                     LSN_FORMAT_ARGS(checkpoint.redo),
                                     checkpoint.this_timeline_id,
                                     checkpoint.prev_timeline_id,
@@ -226,11 +226,11 @@ check_point_format_v19(struct check_point* wrapper, char* buf)
       goto error;
    }
 
-   buf = pgmoneta_format_and_append(buf, "redo %X/%X; "
+   buf = pgmoneta_format_and_append(buf, "redo %X/%08X; "
                                          "tli %u; prev tli %u; fpw %s; wal_level %s; logical decoding %s; xid %u:%u; oid %u; multi %u; offset %llu; "
                                          "oldest xid %u in DB %s; oldest multi %u in DB %s; "
                                          "oldest/newest commit timestamp xid: %u/%u; "
-                                         "oldest running xid %u",
+                                         "oldest running xid %u;",
                                     LSN_FORMAT_ARGS(checkpoint.redo),
                                     checkpoint.this_timeline_id,
                                     checkpoint.prev_timeline_id,
@@ -263,36 +263,7 @@ error:
 void
 check_point_parse_v13(struct check_point* wrapper, void* rec)
 {
-   char* ptr = (char*)rec;
-   memcpy(&wrapper->data.v13.redo, ptr, sizeof(xlog_rec_ptr));
-   ptr += sizeof(xlog_rec_ptr);
-   memcpy(&wrapper->data.v13.this_timeline_id, ptr, sizeof(uint32_t));
-   ptr += sizeof(uint32_t);
-   memcpy(&wrapper->data.v13.prev_timeline_id, ptr, sizeof(uint32_t));
-   ptr += sizeof(uint32_t);
-   memcpy(&wrapper->data.v13.full_page_writes, ptr, sizeof(bool));
-   ptr += sizeof(bool);
-   memcpy(&wrapper->data.v13.next_xid, ptr, sizeof(struct full_transaction_id));
-   ptr += sizeof(struct full_transaction_id);
-   memcpy(&wrapper->data.v13.next_oid, ptr, sizeof(oid));
-   ptr += sizeof(oid);
-   memcpy(&wrapper->data.v13.next_multi, ptr, sizeof(multi_xact_id));
-   ptr += sizeof(multi_xact_id);
-   memcpy(&wrapper->data.v13.next_multi_offset, ptr, sizeof(multi_xact_offset));
-   ptr += sizeof(multi_xact_offset);
-   memcpy(&wrapper->data.v13.oldest_xid, ptr, sizeof(transaction_id));
-   ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v13.oldest_xid_db, ptr, sizeof(oid));
-   ptr += sizeof(oid);
-   memcpy(&wrapper->data.v13.oldest_multi, ptr, sizeof(multi_xact_id));
-   ptr += sizeof(multi_xact_id);
-   memcpy(&wrapper->data.v13.oldest_multi_db, ptr, sizeof(oid));
-   ptr += sizeof(oid);
-   memcpy(&wrapper->data.v13.oldest_commit_ts_xid, ptr, sizeof(transaction_id));
-   ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v13.newest_commit_ts_xid, ptr, sizeof(transaction_id));
-   ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v13.oldest_active_xid, ptr, sizeof(transaction_id));
+   memcpy(&wrapper->data.v13, rec, sizeof(struct check_point_v13));
 }
 
 void
@@ -404,7 +375,7 @@ pgmoneta_wal_xlog_desc(char* buf, struct decoded_xlog_record* record)
       xlog_rec_ptr startpoint;
 
       memcpy(&startpoint, rec, sizeof(xlog_rec_ptr));
-      buf = pgmoneta_format_and_append(buf, "%X/%X", LSN_FORMAT_ARGS(startpoint));
+      buf = pgmoneta_format_and_append(buf, server_config->version >= 19 ? "%X/%08X" : "%X/%X", LSN_FORMAT_ARGS(startpoint));
    }
    else if (info == XLOG_PARAMETER_CHANGE)
    {
@@ -465,7 +436,7 @@ pgmoneta_wal_xlog_desc(char* buf, struct decoded_xlog_record* record)
       struct xl_overwrite_contrecord xlrec;
 
       memcpy(&xlrec, rec, sizeof(struct xl_overwrite_contrecord));
-      buf = pgmoneta_format_and_append(buf, "lsn %X/%X; time %s",
+      buf = pgmoneta_format_and_append(buf, server_config->version >= 19 ? "lsn %X/%08X; time %s" : "lsn %X/%X; time %s",
                                        LSN_FORMAT_ARGS(xlrec.overwritten_lsn),
                                        pgmoneta_wal_timestamptz_to_str(xlrec.overwrite_time));
    }
