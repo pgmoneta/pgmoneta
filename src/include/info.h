@@ -157,7 +157,7 @@ pgmoneta_update_info_annotate(int server, struct backup* backup, char* action, c
  * @param directory The directory
  * @param number_of_backups The number of backups
  * @param backups The backups
- * @return The result
+ * @return 0 on success (including a missing or empty directory), otherwise 1
  */
 int
 pgmoneta_load_infos(char* directory, int* number_of_backups, struct backup*** backups);
