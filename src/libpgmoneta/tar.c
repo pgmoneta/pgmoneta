@@ -114,36 +114,57 @@ pgmoneta_untar(char* src, char* dst)
    la_int64_t entry_size = 0;
    uint64_t extracted_size = 0;
    unsigned long free_space = 0;
+   char dst_file_path[MAX_PATH];
+   char link_path[MAX_PATH];
+   char* destination = NULL;
+   const char* entry_path = NULL;
+   const char* link = NULL;
+   int status;
+   int length;
+   int flags = ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_SYMLINKS;
 
    if (src == NULL || dst == NULL)
    {
       goto error;
    }
 
-   a = archive_read_new();
-   archive_read_support_format_tar(a);
+   if (!pgmoneta_exists(dst) && pgmoneta_mkdir(dst))
+   {
+      pgmoneta_log_error("Failed to create TAR destination: %s", dst);
+      goto error;
+   }
+   destination = realpath(dst, NULL);
+   if (destination == NULL)
+   {
+      pgmoneta_log_error("Failed to resolve TAR destination: %s", dst);
+      goto error;
+   }
 
+   a = archive_read_new();
+   if (a == NULL || archive_read_support_format_tar(a) != ARCHIVE_OK)
+   {
+      goto error;
+   }
    if (archive_read_open_filename(a, src, 10240) != ARCHIVE_OK)
    {
       pgmoneta_log_error("Failed to open the tar file for reading");
       goto error;
    }
 
-   while (archive_read_next_header(a, &entry) == ARCHIVE_OK)
+   while ((status = archive_read_next_header(a, &entry)) == ARCHIVE_OK)
    {
       entry_size = archive_entry_size(entry);
-      if (entry_size > 0)
+      if (entry_size < 0 || extracted_size > UINT64_MAX - (uint64_t)entry_size)
       {
-         if (extracted_size > UINT64_MAX - (uint64_t)entry_size)
-         {
-            pgmoneta_log_error("Extracted TAR size overflow for file: %s", src);
-            goto error;
-         }
-         extracted_size += (uint64_t)entry_size;
+         goto error;
       }
+      extracted_size += (uint64_t)entry_size;
    }
-
-   archive_read_close(a);
+   if (status != ARCHIVE_EOF)
+   {
+      pgmoneta_log_error("Failed to read TAR headers: %s", archive_error_string(a));
+      goto error;
+   }
    archive_read_free(a);
    a = NULL;
 
@@ -155,45 +176,58 @@ pgmoneta_untar(char* src, char* dst)
    }
 
    a = archive_read_new();
-   archive_read_support_format_tar(a);
-
+   if (a == NULL || archive_read_support_format_tar(a) != ARCHIVE_OK)
+   {
+      goto error;
+   }
    if (archive_read_open_filename(a, src, 10240) != ARCHIVE_OK)
    {
-      pgmoneta_log_error("Failed to open the tar file for reading");
+      pgmoneta_log_error("Failed to open the tar file for reading: %s", archive_error_string(a));
       goto error;
    }
 
-   while (archive_read_next_header(a, &entry) == ARCHIVE_OK)
+   while ((status = archive_read_next_header(a, &entry)) == ARCHIVE_OK)
    {
-      char dst_file_path[MAX_PATH];
-      char* entry_path = (char*)archive_entry_pathname(entry);
-
-      memset(dst_file_path, 0, sizeof(dst_file_path));
-      if (pgmoneta_ends_with(dst, "/"))
+      entry_path = archive_entry_pathname(entry);
+      if (entry_path == NULL)
       {
-         pgmoneta_snprintf(dst_file_path, sizeof(dst_file_path), "%s%s", dst, entry_path);
+         goto error;
       }
-      else
+      length = pgmoneta_snprintf(dst_file_path, sizeof(dst_file_path), "%s/%s", destination, entry_path);
+      if (length < 0 || (size_t)length >= sizeof(dst_file_path))
       {
-         pgmoneta_snprintf(dst_file_path, sizeof(dst_file_path), "%s/%s", dst, entry_path);
+         goto error;
       }
-
+      link = archive_entry_hardlink(entry);
+      if (link != NULL)
+      {
+         length = pgmoneta_snprintf(link_path, sizeof(link_path), "%s/%s", destination, link);
+         if (length < 0 || (size_t)length >= sizeof(link_path))
+         {
+            goto error;
+         }
+         archive_entry_set_hardlink(entry, link_path);
+      }
       archive_entry_set_pathname(entry, dst_file_path);
-      if (archive_read_extract(a, entry, 0) != ARCHIVE_OK)
+      if (archive_read_extract(a, entry, flags) != ARCHIVE_OK)
       {
          pgmoneta_log_error("Failed to extract entry: %s", archive_error_string(a));
          goto error;
       }
    }
-
-   archive_read_close(a);
+   if (status != ARCHIVE_EOF || archive_read_close(a) != ARCHIVE_OK)
+   {
+      pgmoneta_log_error("Failed to finish TAR extraction: %s", archive_error_string(a));
+      goto error;
+   }
    archive_read_free(a);
+   free(destination);
    return 0;
 
 error:
+   free(destination);
    if (a != NULL)
    {
-      archive_read_close(a);
       archive_read_free(a);
    }
    return 1;
