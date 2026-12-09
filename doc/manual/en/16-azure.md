@@ -71,3 +71,19 @@ azure_base_dir = directory-where-backups-will-be-stored-in
 ```
 
 under the `[pgmoneta]` section.
+
+## Commands
+
+List remote blobs in Azure:
+
+``` sh
+pgmoneta-cli azure ls primary [prefix]
+```
+
+Restore a backup directly from Azure:
+
+``` sh
+pgmoneta-cli azure restore primary <label> [position] <directory>
+```
+
+Standard commands (`backup`, `restore`, `archive`, `list-backup`, `delete`, `retain`, `expunge`, and `verify`) also work with `storage_engine = azure`. Both full and incremental backup chains are staged automatically from Azure when local backup data has been pruned.
