@@ -975,6 +975,26 @@ MCTF_TEST(test_utils_string_extras)
    free(results);
    results = NULL;
 
+   count = 7;
+   MCTF_ASSERT_INT_EQ(pgmoneta_split("a,b", NULL, &count, ','), -1, cleanup, "split should reject null results");
+   MCTF_ASSERT_INT_EQ(count, 0, cleanup, "split should reset count when results is null");
+
+   results = &s;
+   MCTF_ASSERT_INT_EQ(pgmoneta_split("a,b", &results, NULL, ','), -1, cleanup, "split should reject null count");
+   MCTF_ASSERT_PTR_NULL(results, cleanup, "split should reset results when count is null");
+
+   count = 7;
+   MCTF_ASSERT_INT_EQ(pgmoneta_split(NULL, &results, &count, ','), -1, cleanup, "split should reject null string");
+   MCTF_ASSERT_INT_EQ(count, 0, cleanup, "split should reset count for null string");
+   MCTF_ASSERT_PTR_NULL(results, cleanup, "split should reset results for null string");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_split("", &results, &count, ','), 0, cleanup, "split empty input failed");
+   MCTF_ASSERT_INT_EQ(count, 0, cleanup, "empty split count mismatch");
+   MCTF_ASSERT_PTR_NONNULL(results, cleanup, "empty split results is null");
+   MCTF_ASSERT_PTR_NULL(results[0], cleanup, "empty split should return an empty array");
+   free(results);
+   results = NULL;
+
    // pgmoneta_is_substring
 
    MCTF_ASSERT_INT_EQ(pgmoneta_is_substring("world", "hello world"), 1, cleanup, "is_substring positive failed");

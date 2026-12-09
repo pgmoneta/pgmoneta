@@ -5395,8 +5395,14 @@ pgmoneta_split(const char* string, char*** results, int* count, char delimiter)
    int num_objects = 0;
    char* token = NULL;
 
-   *results = NULL;
-   *count = 0;
+   if (results)
+   {
+      *results = NULL;
+   }
+   if (count)
+   {
+      *count = 0;
+   }
 
    if (!string || !results || !count)
    {
@@ -5417,6 +5423,7 @@ pgmoneta_split(const char* string, char*** results, int* count, char delimiter)
       temp_results[0] = NULL;
       *results = temp_results;
       temp_results = NULL;
+      free(temp);
       return 0;
    }
 
