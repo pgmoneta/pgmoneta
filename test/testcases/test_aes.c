@@ -280,6 +280,39 @@ cleanup:
 }
 
 /**
+ * Test: Management wire protocol rejects an empty payload with compression or encryption set.
+ */
+MCTF_TEST_NEGATIVE(test_management_read_json_empty_payload_fails)
+{
+   struct json* json = NULL;
+   int sockets[2] = {-1, -1};
+   uint8_t headers[2][6] = {
+      {MANAGEMENT_COMPRESSION_GZIP, MANAGEMENT_ENCRYPTION_NONE, 0, 0, 0, 0},
+      {MANAGEMENT_COMPRESSION_NONE, MANAGEMENT_ENCRYPTION_AES256_GCM, 0, 0, 0, 0}};
+
+   MCTF_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0, cleanup, "socketpair should succeed");
+
+   for (int i = 0; i < 2; i++)
+   {
+      MCTF_ASSERT(write_all(sockets[0], headers[i], sizeof(headers[i])) == 0, cleanup, "write header should succeed");
+      MCTF_ASSERT(pgmoneta_management_read_json(NULL, sockets[1], NULL, NULL, &json) != 0, cleanup, "pgmoneta_management_read_json should fail for an empty payload");
+      MCTF_ASSERT_PTR_NULL(json, cleanup, "json should remain NULL on an empty payload");
+   }
+
+cleanup:
+   if (sockets[0] != -1)
+   {
+      close(sockets[0]);
+   }
+   if (sockets[1] != -1)
+   {
+      close(sockets[1]);
+   }
+   pgmoneta_json_destroy(json);
+   MCTF_FINISH();
+}
+
+/**
  * Test: Error responses can be emitted without an existing payload.
  */
 MCTF_TEST(test_management_response_error_without_payload)
