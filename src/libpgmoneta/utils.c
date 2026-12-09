@@ -3866,7 +3866,7 @@ pgmoneta_free_space(char* path)
       return 0;
    }
 
-   return buf.f_bsize * buf.f_bavail;
+   return buf.f_frsize * buf.f_bavail;
 }
 
 unsigned long
