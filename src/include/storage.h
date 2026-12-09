@@ -101,10 +101,20 @@ pgmoneta_storage_verify_backup(int server, struct backup* backup_info);
 
 /**
  * Create a workflow for the Azure storage engine
+ * @param workflow_type The workflow type
  * @return The workflow
  */
 struct workflow*
-pgmoneta_storage_create_azure(void);
+pgmoneta_storage_create_azure(int workflow_type);
+
+/**
+ * List backup labels stored in the Azure container for a server.
+ * @param server The server index
+ * @param labels The resulting deque of backup labels
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_azure_list_backup_prefixes(int server, struct deque** labels);
 
 /**
  * Verify a backup against the Azure storage engine.
