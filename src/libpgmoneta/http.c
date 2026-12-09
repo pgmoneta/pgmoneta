@@ -37,8 +37,10 @@
 
 /* system */
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <poll.h>
+#include <stdint.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
@@ -49,9 +51,23 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
+struct http_chunk_stream
+{
+   SSL* ssl;
+   int socket;
+   const char* prefetched;
+   size_t prefetched_size;
+   size_t prefetched_pos;
+};
+
 static void http_set_socket_timeouts(int socket);
 static int http_wait(int socket, short events, time_t deadline);
 static ssize_t http_write_bytes(SSL* ssl, int socket, char* buffer, size_t size);
+static ssize_t http_chunk_read_some(struct http_chunk_stream* stream, char* dst, size_t max_len);
+static int http_chunk_read_exact(struct http_chunk_stream* stream, char* dst, size_t len);
+static int http_chunk_read_crlf(struct http_chunk_stream* stream);
+static int http_chunk_read_line(struct http_chunk_stream* stream, char* line, size_t max_len);
+static int http_parse_chunk_size(const char* line, size_t* chunk_size);
 static int http_parse_header(char** header, struct http_response* http_response);
 static int http_read_response_body(SSL* ssl, int socket, struct http_response* http_response);
 static int http_read_response_header(SSL* ssl, int socket, char** header_text, struct http_response* http_response);
@@ -887,14 +903,180 @@ error:
    return MESSAGE_STATUS_ERROR;
 }
 
+static ssize_t
+http_chunk_read_some(struct http_chunk_stream* stream, char* dst, size_t max_len)
+{
+   if (stream->prefetched_pos < stream->prefetched_size)
+   {
+      size_t remaining = stream->prefetched_size - stream->prefetched_pos;
+      size_t n = max_len < remaining ? max_len : remaining;
+
+      memcpy(dst, stream->prefetched + stream->prefetched_pos, n);
+      stream->prefetched_pos += n;
+      return (ssize_t)n;
+   }
+
+   return http_read_bytes(stream->ssl, stream->socket, dst, max_len);
+}
+
+static int
+http_chunk_read_exact(struct http_chunk_stream* stream, char* dst, size_t len)
+{
+   size_t offset = 0;
+
+   while (offset < len)
+   {
+      ssize_t n = http_chunk_read_some(stream, dst + offset, len - offset);
+      if (n <= 0)
+      {
+         return MESSAGE_STATUS_ERROR;
+      }
+      offset += (size_t)n;
+   }
+
+   return MESSAGE_STATUS_OK;
+}
+
+static int
+http_chunk_read_crlf(struct http_chunk_stream* stream)
+{
+   char crlf[2];
+
+   if (http_chunk_read_exact(stream, crlf, sizeof(crlf)) != MESSAGE_STATUS_OK)
+   {
+      return MESSAGE_STATUS_ERROR;
+   }
+
+   if (crlf[0] != '\r' || crlf[1] != '\n')
+   {
+      return MESSAGE_STATUS_ERROR;
+   }
+
+   return MESSAGE_STATUS_OK;
+}
+
+static int
+http_chunk_read_line(struct http_chunk_stream* stream, char* line, size_t max_len)
+{
+   size_t pos = 0;
+   bool saw_cr = false;
+
+   if (stream == NULL || line == NULL || max_len == 0)
+   {
+      return MESSAGE_STATUS_ERROR;
+   }
+
+   while (1)
+   {
+      char c = 0;
+      ssize_t n = http_chunk_read_some(stream, &c, 1);
+
+      if (n <= 0)
+      {
+         return MESSAGE_STATUS_ERROR;
+      }
+
+      if (saw_cr)
+      {
+         if (c != '\n')
+         {
+            return MESSAGE_STATUS_ERROR;
+         }
+         line[pos] = '\0';
+         return MESSAGE_STATUS_OK;
+      }
+
+      if (c == '\r')
+      {
+         saw_cr = true;
+         continue;
+      }
+
+      if (c == '\n')
+      {
+         return MESSAGE_STATUS_ERROR;
+      }
+
+      if (pos >= max_len - 1)
+      {
+         return MESSAGE_STATUS_ERROR;
+      }
+
+      line[pos++] = c;
+   }
+}
+
+static int
+http_parse_chunk_size(const char* line, size_t* chunk_size)
+{
+   const char* p = line;
+   size_t value = 0;
+
+   if (line == NULL || chunk_size == NULL)
+   {
+      return MESSAGE_STATUS_ERROR;
+   }
+
+   while (isxdigit((unsigned char)*p))
+   {
+      unsigned int digit;
+      unsigned char c = (unsigned char)*p;
+
+      if (c >= '0' && c <= '9')
+      {
+         digit = (unsigned int)(c - '0');
+      }
+      else if (c >= 'a' && c <= 'f')
+      {
+         digit = (unsigned int)(c - 'a' + 10);
+      }
+      else
+      {
+         digit = (unsigned int)(c - 'A' + 10);
+      }
+
+      if (value > (SIZE_MAX - digit) / 16)
+      {
+         return MESSAGE_STATUS_ERROR;
+      }
+
+      value = value * 16 + digit;
+      p++;
+   }
+
+   if (p == line)
+   {
+      return MESSAGE_STATUS_ERROR;
+   }
+
+   /* Allow optional BWS before a chunk extension (';') or end of line */
+   while (*p == ' ' || *p == '\t')
+   {
+      p++;
+   }
+
+   if (*p != '\0' && *p != ';')
+   {
+      return MESSAGE_STATUS_ERROR;
+   }
+
+   *chunk_size = value;
+   return MESSAGE_STATUS_OK;
+}
+
 static int
 http_read_chunked_body(SSL* ssl, int socket, struct http_response* http_response)
 {
    char buffer[8192];
-   ssize_t bytes_read;
+   char line[4096];
    char* prefetched = (char*)http_response->payload.data;
-   size_t prefetched_size = http_response->payload.data_size;
-   size_t prefetched_pos = 0;
+   struct http_chunk_stream stream = {
+      .ssl = ssl,
+      .socket = socket,
+      .prefetched = prefetched,
+      .prefetched_size = http_response->payload.data_size,
+      .prefetched_pos = 0,
+   };
 
    // body bytes may already be buffered while reading headers; chunk decode
    // from those bytes first, then continue reading from the socket.
@@ -903,129 +1085,76 @@ http_read_chunked_body(SSL* ssl, int socket, struct http_response* http_response
 
    while (1)
    {
-      // read chunk size line
-      char chunk_size_line[32] = {0};
-      int line_pos = 0;
+      size_t chunk_size = 0;
+      size_t chunk_read = 0;
 
-      while (line_pos < (int)sizeof(chunk_size_line) - 1)
+      if (http_chunk_read_line(&stream, line, sizeof(line)) != MESSAGE_STATUS_OK)
       {
-         char c;
-         // check the prefetched bytes for ordering them
-         if (prefetched_pos < prefetched_size)
-         {
-            c = prefetched[prefetched_pos++];
-            bytes_read = 1;
-         }
-         else
-         {
-            bytes_read = http_read_bytes(ssl, socket, &c, 1);
-         }
-         if (bytes_read <= 0)
-            goto error;
-
-         if (c == '\n')
-            break;
-         if (c != '\r')
-            chunk_size_line[line_pos++] = c;
+         goto error;
       }
 
-      size_t chunk_size = strtoul(chunk_size_line, NULL, 16);
+      if (http_parse_chunk_size(line, &chunk_size) != MESSAGE_STATUS_OK)
+      {
+         goto error;
+      }
 
-      // last chunk
-      // we read 2 bytes here cause the \r\n
       if (chunk_size == 0)
       {
-         char trailing[2];
-         // check if prefetched bytes are available
-         if (prefetched_pos < prefetched_size)
+         /* Consume optional trailer fields terminated by an empty CRLF line */
+         while (1)
          {
-            size_t remaining_prefetched = prefetched_size - prefetched_pos;
-            if (remaining_prefetched >= 2)
+            if (http_chunk_read_line(&stream, line, sizeof(line)) != MESSAGE_STATUS_OK)
             {
-               memcpy(trailing, prefetched + prefetched_pos, 2);
-               prefetched_pos += 2;
-               bytes_read = 2;
+               goto error;
             }
-            else
+            if (line[0] == '\0')
             {
-               bytes_read = http_read_bytes(ssl, socket, trailing, 2);
+               break;
+            }
+            if (strchr(line, ':') == NULL)
+            {
+               goto error;
             }
          }
-         else
-         {
-            bytes_read = http_read_bytes(ssl, socket, trailing, 2);
-         }
-         if (bytes_read != 2)
-            goto error;
          break;
       }
 
-      // read chucnk data
-      size_t chunk_read = 0;
       while (chunk_read < chunk_size)
       {
          size_t to_read = chunk_size - chunk_read;
-         if (to_read > sizeof(buffer) - 1)
-            to_read = sizeof(buffer) - 1;
+         ssize_t bytes_read;
 
-         // check if the prefetched bytes are available
-         if (prefetched_pos < prefetched_size)
+         if (to_read > sizeof(buffer) - 1)
          {
-            size_t remaining_prefetched = prefetched_size - prefetched_pos;
-            size_t from_prefetched = to_read < remaining_prefetched ? to_read : remaining_prefetched;
-            memcpy(buffer, prefetched + prefetched_pos, from_prefetched);
-            prefetched_pos += from_prefetched;
-            bytes_read = (ssize_t)from_prefetched;
+            to_read = sizeof(buffer) - 1;
          }
-         else
-         {
-            bytes_read = http_read_bytes(ssl, socket, buffer, to_read);
-         }
+
+         bytes_read = http_chunk_read_some(&stream, buffer, to_read);
          if (bytes_read <= 0)
+         {
             goto error;
+         }
 
          if (http_response->write_cb != NULL)
          {
-            if (http_response->write_cb(buffer, bytes_read, http_response->write_userdata) != (size_t)bytes_read)
+            if (http_response->write_cb(buffer, (size_t)bytes_read, http_response->write_userdata) != (size_t)bytes_read)
+            {
                goto error;
+            }
          }
          else
          {
-            http_response->payload.data = pgmoneta_append_bytes(http_response->payload.data, buffer, bytes_read, http_response->payload.data_size);
-            http_response->payload.data_size += bytes_read;
+            http_response->payload.data = pgmoneta_append_bytes(http_response->payload.data, buffer, (size_t)bytes_read, http_response->payload.data_size);
+            http_response->payload.data_size += (size_t)bytes_read;
          }
-         chunk_read += bytes_read;
-      }
-      // the chunk size must match
-      // notice it does not include the \r\n
-      if (chunk_read != chunk_size)
-         goto error;
 
-      // read the traling CLF or \r\n
-      char trailing[2];
-      if (prefetched_pos < prefetched_size)
-      {
-         size_t remaining_prefetched = prefetched_size - prefetched_pos;
-         if (remaining_prefetched >= 2)
-         {
-            memcpy(trailing, prefetched + prefetched_pos, 2);
-            prefetched_pos += 2;
-            bytes_read = 2;
-         }
-         else
-         {
-            bytes_read = http_read_bytes(ssl, socket, trailing, 2);
-         }
+         chunk_read += (size_t)bytes_read;
       }
-      else
-      {
-         bytes_read = http_read_bytes(ssl, socket, trailing, 2);
-      }
-      if (bytes_read != 2)
-         goto error;
 
-      if (trailing[0] != '\r' || trailing[1] != '\n')
+      if (http_chunk_read_crlf(&stream) != MESSAGE_STATUS_OK)
+      {
          goto error;
+      }
    }
 
    free(prefetched);

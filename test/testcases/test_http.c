@@ -40,6 +40,10 @@
 #include <sys/time.h>
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
+#if !defined(MSG_NOSIGNAL) && !defined(SO_NOSIGPIPE)
+#include <signal.h>
+#endif
 
 struct echo_server
 {
@@ -49,16 +53,21 @@ struct echo_server
    bool running;
    char* response;
    size_t response_len;
+   const char* const* segments;
+   size_t num_segments;
 };
 
 static struct echo_server* test_server = NULL;
 
 static void* echo_server_thread(void* arg);
-static int start_echo_server(int port, char* response, size_t response_len);
+static int start_echo_server(int port, char* response, size_t response_len,
+                             const char* const* segments, size_t num_segments);
 static int stop_echo_server(void);
 static void setup_echo_server(char* response);
 static void setup_echo_server_binary(char* response, size_t response_len);
+static void setup_echo_server_segmented(const char* const* segments, size_t num_segments);
 static void teardown_echo_server(void);
+static int run_echo_request(char* response_text, const char* path, int* out_status);
 
 MCTF_TEST(test_pgmoneta_http_get)
 {
@@ -735,10 +744,225 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_pgmoneta_http_chunked_split_crlf)
+{
+   int status;
+   struct http* connection = NULL;
+   struct http_request* request = NULL;
+   struct http_response* response = NULL;
+   const char* hostname = "localhost";
+   int port = 9999;
+   bool secure = false;
+
+   /* Split right inside trailing CRLF sequences across prefetch and socket reads */
+   const char* segments[] = {
+      "HTTP/1.1 200 OK\r\n"
+      "Transfer-Encoding: chunked\r\n"
+      "Connection: close\r\n"
+      "\r\n"
+      "5\r\nHello\r",
+      "\n8\r\n, World!\r",
+      "\n0\r\n\r",
+      "\n"};
+
+   setup_echo_server_segmented(segments, sizeof(segments) / sizeof(segments[0]));
+
+   MCTF_ASSERT(!pgmoneta_http_create((char*)hostname, port, secure, &connection), cleanup, "failed to establish connection");
+   MCTF_ASSERT(!pgmoneta_http_request_create(PGMONETA_HTTP_GET, "/chunked-split", &request), cleanup, "failed to create request");
+
+   status = pgmoneta_http_invoke(connection, request, &response);
+   MCTF_ASSERT_INT_EQ(status, PGMONETA_HTTP_STATUS_OK, cleanup, "chunked HTTP request failed on split CRLF");
+   MCTF_ASSERT_INT_EQ((int)response->payload.data_size, 13, cleanup, "chunked body size mismatch");
+   MCTF_ASSERT(!memcmp(response->payload.data, "Hello, World!", 13), cleanup, "chunked body content mismatch");
+
+cleanup:
+   pgmoneta_http_request_destroy(request);
+   pgmoneta_http_response_destroy(response);
+   pgmoneta_http_destroy(connection);
+   teardown_echo_server();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pgmoneta_http_chunked_extensions_and_trailers)
+{
+   int status;
+   struct http* connection = NULL;
+   struct http_request* request = NULL;
+   struct http_response* response = NULL;
+   const char* hostname = "localhost";
+   int port = 9999;
+   bool secure = false;
+
+   char* response_text =
+      "HTTP/1.1 200 OK\r\n"
+      "Transfer-Encoding: chunked\r\n"
+      "Connection: close\r\n"
+      "\r\n"
+      "5;ext=val;flag\r\n"
+      "Hello\r\n"
+      "8;longext=abcdefghijklmnopqrstuvwxyz0123456789\r\n"
+      ", World!\r\n"
+      "0;last=1\r\n"
+      "X-Checksum: abc123\r\n"
+      "\r\n";
+
+   setup_echo_server(response_text);
+
+   MCTF_ASSERT(!pgmoneta_http_create((char*)hostname, port, secure, &connection), cleanup, "failed to establish connection");
+   MCTF_ASSERT(!pgmoneta_http_request_create(PGMONETA_HTTP_GET, "/chunked-ext", &request), cleanup, "failed to create request");
+
+   status = pgmoneta_http_invoke(connection, request, &response);
+   MCTF_ASSERT_INT_EQ(status, PGMONETA_HTTP_STATUS_OK, cleanup, "chunked HTTP request failed with extensions/trailers");
+   MCTF_ASSERT_INT_EQ((int)response->payload.data_size, 13, cleanup, "chunked body size mismatch");
+   MCTF_ASSERT(!memcmp(response->payload.data, "Hello, World!", 13), cleanup, "chunked body content mismatch");
+
+cleanup:
+   pgmoneta_http_request_destroy(request);
+   pgmoneta_http_response_destroy(response);
+   pgmoneta_http_destroy(connection);
+   teardown_echo_server();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_pgmoneta_http_chunked_invalid_size_rejected)
+{
+   struct
+   {
+      const char* label;
+      const char* body;
+   } invalid_cases[] = {
+      {"not_hex", "not_hex\r\nHello\r\n0\r\n\r\n"},
+      {"5x", "5x\r\nHello\r\n0\r\n\r\n"},
+      {"+5", "+5\r\nHello\r\n0\r\n\r\n"},
+      {"0x5", "0x5\r\nHello\r\n0\r\n\r\n"},
+      {"empty", "\r\n\r\n"},
+      {";ext=1", ";ext=1\r\n\r\n"},
+      {"overflow", "10000000000000005\r\nHello\r\n0\r\n\r\n"},
+   };
+   char response_text[256];
+   int status = PGMONETA_HTTP_STATUS_OK;
+
+   for (size_t i = 0; i < sizeof(invalid_cases) / sizeof(invalid_cases[0]); i++)
+   {
+      int n = snprintf(response_text, sizeof(response_text),
+                       "HTTP/1.1 200 OK\r\n"
+                       "Transfer-Encoding: chunked\r\n"
+                       "Connection: close\r\n"
+                       "\r\n"
+                       "%s",
+                       invalid_cases[i].body);
+      MCTF_ASSERT(n > 0 && (size_t)n < sizeof(response_text), cleanup, "failed to format invalid chunk test response");
+      MCTF_ASSERT(!run_echo_request(response_text, "/chunked-invalid", &status), cleanup, "failed to invoke HTTP request");
+      MCTF_ASSERT_INT_EQ(status, PGMONETA_HTTP_STATUS_ERROR, cleanup, "invalid chunk size '%s' must be rejected", invalid_cases[i].label);
+   }
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_pgmoneta_http_chunked_oversized_size_line_rejected)
+{
+   char response_text[4200];
+   int header_len;
+   int status = PGMONETA_HTTP_STATUS_OK;
+
+   header_len = snprintf(response_text, sizeof(response_text),
+                         "HTTP/1.1 200 OK\r\n"
+                         "Transfer-Encoding: chunked\r\n"
+                         "Connection: close\r\n"
+                         "\r\n");
+   MCTF_ASSERT(header_len > 0 && (size_t)header_len + 4096 + sizeof("\r\nHello\r\n0\r\n\r\n") <= sizeof(response_text),
+               cleanup, "failed to format oversized chunk size response");
+
+   /* 4096-byte chunk-size line exceeds the 4095-char capacity of line[4096] */
+   memset(response_text + header_len, '0', 4095);
+   response_text[header_len + 4095] = '5';
+   memcpy(response_text + header_len + 4096, "\r\nHello\r\n0\r\n\r\n", sizeof("\r\nHello\r\n0\r\n\r\n"));
+
+   MCTF_ASSERT(!run_echo_request(response_text, "/chunked-oversized", &status), cleanup, "failed to invoke HTTP request");
+   MCTF_ASSERT_INT_EQ(status, PGMONETA_HTTP_STATUS_ERROR, cleanup, "4096-byte chunk size line must be rejected");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_pgmoneta_http_chunked_truncated_trailer_rejected)
+{
+   int status = PGMONETA_HTTP_STATUS_OK;
+
+   char* response_text =
+      "HTTP/1.1 200 OK\r\n"
+      "Transfer-Encoding: chunked\r\n"
+      "Connection: close\r\n"
+      "\r\n"
+      "5\r\n"
+      "Hello\r\n"
+      "0\r\n"
+      "\r";
+
+   MCTF_ASSERT(!run_echo_request(response_text, "/chunked-trunc", &status), cleanup, "failed to invoke HTTP request");
+   MCTF_ASSERT_INT_EQ(status, PGMONETA_HTTP_STATUS_ERROR, cleanup, "truncated final CRLF must be rejected");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_pgmoneta_http_chunked_truncated_trailer_header_rejected)
+{
+   int status = PGMONETA_HTTP_STATUS_OK;
+
+   char* response_text =
+      "HTTP/1.1 200 OK\r\n"
+      "Transfer-Encoding: chunked\r\n"
+      "Connection: close\r\n"
+      "\r\n"
+      "5\r\n"
+      "Hello\r\n"
+      "0\r\n"
+      "X-Checksum: abc\r\n";
+
+   MCTF_ASSERT(!run_echo_request(response_text, "/chunked-trunc-trailer", &status), cleanup, "failed to invoke HTTP request");
+   MCTF_ASSERT_INT_EQ(status, PGMONETA_HTTP_STATUS_ERROR, cleanup, "truncated trailer section without terminating CRLF must be rejected");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+static int
+echo_send_all(int fd, const char* data, size_t len)
+{
+   size_t offset = 0;
+   int flags = 0;
+
+#if defined(MSG_NOSIGNAL)
+   flags = MSG_NOSIGNAL;
+#endif
+
+   while (offset < len)
+   {
+      ssize_t sent = send(fd, data + offset, len - offset, flags);
+      if (sent <= 0)
+      {
+         if (sent < 0 && errno == EINTR)
+         {
+            continue;
+         }
+         return -1;
+      }
+      offset += (size_t)sent;
+   }
+
+   return 0;
+}
+
 static void*
 echo_server_thread(void* arg)
 {
    struct echo_server* server = (struct echo_server*)arg;
+
+#if !defined(MSG_NOSIGNAL) && !defined(SO_NOSIGPIPE)
+   signal(SIGPIPE, SIG_IGN);
+#endif
 
    while (server->running)
    {
@@ -781,13 +1005,32 @@ echo_server_thread(void* arg)
             continue;
          }
 
+#if defined(SO_NOSIGPIPE)
+         int nosigpipe = 1;
+         setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
+#endif
+
          char buffer[4096];
          ssize_t bytes_read = recv(client_fd, buffer, sizeof(buffer) - 1, 0);
 
          if (bytes_read > 0)
          {
             buffer[bytes_read] = '\0';
-            send(client_fd, server->response, server->response_len, 0);
+            if (server->segments != NULL && server->num_segments > 0)
+            {
+               for (size_t i = 0; i < server->num_segments; i++)
+               {
+                  if (echo_send_all(client_fd, server->segments[i], strlen(server->segments[i])) != 0)
+                  {
+                     break;
+                  }
+                  usleep(20000);
+               }
+            }
+            else
+            {
+               echo_send_all(client_fd, server->response, server->response_len);
+            }
          }
 
          close(client_fd);
@@ -798,7 +1041,8 @@ echo_server_thread(void* arg)
 }
 
 static int
-start_echo_server(int port, char* response, size_t response_len)
+start_echo_server(int port, char* response, size_t response_len,
+                  const char* const* segments, size_t num_segments)
 {
    if (test_server != NULL)
    {
@@ -813,7 +1057,7 @@ start_echo_server(int port, char* response, size_t response_len)
 
    test_server->port = port;
    test_server->running = false;
-   if (response == NULL)
+   if (response == NULL && segments == NULL)
    {
       response = "HTTP/1.1 200 OK\r\n"
                  "Content-Type: application/json\r\n"
@@ -824,6 +1068,8 @@ start_echo_server(int port, char* response, size_t response_len)
    }
    test_server->response = response;
    test_server->response_len = response_len;
+   test_server->segments = segments;
+   test_server->num_segments = num_segments;
 
    test_server->socket_fd = socket(AF_INET, SOCK_STREAM, 0);
    if (test_server->socket_fd < 0)
@@ -905,13 +1151,19 @@ setup_echo_server(char* response)
 {
    pgmoneta_test_setup();
    size_t len = response != NULL ? strlen(response) : 0;
-   start_echo_server(9999, response, len);
+   start_echo_server(9999, response, len, NULL, 0);
 }
 static void
 setup_echo_server_binary(char* response, size_t response_len)
 {
    pgmoneta_test_setup();
-   start_echo_server(9999, response, response_len);
+   start_echo_server(9999, response, response_len, NULL, 0);
+}
+static void
+setup_echo_server_segmented(const char* const* segments, size_t num_segments)
+{
+   pgmoneta_test_setup();
+   start_echo_server(9999, NULL, 0, segments, num_segments);
 }
 
 static void
@@ -919,4 +1171,34 @@ teardown_echo_server(void)
 {
    stop_echo_server();
    pgmoneta_test_teardown();
+}
+
+static int
+run_echo_request(char* response_text, const char* path, int* out_status)
+{
+   int ret = 1;
+   struct http* connection = NULL;
+   struct http_request* request = NULL;
+   struct http_response* response = NULL;
+
+   setup_echo_server(response_text);
+
+   if (pgmoneta_http_create("localhost", 9999, false, &connection) != 0)
+   {
+      goto cleanup;
+   }
+   if (pgmoneta_http_request_create(PGMONETA_HTTP_GET, (char*)path, &request) != 0)
+   {
+      goto cleanup;
+   }
+
+   *out_status = pgmoneta_http_invoke(connection, request, &response);
+   ret = 0;
+
+cleanup:
+   pgmoneta_http_request_destroy(request);
+   pgmoneta_http_response_destroy(response);
+   pgmoneta_http_destroy(connection);
+   teardown_echo_server();
+   return ret;
 }
