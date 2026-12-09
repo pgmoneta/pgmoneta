@@ -41,6 +41,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -618,6 +619,7 @@ int
 pgmoneta_bzip2_string(char* s, unsigned char** buffer, size_t* buffer_size)
 {
    size_t source_len;
+   size_t overhead;
    unsigned int dest_len;
    int bzip2_err;
 
@@ -636,7 +638,20 @@ pgmoneta_bzip2_string(char* s, unsigned char** buffer, size_t* buffer_size)
    }
 
    source_len = strlen(s);
-   dest_len = source_len + (source_len * 0.01) + 600;
+   if (source_len > UINT_MAX)
+   {
+      pgmoneta_log_error("Bzip2: Input is too large for buffer compression");
+      return 1;
+   }
+
+   /* Allow 1% plus 600 bytes, rounding the percentage up. */
+   overhead = source_len / 100 + (source_len % 100 != 0) + 600;
+   if (source_len > UINT_MAX - overhead)
+   {
+      pgmoneta_log_error("Bzip2: Input is too large for buffer compression");
+      return 1;
+   }
+   dest_len = (unsigned int)(source_len + overhead);
 
    *buffer = (unsigned char*)malloc(dest_len);
    if (!*buffer)
@@ -645,7 +660,7 @@ pgmoneta_bzip2_string(char* s, unsigned char** buffer, size_t* buffer_size)
       return 1;
    }
 
-   bzip2_err = BZ2_bzBuffToBuffCompress((char*)(*buffer), &dest_len, s, source_len, 9, 0, 0);
+   bzip2_err = BZ2_bzBuffToBuffCompress((char*)(*buffer), &dest_len, s, (unsigned int)source_len, 9, 0, 0);
    if (bzip2_err != BZ_OK)
    {
       pgmoneta_log_error("Bzip2: Compress failed");

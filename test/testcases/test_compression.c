@@ -39,6 +39,8 @@
 #include <tsclient.h>
 #include <tscommon.h>
 #include <mctf.h>
+#include <bzlib.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1547,6 +1549,37 @@ MCTF_TEST_NEGATIVE(test_compression_zstd_stream_decode_truncated)
 
 cleanup:
    pgmoneta_compressor_destroy(d);
+   free(compressed);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_bzip2_string_roundtrip)
+{
+   char input[4097];
+   char output[4097];
+   unsigned char* compressed = NULL;
+   size_t compressed_size = 0;
+   unsigned int output_size;
+   size_t lengths[] = {0, 1, 99, 100, 101, sizeof(input) - 1};
+
+   for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++)
+   {
+      for (size_t j = 0; j < lengths[i]; j++)
+      {
+         input[j] = (char)(1 + (j * 73 + j / 7) % 127);
+      }
+      input[lengths[i]] = '\0';
+      MCTF_ASSERT_INT_EQ(pgmoneta_bzip2_string(input, &compressed, &compressed_size), 0, cleanup, "compression failed");
+      MCTF_ASSERT_PTR_NONNULL(compressed, cleanup, "missing compressed data");
+      MCTF_ASSERT(compressed_size > 0 && compressed_size <= UINT_MAX, cleanup, "invalid compressed size");
+      output_size = sizeof(output);
+      MCTF_ASSERT_INT_EQ(BZ2_bzBuffToBuffDecompress(output, &output_size, (char*)compressed, (unsigned int)compressed_size, 0, 0), BZ_OK, cleanup, "decompression failed");
+      MCTF_ASSERT_INT_EQ(output_size, lengths[i], cleanup, "roundtrip length changed");
+      MCTF_ASSERT(memcmp(input, output, lengths[i]) == 0, cleanup, "roundtrip contents changed");
+      free(compressed);
+      compressed = NULL;
+   }
+cleanup:
    free(compressed);
    MCTF_FINISH();
 }
