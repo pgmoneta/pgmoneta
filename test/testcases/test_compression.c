@@ -1297,3 +1297,256 @@ MCTF_TEST_NEGATIVE(test_bzip2_string_null_and_invalid)
 cleanup:
    MCTF_FINISH();
 }
+
+#define ZSTD_STREAM_DECODED  0
+#define ZSTD_STREAM_ERROR    1
+#define ZSTD_STREAM_MISMATCH 2
+
+static int
+zstd_stream_encode(const char* src, size_t src_size, size_t chunk, size_t out_capacity,
+                   char** compressed_out, size_t* compressed_size_out)
+{
+   struct compressor* c = NULL;
+   char* out = NULL;
+   char* res = NULL;
+   size_t res_size = 0;
+   size_t res_cap = 0;
+   size_t pos = 0;
+   size_t n = 0;
+   size_t produced = 0;
+   bool last = false;
+   bool finished = false;
+   int ret = 1;
+
+   *compressed_out = NULL;
+   *compressed_size_out = 0;
+
+   out = malloc(out_capacity);
+   if (out == NULL || pgmoneta_zstd_compressor_create(&c))
+   {
+      goto done;
+   }
+
+   do
+   {
+      n = MIN(chunk, src_size - pos);
+      last = (pos + n == src_size);
+      pgmoneta_compressor_prepare(c, (void*)(src + pos), n, last);
+      finished = false;
+      while (!finished)
+      {
+         if (c->compress(c, out, out_capacity, &produced, &finished))
+         {
+            goto done;
+         }
+         if (produced > 0)
+         {
+            if (res_size + produced > res_cap)
+            {
+               size_t new_cap = res_cap == 0 ? 4096 : res_cap;
+               char* tmp = NULL;
+               while (new_cap < res_size + produced)
+               {
+                  new_cap *= 2;
+               }
+               tmp = realloc(res, new_cap);
+               if (tmp == NULL)
+               {
+                  goto done;
+               }
+               res = tmp;
+               res_cap = new_cap;
+            }
+            memcpy(res + res_size, out, produced);
+            res_size += produced;
+         }
+      }
+      pos += n;
+   }
+   while (!last);
+
+   *compressed_out = res;
+   *compressed_size_out = res_size;
+   res = NULL;
+   ret = 0;
+
+done:
+   pgmoneta_compressor_destroy(c);
+   free(out);
+   free(res);
+   return ret;
+}
+
+static int
+zstd_stream_decode(const char* src, size_t src_size, size_t chunk, size_t out_capacity,
+                   const char* expected, size_t expected_size, bool trailing_empty_last)
+{
+   struct compressor* d = NULL;
+   char* out = NULL;
+   size_t pos = 0;
+   size_t total = 0;
+   size_t n = 0;
+   size_t produced = 0;
+   bool last = false;
+   bool finished = false;
+   int ret = ZSTD_STREAM_ERROR;
+
+   out = malloc(out_capacity);
+   if (out == NULL || pgmoneta_zstd_compressor_create(&d))
+   {
+      goto done;
+   }
+
+   do
+   {
+      n = MIN(chunk, src_size - pos);
+      last = !trailing_empty_last && (pos + n == src_size);
+      pgmoneta_compressor_prepare(d, (void*)(src + pos), n, last);
+      finished = false;
+      while (!finished)
+      {
+         if (d->decompress(d, out, out_capacity, &produced, &finished))
+         {
+            goto done;
+         }
+         if (total + produced > expected_size ||
+             (produced > 0 && memcmp(out, expected + total, produced) != 0))
+         {
+            ret = ZSTD_STREAM_MISMATCH;
+            goto done;
+         }
+         total += produced;
+      }
+      pos += n;
+   }
+   while (pos < src_size);
+
+   if (trailing_empty_last)
+   {
+      pgmoneta_compressor_prepare(d, (void*)src, 0, true);
+      finished = false;
+      while (!finished)
+      {
+         if (d->decompress(d, out, out_capacity, &produced, &finished))
+         {
+            goto done;
+         }
+         if (total + produced > expected_size ||
+             (produced > 0 && memcmp(out, expected + total, produced) != 0))
+         {
+            ret = ZSTD_STREAM_MISMATCH;
+            goto done;
+         }
+         total += produced;
+      }
+   }
+
+   ret = total == expected_size ? ZSTD_STREAM_DECODED : ZSTD_STREAM_MISMATCH;
+
+done:
+   pgmoneta_compressor_destroy(d);
+   free(out);
+   return ret;
+}
+
+MCTF_TEST(test_compression_zstd_stream_decode)
+{
+   size_t size = 64 * 1024 + 137;
+   char* data = NULL;
+   char* compressed = NULL;
+   size_t compressed_size = 0;
+
+   pgmoneta_test_setup();
+
+   data = malloc(size);
+   MCTF_ASSERT_PTR_NONNULL(data, cleanup, "allocation failed");
+   for (size_t i = 0; i < size; i++)
+   {
+      data[i] = (char)('A' + (i % 26));
+   }
+
+   MCTF_ASSERT_INT_EQ(zstd_stream_encode(data, size, 4096, 4096, &compressed, &compressed_size), 0,
+                      cleanup, "streaming zstd encode failed");
+   MCTF_ASSERT(compressed_size > 0, cleanup, "compressed size should be > 0");
+
+   /* Standard streamer-sized chunks */
+   MCTF_ASSERT_INT_EQ(zstd_stream_decode(compressed, compressed_size, BUFFER_SIZE, BUFFER_SIZE,
+                                         data, size, false),
+                      ZSTD_STREAM_DECODED, cleanup, "zstd decode with BUFFER_SIZE failed");
+
+   /* Small input chunks + tiny output buffer (fills output buffer multiple times) */
+   MCTF_ASSERT_INT_EQ(zstd_stream_decode(compressed, compressed_size, 17, 64,
+                                         data, size, false),
+                      ZSTD_STREAM_DECODED, cleanup, "zstd decode with small chunks and output buffer failed");
+
+   /* Trailing empty EOF chunk after complete frame */
+   MCTF_ASSERT_INT_EQ(zstd_stream_decode(compressed, compressed_size, compressed_size, BUFFER_SIZE,
+                                         data, size, true),
+                      ZSTD_STREAM_DECODED, cleanup, "zstd decode with trailing empty last_chunk failed");
+
+   free(compressed);
+   compressed = NULL;
+   compressed_size = 0;
+
+   /* Empty payload compressed as a valid ZSTD frame */
+   MCTF_ASSERT_INT_EQ(zstd_stream_encode("", 0, 1, 1024, &compressed, &compressed_size), 0,
+                      cleanup, "encoding empty zstd frame failed");
+   MCTF_ASSERT_INT_EQ(zstd_stream_decode(compressed, compressed_size, BUFFER_SIZE, BUFFER_SIZE,
+                                         "", 0, false),
+                      ZSTD_STREAM_DECODED, cleanup, "decoding empty zstd frame failed");
+
+cleanup:
+   free(compressed);
+   free(data);
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_compression_zstd_stream_decode_truncated)
+{
+   char payload[4096];
+   char* compressed = NULL;
+   size_t compressed_size = 0;
+   struct compressor* d = NULL;
+   char out[64];
+   size_t produced = 0;
+   bool finished = false;
+
+   pgmoneta_test_setup();
+
+   for (size_t i = 0; i < sizeof(payload); i++)
+   {
+      payload[i] = (char)('a' + (i % 26));
+   }
+
+   MCTF_ASSERT_INT_EQ(zstd_stream_encode(payload, sizeof(payload), 1024, 1024, &compressed, &compressed_size), 0,
+                      cleanup, "zstd encode failed");
+   MCTF_ASSERT(compressed_size > 8, cleanup, "compressed stream unexpectedly small");
+
+   /* Truncated just before frame end / checksum */
+   MCTF_ASSERT_INT_EQ(zstd_stream_decode(compressed, compressed_size - 4, BUFFER_SIZE, BUFFER_SIZE,
+                                         payload, sizeof(payload), false),
+                      ZSTD_STREAM_ERROR, cleanup, "truncated zstd frame (size - 4) must fail instead of hanging");
+
+   /* Cut in the middle of the frame */
+   MCTF_ASSERT_INT_EQ(zstd_stream_decode(compressed, compressed_size / 2, 13, 64,
+                                         payload, sizeof(payload), false),
+                      ZSTD_STREAM_ERROR, cleanup, "truncated zstd frame (half) must fail instead of hanging");
+
+   /* Empty input (0 bytes, last_chunk = true) with no complete frame */
+   MCTF_ASSERT_INT_EQ(zstd_stream_decode("", 0, BUFFER_SIZE, BUFFER_SIZE,
+                                         payload, sizeof(payload), false),
+                      ZSTD_STREAM_ERROR, cleanup, "empty input with last_chunk must fail");
+
+   /* NULL parameter guards */
+   MCTF_ASSERT_INT_EQ(pgmoneta_zstd_compressor_create(&d), 0, cleanup, "compressor create failed");
+   pgmoneta_compressor_prepare(d, NULL, 10, true);
+   MCTF_ASSERT_INT_EQ(d->decompress(d, out, sizeof(out), &produced, &finished), 1,
+                      cleanup, "NULL in_buf with non-zero in_size must fail");
+   MCTF_ASSERT(finished, cleanup, "finished must be true on error");
+   MCTF_ASSERT_INT_EQ(produced, 0, cleanup, "produced must be 0 on error");
+
+cleanup:
+   pgmoneta_compressor_destroy(d);
+   free(compressed);
+   MCTF_FINISH();
+}
