@@ -62,6 +62,15 @@ pgmoneta_migrate(char* backup_id, char* server, char* workspace, bool dry_run);
 int
 pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* target_base_dir, char* backup_id, char* server, char* workspace, bool dry_run);
 
+/**
+ * Check whether a filename matches a WAL filename supported by the pgBackRest
+ * archive migration path.
+ * @param file_name The filename to check
+ * @return true if the filename is a supported WAL archive entry, false otherwise
+ */
+bool
+pgmoneta_is_pgbackrest_wal_file(char* file_name);
+
 #ifdef __cplusplus
 }
 #endif

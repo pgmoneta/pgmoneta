@@ -29,6 +29,7 @@
 
 #include <pgmoneta.h>
 #include <mctf.h>
+#include <migration.h>
 #include <tscommon.h>
 #include <utils.h>
 
@@ -180,5 +181,38 @@ MCTF_TEST(test_muse_failed_check_writes_nothing)
 cleanup:
    pgmoneta_delete_directory(muse_dir);
    pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_pgbackrest_wal_filename)
+{
+   char* valid[] = {
+      "000000010000000000000001",
+      "000000010000000000000001.partial",
+      "000000010000000000000001.gz",
+      "000000010000000000000001-6df4da8ba173143537d03dcc41e3e8bf72360cc9.gz",
+      "000000010000000000000001-6df4da8ba173143537d03dcc41e3e8bf72360cc9",
+   };
+   char* invalid[] = {
+      ".DS_Store",
+      "000000010000000000000001-6df4da8ba173143537d03dcc41e3e8bf72360cc9.pgbackrest.tmp",
+      "000000010000000000000001.history",
+      "000000010000000000000001-not-a-checksum.gz",
+      "not-a-wal-file",
+   };
+
+   for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++)
+   {
+      MCTF_ASSERT(pgmoneta_is_pgbackrest_wal_file(valid[i]), cleanup,
+                  "expected supported WAL filename: %s", valid[i]);
+   }
+
+   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+   {
+      MCTF_ASSERT(!pgmoneta_is_pgbackrest_wal_file(invalid[i]), cleanup,
+                  "expected ignored filename: %s", invalid[i]);
+   }
+
+cleanup:
    MCTF_FINISH();
 }
