@@ -63,6 +63,7 @@ struct zstd_compressor
    struct compressor super;
    ZSTD_DCtx* dctx;
    ZSTD_CCtx* cctx;
+   bool frame_complete;
 };
 
 void
@@ -521,7 +522,21 @@ int
 pgmoneta_zstd_compressor_create(struct compressor** compressor)
 {
    struct zstd_compressor* zcompressor = NULL;
+
+   if (compressor == NULL)
+   {
+      return 1;
+   }
+
+   *compressor = NULL;
+
    zcompressor = malloc(sizeof(struct zstd_compressor));
+   if (zcompressor == NULL)
+   {
+      pgmoneta_log_error("ZSTD: Could not allocate compressor");
+      return 1;
+   }
+
    memset(zcompressor, 0, sizeof(struct zstd_compressor));
    zcompressor->super.close = zstd_compressor_close;
    zcompressor->super.compress = zstd_compressor_compress;
@@ -777,18 +792,22 @@ zstd_compressor_compress(struct compressor* compressor, void* out_buf, size_t ou
 {
    struct main_configuration* config;
    struct zstd_compressor* this = NULL;
+   char none = 0;
+   const void* src = &none;
+   size_t src_size = 0;
 
    config = (struct main_configuration*)shmem;
    this = (struct zstd_compressor*)compressor;
-   if (this == NULL || this->super.in_buf == NULL)
+   if (this == NULL || out_buf == NULL || out_size == NULL || finished == NULL ||
+       (this->super.in_buf == NULL && this->super.in_size > 0))
    {
-      *out_size = 0;
-      *finished = true;
       goto error;
    }
 
    if (this->super.in_pos > this->super.in_size)
    {
+      *out_size = 0;
+      *finished = true;
       return 0;
    }
 
@@ -811,7 +830,13 @@ zstd_compressor_compress(struct compressor* compressor, void* out_buf, size_t ou
       ZSTD_CCtx_setParameter(this->cctx, ZSTD_c_nbWorkers, workers);
    }
 
-   ZSTD_inBuffer input = {.src = this->super.in_buf, .size = this->super.in_size, .pos = this->super.in_pos};
+   if (this->super.in_buf != NULL)
+   {
+      src = this->super.in_buf;
+      src_size = this->super.in_size;
+   }
+
+   ZSTD_inBuffer input = {.src = src, .size = src_size, .pos = this->super.in_pos};
    ZSTD_outBuffer output = {.dst = out_buf, .size = out_capacity, .pos = 0};
    size_t remaining = ZSTD_compressStream2(this->cctx, &output, &input, mode);
    if (ZSTD_isError(remaining))
@@ -825,6 +850,14 @@ zstd_compressor_compress(struct compressor* compressor, void* out_buf, size_t ou
    *out_size = output.pos;
    return 0;
 error:
+   if (out_size != NULL)
+   {
+      *out_size = 0;
+   }
+   if (finished != NULL)
+   {
+      *finished = true;
+   }
    return 1;
 }
 
@@ -832,15 +865,21 @@ static int
 zstd_compressor_decompress(struct compressor* compressor, void* out_buf, size_t out_capacity, size_t* out_size, bool* finished)
 {
    struct zstd_compressor* this = NULL;
+   char none = 0;
+   const void* src = &none;
+   size_t src_size = 0;
+   bool done = false;
+
    this = (struct zstd_compressor*)compressor;
-   if (this == NULL || this->super.in_buf == NULL)
+   if (this == NULL || out_buf == NULL || out_size == NULL || finished == NULL ||
+       (this->super.in_buf == NULL && this->super.in_size > 0))
    {
-      *out_size = 0;
-      *finished = true;
       goto error;
    }
    if (this->super.in_pos > this->super.in_size)
    {
+      *out_size = 0;
+      *finished = true;
       return 0;
    }
    if (this->dctx == NULL)
@@ -853,20 +892,51 @@ zstd_compressor_decompress(struct compressor* compressor, void* out_buf, size_t 
       }
    }
 
-   ZSTD_inBuffer input = {.src = this->super.in_buf, .size = this->super.in_size, .pos = this->super.in_pos};
+   if (this->super.in_buf != NULL)
+   {
+      src = this->super.in_buf;
+      src_size = this->super.in_size;
+   }
+
+   ZSTD_inBuffer input = {.src = src, .size = src_size, .pos = this->super.in_pos};
    ZSTD_outBuffer output = {.dst = out_buf, .size = out_capacity, .pos = 0};
+   size_t prev_pos = input.pos;
    size_t remaining = ZSTD_decompressStream(this->dctx, &output, &input);
    if (ZSTD_isError(remaining))
    {
       pgmoneta_log_error("ZSTD: Decompression error: %s", ZSTD_getErrorName(remaining));
       goto error;
    }
+
+   /* Without new input or output, ZSTD_decompressStream() expects the next frame header
+    * even after a complete frame. Only update frame_complete when progress was made. */
+   if (input.pos > prev_pos || output.pos > 0)
+   {
+      this->frame_complete = (remaining == 0);
+   }
+
    this->super.in_pos = input.pos;
+   done = (input.pos == input.size) && (output.pos < out_capacity);
+
+   if (done && this->super.last_chunk && !this->frame_complete)
+   {
+      pgmoneta_log_error("ZSTD: Input ends inside a frame");
+      goto error;
+   }
+
    *out_size = output.pos;
-   *finished = this->super.last_chunk ? (remaining == 0) : (input.pos == input.size);
+   *finished = done;
 
    return 0;
 error:
+   if (out_size != NULL)
+   {
+      *out_size = 0;
+   }
+   if (finished != NULL)
+   {
+      *finished = true;
+   }
    return 1;
 }
 
