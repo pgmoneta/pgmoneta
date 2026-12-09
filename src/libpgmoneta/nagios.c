@@ -91,8 +91,6 @@ nagios_page(SSL* client_ssl, int client_fd)
       goto error;
    }
 
-   perf_data = pgmoneta_append(perf_data, "");
-
    while (pgmoneta_art_iterator_next(iter))
    {
       struct prometheus_metric* metric = (struct prometheus_metric*)iter->value->data;
@@ -129,7 +127,8 @@ nagios_page(SSL* client_ssl, int client_fd)
                continue;
             }
 
-            if (strlen(perf_data) > 0)
+            /* perf_data starts NULL; guard against strlen(NULL) on the first iteration */
+            if (perf_data != NULL && strlen(perf_data) > 0)
             {
                perf_data = pgmoneta_append(perf_data, " ");
             }
@@ -180,6 +179,8 @@ send_nagios_response(SSL* client_ssl, int client_fd, char* data)
 {
    struct message msg;
 
+   /* Write the Nagios plugin output as plain text. The endpoint speaks raw TCP,
+    * not HTTP, so no Content-Type header or chunked transfer encoding is needed. */
    memset(&msg, 0, sizeof(struct message));
    msg.kind = 0;
    msg.length = strlen(data);

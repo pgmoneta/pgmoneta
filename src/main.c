@@ -875,6 +875,29 @@ main(int argc, char** argv)
       metrics_started = true;
    }
 
+   if (config->nagios > 0)
+   {
+      /* Bind nagios socket */
+      if (pgmoneta_bind(config->host, config->nagios, &nagios_fds, &nagios_fds_length))
+      {
+         pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->nagios);
+         goto error;
+      }
+
+      if (nagios_fds_length > MAX_FDS)
+      {
+         pgmoneta_log_fatal("Too many descriptors %d", nagios_fds_length);
+         goto error;
+      }
+
+      start_nagios();
+
+      for (int i = 0; i < nagios_fds_length; i++)
+      {
+         pgmoneta_log_debug("Nagios: %d", *(nagios_fds + i));
+      }
+   }
+
    if (config->management > 0)
    {
       /* Bind management socket */
@@ -2510,6 +2533,7 @@ accept_nagios_cb(struct ev_loop* loop, struct ev_io* watcher, int revents)
    socklen_t client_addr_length;
    int client_fd;
    struct main_configuration* config;
+
 
    if (EV_ERROR & revents)
    {
