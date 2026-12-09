@@ -183,6 +183,7 @@ pgmoneta_init_main_configuration(void* shm)
    config->workers = 0;
    config->console = 0;
 
+   config->backup_max_age = PGMONETA_TIME_DAY(1);
    config->retention_days = 7;
    config->retention_weeks = -1;
    config->retention_months = -1;
@@ -774,6 +775,21 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
                   if (pgmoneta_compare_string(section, "pgmoneta"))
                   {
                      if (as_bytes(value, &config->metrics_cache_max_size, 0))
+                     {
+                        unknown = true;
+                     }
+                  }
+                  else
+                  {
+                     unknown = true;
+                  }
+               }
+               else if (pgmoneta_compare_string(key, "backup_max_age"))
+               {
+                  if (pgmoneta_compare_string(section, "pgmoneta"))
+                  {
+                     if (as_seconds(value, &config->backup_max_age, PGMONETA_TIME_DAY(1)) ||
+                         pgmoneta_time_convert(config->backup_max_age, FORMAT_TIME_S) < 1)
                      {
                         unknown = true;
                      }
@@ -2244,6 +2260,11 @@ pgmoneta_validate_main_configuration(void* shm)
          pgmoneta_log_fatal("%d is an invalid week configuration", config->retention_weeks);
          return 1;
       }
+   }
+   if (pgmoneta_time_convert(config->backup_max_age, FORMAT_TIME_S) < 1)
+   {
+      pgmoneta_log_fatal("backup_max_age should be at least 1 second");
+      return 1;
    }
    if (config->retention_days < 1)
    {
@@ -4066,6 +4087,7 @@ add_configuration_response(struct json* res)
    pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_METRICS, (uintptr_t)config->metrics, ValueInt64);
    pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_CONSOLE, (uintptr_t)config->console, ValueInt64);
    pgmoneta_json_put_time_value(res, CONFIGURATION_ARGUMENT_METRICS_CACHE_MAX_AGE, config->metrics_cache_max_age, FORMAT_TIME_S);
+   pgmoneta_json_put_time_value(res, CONFIGURATION_ARGUMENT_BACKUP_MAX_AGE, config->backup_max_age, FORMAT_TIME_S);
    pgmoneta_json_put_size_value(res, CONFIGURATION_ARGUMENT_METRICS_CACHE_MAX_SIZE, config->metrics_cache_max_size);
    pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_MANAGEMENT, (uintptr_t)config->management, ValueInt64);
    pgmoneta_json_put_enum_value(res, CONFIGURATION_ARGUMENT_COMPRESSION, config->compression_type, to_compression);
@@ -4965,6 +4987,14 @@ apply_main_configuration(struct main_configuration* config, struct server* srv, 
             unknown = true;
          }
       }
+      else if (pgmoneta_compare_string(key, "backup_max_age"))
+      {
+         if (as_seconds(value, &config->backup_max_age, PGMONETA_TIME_DAY(1)) ||
+             pgmoneta_time_convert(config->backup_max_age, FORMAT_TIME_S) < 1)
+         {
+            unknown = true;
+         }
+      }
       else if (pgmoneta_compare_string(key, "metrics_cache_max_age"))
       {
          if (as_seconds(value, &config->metrics_cache_max_age, PGMONETA_TIME_DISABLED))
@@ -5079,6 +5109,10 @@ write_config_value(char* buffer, char* config_key, size_t buffer_size)
          else if (pgmoneta_compare_string(key_info.key, "verification"))
          {
             pgmoneta_snprintf(buffer, buffer_size, "%" PRId64, pgmoneta_time_convert(config->verification, FORMAT_TIME_S));
+         }
+         else if (pgmoneta_compare_string(key_info.key, "backup_max_age"))
+         {
+            pgmoneta_snprintf(buffer, buffer_size, "%" PRId64, pgmoneta_time_convert(config->backup_max_age, FORMAT_TIME_S));
          }
          else if (pgmoneta_compare_string(key_info.key, "retention"))
          {
@@ -6444,6 +6478,7 @@ transfer_configuration(struct main_configuration* config, struct main_configurat
    {
       changed = true;
    }
+   config->backup_max_age = reload->backup_max_age;
    config->retention_days = reload->retention_days;
    config->retention_weeks = reload->retention_weeks;
    config->retention_months = reload->retention_months;

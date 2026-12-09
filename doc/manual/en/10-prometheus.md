@@ -871,7 +871,6 @@ Shows the current WAL Log Sequence Number (LSN) for a server.
 | name | The configured name/identifier for the PostgreSQL server. |
 | lsn | The current WAL LSN in hexadecimal format. |
 
-
 ## Transport Level Security support
 
 To add TLS support for Prometheus metrics, first we need a self-signed certificate.
@@ -1009,3 +1008,157 @@ As a result, we use Grafana to help us manage all graphs together. First of all,
 Finally you can create dashboard by importing `contrib/grafana/dashboard.json` and monitor metrics about [**pgmoneta**][pgmoneta].
 
 ![](../images/grafana_dashboard.jpg)
+
+## Alerts
+
+`pgmoneta` includes a set of built-in alert metrics that monitor the health of your
+[PostgreSQL](https://www.postgresql.org) servers and expose alert states on the Prometheus
+`/metrics` endpoint.
+
+Alerts let you detect problems — such as a server going down, WAL streaming stopping, or disk
+space running out — early, before they impact your backup operations or data safety.
+
+Each alert evaluates a condition and publishes the result as a Prometheus gauge
+(`1` = alert firing, `0` = OK). You can query them directly at the `/metrics` endpoint
+or visualize them in a Grafana dashboard. To receive notifications when an alert fires
+(for example, via a Slack webhook), see [Alerting with Grafana](#alerting-with-grafana).
+
+### Built-in Alerts
+
+| Metric | Alert Name | Fires when (`value = 1`) |
+|--------|------------|--------------------------|
+| `pgmoneta_alert_server_down` | `server_down` | The server is not online |
+| `pgmoneta_alert_wal_streaming_down` | `wal_streaming_down` | WAL streaming is not active |
+| `pgmoneta_alert_no_valid_backup` | `no_valid_backup` | No valid backup exists for the server |
+| `pgmoneta_alert_backup_stale` | `backup_stale` | The newest valid backup is older than `backup_max_age` |
+| `pgmoneta_alert_disk_space_critical` | `disk_space_critical` | Free disk space is below 10% of total |
+
+The stale-backup threshold is controlled by `backup_max_age` in the `[pgmoneta]`
+section (default `24h`), independently of retention. Set it to the expected backup
+interval plus an allowance for backup duration and scheduling delays. For example,
+`backup_max_age = 26h` allows two hours beyond a daily backup interval. Missing or
+invalid backups are stale. This setting applies to all servers and must be positive.
+
+Disk space is measured on each server's backup directory. If the filesystem
+cannot be measured, its disk alert sample is omitted, rather than reported as
+healthy. Configure Grafana's No Data handling for missing samples.
+
+Alert metrics are always exposed when the Prometheus endpoint is enabled. Cached
+metrics can remain until the configured cache age expires; Prometheus or Grafana
+evaluates notification rules and sends notifications.
+
+All alert metrics carry three labels: `server` (the server identifier), `alert` (the alert
+name), and `type` (the alert type, currently `state`).
+
+## Alerting with Grafana
+
+In addition to dashboards, Grafana can monitor pgmoneta alert metrics and send notifications
+when something goes wrong — for example, when a PostgreSQL server goes down, WAL streaming
+stops, or disk space runs critically low.
+
+### Setting Up a Contact Point
+
+Before creating alerts you need to configure where notifications are sent. We use Slack as an
+example here, but Grafana also supports Email, PagerDuty, Microsoft Teams, and others (see the
+[Grafana Contact Points documentation](https://grafana.com/docs/grafana/latest/alerting/fundamentals/notifications/contact-points/)).
+
+First, enable Incoming Webhooks in a Slack app and add a webhook for the destination
+workspace and channel (see the
+[Slack Incoming Webhooks documentation](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)).
+
+Then in Grafana, click Alerts & IRM -> Contact points -> "Create contact point".
+
+**Click on "Contact points".**
+
+**Click on "Create contact point".**
+
+**Set contact point**
+
+Set the name (e.g., `pgmoneta-slack`), choose "Slack" as the integration type, and paste
+your Webhook URL. Click "Test" to verify the connection, then "Save contact point".
+
+**Successful connection**
+
+### Creating an Alert Rule
+
+We will create a `PgMonetaServerDown` alert as an example. This alert fires when a PostgreSQL
+server monitored by pgmoneta becomes unreachable.
+
+Click Alerts & IRM -> Alert rules -> "+ New alert rule".
+
+Enter the rule name `PgMonetaServerDown`.
+
+Then define the query and condition. Select your Prometheus datasource (the one scraping
+pgmoneta) and enter the following query:
+
+```promql
+pgmoneta_alert_server_down == 1
+```
+
+Set the condition to fire when the query result is above `0` (i.e., at least one server is
+down). Click "Preview" to verify the expression.
+
+Then set the folder and labels. Choose or create a folder (e.g., `pgmoneta-alerts`) and add
+labels such as `severity = critical`.
+
+Next, configure the evaluation behavior. Select or create an evaluation group (e.g.,
+`pgmoneta` with interval `1m`). Set the pending period to `1m` — this means the condition
+must be true for 1 minute before the alert fires, which avoids false alarms from brief scrape
+gaps.
+
+Then configure the notifications. Select the contact point you created earlier
+(e.g., `pgmoneta-slack`).
+
+You can also add annotations to include useful information in the notification message:
+
+*   **Summary**: `pgmoneta server {{ $labels.server }} is down`
+*   **Description**: `The PostgreSQL instance {{ $labels.server }} has been unreachable for more than 1 minute.`
+
+Click "Save rule and exit".
+
+Verify that the new rule appears in the Grafana Managed Alert Rules list.
+
+You can repeat these steps for the additional recommended alerts below.
+
+### Recommended Alerts
+
+The following alerts cover the most critical conditions for pgmoneta monitoring. For each
+alert, use the same steps described above — only the rule name, query, severity label, and
+pending period change.
+
+#### Availability
+
+| Alert Name | Severity | PromQL Expression | Pending Period |
+|------------|----------|-------------------|----------------|
+| `PgMonetaServerDown` | critical | `pgmoneta_alert_server_down == 1` | 1m |
+| `PgMonetaWALStreamingDown` | critical | `pgmoneta_alert_wal_streaming_down == 1` | 2m |
+
+#### Backup Health
+
+| Alert Name | Severity | PromQL Expression | Pending Period |
+|------------|----------|-------------------|----------------|
+| `PgMonetaNoValidBackup` | critical | `pgmoneta_alert_no_valid_backup == 1` | 5m |
+| `PgMonetaBackupStale` | warning | `pgmoneta_alert_backup_stale == 1` | 10m |
+
+#### Disk
+
+| Alert Name | Severity | PromQL Expression | Pending Period |
+|------------|----------|-------------------|----------------|
+| `PgMonetaDiskSpaceCritical` | critical | `pgmoneta_alert_disk_space_critical == 1` | 2m |
+
+### Notes
+
+- Always add a `severity` label (`critical` or `warning`) to each rule. This allows you to
+  route critical alerts to Slack or PagerDuty and warnings to email using Grafana notification
+  policies.
+- pgmoneta labels alert metrics with a `server` label. Use `{{ $labels.server }}` in
+  annotations to identify which server triggered the alert.
+- The pending periods above are sensible defaults. Use longer periods (5m+) for
+  backup-health checks where brief transitions are expected, and shorter ones (1m) for
+  critical availability checks.
+- If you monitor multiple PostgreSQL servers, consider adding `by (server)` to your PromQL
+  expressions so each server fires an independent alert:
+  ```promql
+  pgmoneta_alert_server_down == 1
+  ```
+  Grafana will automatically split the result into one alert instance per `server` label value.
