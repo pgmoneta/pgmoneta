@@ -4525,6 +4525,31 @@ wb_send_msg(int fd, char type, const void* body, uint32_t body_len)
    return 0;
 }
 
+/* Send Terminate and wait for the sender to close the socket: its
+ * per-connection child flushes the LSN map before it exits, and the
+ * teardown removes that file. Fails if that takes over 10 seconds. */
+static int
+wb_terminate(int fd)
+{
+   char c;
+   time_t deadline = time(NULL) + 10;
+
+   if (wb_send_msg(fd, WB_MSG_TERMINATE, NULL, 0))
+   {
+      return 1;
+   }
+   shutdown(fd, SHUT_WR);
+   while (time(NULL) < deadline)
+   {
+      /* wb_read_fully reports EOF as ECONNRESET */
+      if (wb_read_fully(fd, &c, 1, 1000) && errno != ETIMEDOUT)
+      {
+         return errno == ECONNRESET ? 0 : 1;
+      }
+   }
+   return 1;
+}
+
 static int
 wb_recv_msg_timeout(int fd, char* type, unsigned char** body, uint32_t* body_len, int timeout_ms)
 {
@@ -6272,6 +6297,7 @@ MCTF_TEST(test_walbridge_sender_live_tail)
 
    /* CopyDone and clean up */
    wb_send_msg(fd, WB_MSG_COPY_DONE, NULL, 0);
+   MCTF_ASSERT_INT_EQ(wb_terminate(fd), 0, cleanup, "sender did not close after Terminate");
    close(fd);
    fd = -1;
 
@@ -6389,7 +6415,7 @@ MCTF_TEST(test_walbridge_sender_live_tail_resume)
    MCTF_ASSERT_INT_EQ(wb_stream_read(fd, lt.live_ref, lt.live_len, lt.store_len, lt.live_len, &st, &copydone), 0, cleanup, "seam resume byte identity failed");
    MCTF_ASSERT_INT_EQ((int)st.delivered, (int)lt.live_len, cleanup, "resume delivered count mismatch");
 
-   wb_send_msg(fd, WB_MSG_TERMINATE, NULL, 0);
+   MCTF_ASSERT_INT_EQ(wb_terminate(fd), 0, cleanup, "sender did not close after Terminate");
    close(fd);
    fd = -1;
 
@@ -6498,7 +6524,7 @@ MCTF_TEST(test_walbridge_sender_live_tail_keepalive)
       MCTF_ASSERT_INT_EQ(seen_ready, 1, cleanup, "ReadyForQuery after CopyDone not received");
    }
 
-   wb_send_msg(fd, WB_MSG_TERMINATE, NULL, 0);
+   MCTF_ASSERT_INT_EQ(wb_terminate(fd), 0, cleanup, "sender did not close after Terminate");
    close(fd);
    fd = -1;
 
@@ -6512,7 +6538,7 @@ MCTF_TEST(test_walbridge_sender_live_tail_keepalive)
       MCTF_ASSERT_INT_EQ(wb_query(fd, "IDENTIFY_SYSTEM", &csv, &csv_len), 0, cleanup, "IDENTIFY_SYSTEM on reconnect failed");
       free(csv);
    }
-   wb_send_msg(fd, WB_MSG_TERMINATE, NULL, 0);
+   MCTF_ASSERT_INT_EQ(wb_terminate(fd), 0, cleanup, "sender did not close after Terminate");
    close(fd);
    fd = -1;
 
