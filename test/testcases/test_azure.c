@@ -54,6 +54,7 @@
 #include <utils.h>
 #include <verify.h>
 
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +64,85 @@
 
 static int storage_status = MCTF_FAIL;
 static char shared_label[256];
+
+static int
+count_azure_objects(const char* listing)
+{
+   const char* p = listing;
+   const char* key = "\"AzureKey\"";
+   int count = 0;
+
+   if (listing == NULL)
+   {
+      return 0;
+   }
+
+   while ((p = strstr(p, key)) != NULL)
+   {
+      count++;
+      p += strlen(key);
+   }
+
+   return count;
+}
+
+static int
+take_backup_and_get_label(const char* server, char* out, size_t size)
+{
+   char previous_label[256] = {0};
+
+   if (mctf_se_newest_label(server, previous_label, sizeof(previous_label)) != MCTF_OK)
+   {
+      return MCTF_FAIL;
+   }
+
+   if (mctf_se_backup(server) != 0)
+   {
+      return MCTF_FAIL;
+   }
+
+   if (mctf_se_newest_label(server, out, size) != MCTF_OK)
+   {
+      return MCTF_FAIL;
+   }
+
+   if (strcmp(previous_label, out) == 0)
+   {
+      return MCTF_FAIL;
+   }
+
+   return MCTF_OK;
+}
+
+static int
+assert_no_azure_objects(const char* server, const char* label, char** out_listing)
+{
+   char* listing = NULL;
+   int result = MCTF_FAIL;
+
+   if (mctf_se_azure_ls(server, label, &listing) != 0)
+   {
+      goto cleanup;
+   }
+   if (listing == NULL)
+   {
+      goto cleanup;
+   }
+   if (strstr(listing, "\"Status\": true") == NULL)
+   {
+      goto cleanup;
+   }
+   if (strstr(listing, "AzureKey") != NULL)
+   {
+      goto cleanup;
+   }
+
+   result = MCTF_OK;
+
+cleanup:
+   *out_listing = listing;
+   return result;
+}
 
 MCTF_MODULE_SETUP(azure)
 {
@@ -446,14 +526,14 @@ MCTF_INTEGRATION_TEST(test_azure_uploads_every_manifest_file)
    snprintf(prefix, sizeof(prefix), "pgmoneta/primary/backup/%s/", shared_label);
    blobs = mctf_se_azure_blob_count_prefix(prefix);
 
-   /* backup.manifest, backup.sha512 and backup.info are uploaded after the
-    * worker pool drains, and are not themselves manifest entries.
+   /* data/backup_manifest, backup.manifest, backup.sha512 and backup.info are
+    * uploaded after the worker pool drains, and are not themselves manifest entries.
     */
-   MCTF_ASSERT(blobs == entries + 3, cleanup,
+   MCTF_ASSERT(blobs == entries + 4, cleanup,
                "Azurite holds %d blobs under %s (%d in the container overall) but the "
-               "manifest has %d entries (expected %d) — the parallel upload dropped "
+               "manifest has %d entries (expected %d): the parallel upload dropped "
                "or duplicated files",
-               blobs, prefix, mctf_se_azure_blob_count_prefix(""), entries, entries + 3);
+               blobs, prefix, mctf_se_azure_blob_count_prefix(""), entries, entries + 4);
 
 cleanup:
    MCTF_FINISH();
@@ -827,5 +907,566 @@ MCTF_INTEGRATION_TEST(test_azure_delete_removes_remote_blobs)
                "deleting %s also removed the blobs of %s", label, shared_label);
 
 cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_backup_keeps_local_metadata)
+{
+   char* listing = NULL;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   MCTF_ASSERT(mctf_se_has_local_metadata("primary"), cleanup,
+               "local metadata missing after Azure backup");
+
+   MCTF_ASSERT(mctf_se_list_backup("primary", &listing) == 0, cleanup, "list-backup failed");
+   MCTF_ASSERT_PTR_NONNULL(listing, cleanup, "empty list-backup response");
+   MCTF_ASSERT(strstr(listing, shared_label) != NULL, cleanup,
+               "Azure backup label missing from list-backup output");
+
+cleanup:
+   free(listing);
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_list_has_metadata_files)
+{
+   char* listing = NULL;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   MCTF_ASSERT(mctf_se_azure_ls("primary", shared_label, &listing) == 0, cleanup, "azure ls failed");
+   MCTF_ASSERT_PTR_NONNULL(listing, cleanup, "empty azure ls response");
+   MCTF_ASSERT(strstr(listing, "\"Status\": true") != NULL, cleanup,
+               "azure ls did not report success");
+
+   MCTF_ASSERT(strstr(listing, "backup.info") != NULL, cleanup,
+               "backup.info not found in Azure objects");
+   MCTF_ASSERT(strstr(listing, "backup.sha512") != NULL, cleanup,
+               "backup.sha512 not found in Azure objects");
+   MCTF_ASSERT(strstr(listing, "backup.manifest") != NULL, cleanup,
+               "backup.manifest not found in Azure objects");
+
+cleanup:
+   free(listing);
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_list_nonexistent_backup_is_empty)
+{
+   char* listing = NULL;
+   char invalid_label[256];
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   pgmoneta_snprintf(invalid_label, sizeof(invalid_label), "%s-invalid", shared_label);
+
+   MCTF_ASSERT(assert_no_azure_objects("primary", invalid_label, &listing) == MCTF_OK, cleanup,
+               "azure ls failed, or returned objects, for a non-existent backup");
+
+cleanup:
+   free(listing);
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_restore_keeps_local_catalog)
+{
+   char info[MAX_PATH];
+   char cmd[2 * MAX_PATH];
+   char* before = NULL;
+   char* after = NULL;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+   MCTF_ASSERT(shared_label[0] != '\0', cleanup, "no backup label available");
+
+   pgmoneta_snprintf(info, sizeof(info), "%s/backup/primary/backup/%s/backup.info",
+                     mctf_se_run_dir(), shared_label);
+
+   MCTF_ASSERT(mctf_sh(&before, "stat -c %%i '%s' && sha512sum '%s'", info, info) == 0, cleanup,
+               "could not read the local backup.info");
+
+   pgmoneta_snprintf(cmd, sizeof(cmd), "azure restore primary %s %s", shared_label, TEST_RESTORE_DIR);
+   MCTF_ASSERT(mctf_se_cli(cmd, NULL) == 0, cleanup, "azure restore failed");
+
+   MCTF_ASSERT(mctf_sh(&after, "stat -c %%i '%s' && sha512sum '%s'", info, info) == 0, cleanup,
+               "the local backup.info is gone after azure restore");
+   MCTF_ASSERT(strcmp(before, after) == 0, cleanup, "azure restore replaced the local backup.info");
+
+   MCTF_ASSERT(mctf_sh(NULL, "test ! -e %s/backup/primary/backup/%s/data",
+                       mctf_se_run_dir(), shared_label) == 0,
+               cleanup, "azure restore wrote data into the local catalog");
+
+   MCTF_ASSERT(mctf_sh(NULL, "! ls -A %s/workspace | grep -q '^\\.tmp_primary_'", mctf_se_run_dir()) == 0,
+               cleanup, "azure restore left its staging directory in the workspace");
+
+cleanup:
+   free(before);
+   free(after);
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_backup_content_validation)
+{
+   char label[256] = {0};
+   char manifest_path[MAX_PATH];
+   char restored_file[MAX_PATH];
+   char command[2 * MAX_PATH];
+   char* checksum = NULL;
+   struct deque* paths = NULL;
+
+   const char* files[] =
+      {
+         "PG_VERSION",
+         "postgresql.auto.conf",
+         "base/1/PG_VERSION"};
+   const int file_count = sizeof(files) / sizeof(files[0]);
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   MCTF_ASSERT(take_backup_and_get_label("primary", label, sizeof(label)) == MCTF_OK, cleanup,
+               "could not create backup and resolve its label");
+
+   pgmoneta_snprintf(manifest_path, sizeof(manifest_path),
+                     "%s/backup/primary/backup/%s/backup.manifest",
+                     mctf_se_run_dir(), label);
+
+   MCTF_ASSERT(pgmoneta_manifest_get_paths(manifest_path, &paths) == 0, cleanup,
+               "could not read backup.manifest");
+   MCTF_ASSERT_PTR_NONNULL(paths, cleanup, "backup.manifest produced no entries");
+
+   pgmoneta_snprintf(command, sizeof(command), "azure restore primary %s %s", label, TEST_RESTORE_DIR);
+   MCTF_ASSERT(mctf_se_cli(command, NULL) == 0, cleanup, "Azure restore failed");
+
+   for (int i = 0; i < file_count; i++)
+   {
+      const char* expected_checksum = NULL;
+
+      MCTF_ASSERT(pgmoneta_deque_exists(paths, (char*)files[i]), cleanup,
+                  "file is missing from backup.manifest: %s", files[i]);
+
+      expected_checksum = (const char*)pgmoneta_deque_get(paths, (char*)files[i]);
+      MCTF_ASSERT_PTR_NONNULL(expected_checksum, cleanup,
+                              "file checksum is missing from manifest: %s", files[i]);
+
+      pgmoneta_snprintf(restored_file, sizeof(restored_file), "%s/primary-%s/%s",
+                        TEST_RESTORE_DIR, label, files[i]);
+
+      MCTF_ASSERT(mctf_sh(NULL, "test -f '%s'", restored_file) == 0, cleanup,
+                  "restored file does not exist: %s", files[i]);
+
+      MCTF_ASSERT(mctf_sh(&checksum, "sha512sum '%s' | awk '{print $1}' | tr -d '\\n'",
+                          restored_file) == 0,
+                  cleanup,
+                  "could not calculate restored file checksum: %s", files[i]);
+      MCTF_ASSERT_PTR_NONNULL(checksum, cleanup,
+                              "restored file checksum is missing: %s", files[i]);
+      MCTF_ASSERT(checksum[0] != '\0', cleanup,
+                  "restored file checksum is empty: %s", files[i]);
+      MCTF_ASSERT(strcmp(checksum, expected_checksum) == 0, cleanup,
+                  "restored file checksum does not match backup.manifest: %s", files[i]);
+
+      free(checksum);
+      checksum = NULL;
+   }
+
+cleanup:
+   free(checksum);
+   if (paths != NULL)
+   {
+      pgmoneta_deque_destroy(paths);
+   }
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_commands_report_failure_for_invalid_label)
+{
+   const char* commands[] = {"restore", "delete", "retain"};
+   const int command_count = sizeof(commands) / sizeof(commands[0]);
+   char invalid_label[256];
+   char cmd[2 * MAX_PATH];
+   char* output = NULL;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   pgmoneta_snprintf(invalid_label, sizeof(invalid_label), "%s-invalid", shared_label);
+
+   for (int i = 0; i < command_count; i++)
+   {
+      if (strcmp(commands[i], "restore") == 0)
+      {
+         pgmoneta_snprintf(cmd, sizeof(cmd), "azure restore primary %s %s", invalid_label, TEST_RESTORE_DIR);
+      }
+      else
+      {
+         pgmoneta_snprintf(cmd, sizeof(cmd), "%s primary %s", commands[i], invalid_label);
+      }
+
+      mctf_se_cli(cmd, &output);
+
+      MCTF_ASSERT_PTR_NONNULL(output, cleanup, "no output from %s command", commands[i]);
+      MCTF_ASSERT(strstr(output, "Status: false") != NULL, cleanup,
+                  "%s did not report failure for a non-existent label", commands[i]);
+
+      if (strcmp(commands[i], "retain") == 0)
+      {
+         MCTF_ASSERT(strstr(output, "Error: 1200") != NULL, cleanup,
+                     "%s returned an unexpected error code", commands[i]);
+      }
+      else if (strcmp(commands[i], "delete") == 0)
+      {
+         MCTF_ASSERT(strstr(output, "Error: 505") != NULL, cleanup,
+                     "%s returned an unexpected error code", commands[i]);
+      }
+
+      free(output);
+      output = NULL;
+   }
+
+   MCTF_ASSERT(mctf_sh(NULL, "! ls -A %s/workspace | grep -q '^\\.tmp_primary_'", mctf_se_run_dir()) == 0,
+               cleanup, "failed azure restore left its staging directory in the workspace");
+
+cleanup:
+   free(output);
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_retain_then_expunge_toggles_keep)
+{
+   char label[256] = {0};
+   char cmd[512];
+   char* output = NULL;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   MCTF_ASSERT(take_backup_and_get_label("primary", label, sizeof(label)) == MCTF_OK, cleanup,
+               "could not create backup and resolve its label");
+
+   pgmoneta_snprintf(cmd, sizeof(cmd), "retain primary %s", label);
+   MCTF_ASSERT(mctf_se_cli(cmd, NULL) == 0, cleanup, "retain failed");
+
+   pgmoneta_snprintf(cmd, sizeof(cmd), "-F json info primary %s", label);
+   MCTF_ASSERT(mctf_se_cli(cmd, &output) == 0, cleanup, "info after retain failed");
+   MCTF_ASSERT_PTR_NONNULL(output, cleanup, "no info output after retain");
+   MCTF_ASSERT(strstr(output, "\"Keep\": true") != NULL,
+               cleanup, "Keep flag not set after retain");
+   free(output);
+   output = NULL;
+
+   pgmoneta_snprintf(cmd, sizeof(cmd), "expunge primary %s", label);
+   MCTF_ASSERT(mctf_se_cli(cmd, NULL) == 0, cleanup, "expunge failed");
+
+   pgmoneta_snprintf(cmd, sizeof(cmd), "-F json info primary %s", label);
+   MCTF_ASSERT(mctf_se_cli(cmd, &output) == 0, cleanup, "info after expunge failed");
+   MCTF_ASSERT_PTR_NONNULL(output, cleanup, "no info output after expunge");
+   MCTF_ASSERT(strstr(output, "\"Keep\": false") != NULL,
+               cleanup, "Keep flag not cleared after expunge");
+
+cleanup:
+   free(output);
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_retain_blocks_delete_until_expunged)
+{
+   char label[256] = {0};
+   char cmd[512];
+   char* output = NULL;
+   char* listing = NULL;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   MCTF_ASSERT(take_backup_and_get_label("primary", label, sizeof(label)) == MCTF_OK, cleanup,
+               "could not create backup and resolve its label");
+
+   pgmoneta_snprintf(cmd, sizeof(cmd), "retain primary %s", label);
+   MCTF_ASSERT(mctf_se_cli(cmd, NULL) == 0, cleanup, "retain failed");
+
+   pgmoneta_snprintf(cmd, sizeof(cmd), "-F json delete primary %s", label);
+   mctf_se_cli(cmd, &output);
+   MCTF_ASSERT_PTR_NONNULL(output, cleanup, "no output from delete command");
+   MCTF_ASSERT(strstr(output, "\"Status\": false") != NULL, cleanup,
+               "delete of a retained backup did not report failure status");
+   MCTF_ASSERT(strstr(output, "\"Error\": 506") != NULL, cleanup,
+               "delete did not fail with the retained-backup error code");
+   free(output);
+   output = NULL;
+
+   MCTF_ASSERT(mctf_se_azure_ls("primary", label, &listing) == 0, cleanup,
+               "azure ls failed after refused delete");
+   MCTF_ASSERT_PTR_NONNULL(listing, cleanup, "empty azure ls response");
+   MCTF_ASSERT(strstr(listing, "\"Status\": true") != NULL, cleanup,
+               "azure ls did not report success after the refused delete");
+   MCTF_ASSERT(strstr(listing, "AzureKey") != NULL, cleanup,
+               "retained backup objects vanished from Azure after refused delete");
+   free(listing);
+   listing = NULL;
+
+   pgmoneta_snprintf(cmd, sizeof(cmd), "expunge primary %s", label);
+   MCTF_ASSERT(mctf_se_cli(cmd, NULL) == 0, cleanup, "expunge failed");
+
+   MCTF_ASSERT(mctf_se_delete("primary", label) == 0, cleanup, "delete failed after expunge");
+
+   MCTF_ASSERT(assert_no_azure_objects("primary", label, &listing) == MCTF_OK, cleanup,
+               "Azure objects remain after delete of expunged backup, or azure ls did not report success");
+
+cleanup:
+   free(output);
+   free(listing);
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_delete_one_backup_keeps_the_other)
+{
+   char first_label[256] = {0};
+   char second_label[256] = {0};
+   char* first_listing = NULL;
+   char* second_listing = NULL;
+   char second_prefix[512];
+   int second_object_count = 0;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   MCTF_ASSERT(take_backup_and_get_label("primary", first_label, sizeof(first_label)) == MCTF_OK,
+               cleanup, "could not create first backup and resolve its label");
+
+   MCTF_ASSERT(take_backup_and_get_label("primary", second_label, sizeof(second_label)) == MCTF_OK,
+               cleanup, "could not create second backup and resolve its label");
+
+   MCTF_ASSERT(strcmp(first_label, second_label) != 0, cleanup,
+               "two backups have the same label");
+
+   MCTF_ASSERT(mctf_se_azure_ls("primary", second_label, &second_listing) == 0, cleanup,
+               "listing second backup before delete failed");
+   MCTF_ASSERT_PTR_NONNULL(second_listing, cleanup, "empty azure ls for second backup");
+   MCTF_ASSERT(strstr(second_listing, "\"Status\": true") != NULL, cleanup,
+               "azure ls did not report success for the second backup before delete");
+
+   second_object_count = count_azure_objects(second_listing);
+   MCTF_ASSERT(second_object_count > 0, cleanup,
+               "second backup has no Azure objects before delete");
+
+   free(second_listing);
+   second_listing = NULL;
+
+   MCTF_ASSERT(mctf_se_delete("primary", first_label) == 0, cleanup,
+               "delete of first backup failed");
+
+   MCTF_ASSERT(assert_no_azure_objects("primary", first_label, &first_listing) == MCTF_OK, cleanup,
+               "first backup objects remain after delete, or azure ls did not report success");
+
+   MCTF_ASSERT(mctf_se_azure_ls("primary", second_label, &second_listing) == 0, cleanup,
+               "listing second backup after delete failed");
+   MCTF_ASSERT_PTR_NONNULL(second_listing, cleanup, "empty azure ls for second backup");
+   MCTF_ASSERT(strstr(second_listing, "\"Status\": true") != NULL, cleanup,
+               "azure ls did not report success for the second backup after delete");
+
+   MCTF_ASSERT(count_azure_objects(second_listing) == second_object_count, cleanup,
+               "deleting the first backup changed the number of objects in the second backup");
+
+   pgmoneta_snprintf(second_prefix, sizeof(second_prefix),
+                     "\"AzureKey\": \"pgmoneta/primary/backup/%s/", second_label);
+   MCTF_ASSERT(strstr(second_listing, second_prefix) != NULL, cleanup,
+               "second backup objects were removed by deleting the first");
+
+cleanup:
+   free(first_listing);
+   free(second_listing);
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_incomplete_backup_removed)
+{
+   char label[256] = {0};
+   char newest[256] = {0};
+   char backup_dir[MAX_PATH];
+   char* listing = NULL;
+   pid_t backup = 0;
+   bool throttled = false;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%s/backup/primary/backup", mctf_se_run_dir());
+
+   MCTF_ASSERT(take_backup_and_get_label("primary", label, sizeof(label)) == MCTF_OK, cleanup,
+               "could not create backup and resolve its label");
+   MCTF_ASSERT(mctf_sh(NULL, "touch %s/%s.incomplete", backup_dir, label) == 0, cleanup,
+               "could not mark the backup as incomplete");
+
+   MCTF_ASSERT(mctf_se_cli("conf set server.primary.max_rate 32768", NULL) == 0, cleanup, "could not slow down backups");
+   throttled = true;
+   MCTF_ASSERT(mctf_se_cli("backup primary >/dev/null 2>&1 &", NULL) == 0, cleanup, "could not start a backup");
+
+   for (int i = 0; i < 100 && backup <= 0; i++)
+   {
+      SLEEP(100000000L);
+      if (mctf_se_newest_label("primary", newest, sizeof(newest)) == MCTF_OK && strcmp(newest, label) > 0)
+      {
+         backup = pgmoneta_test_find_process("backup/primary");
+      }
+   }
+   MCTF_ASSERT(backup > 0, cleanup, "the backup did not start");
+
+   MCTF_ASSERT(!kill(backup, SIGKILL), cleanup, "could not kill the backup");
+   backup = 0;
+
+   for (int i = 0; i < 300 && (mctf_sh(NULL, "test -e %s/%s", backup_dir, label) == 0 || pgmoneta_test_find_process("cleanup/primary") > 0); i++)
+   {
+      SLEEP(100000000L);
+   }
+   MCTF_ASSERT(mctf_sh(NULL, "test -e %s/%s", backup_dir, label) != 0, cleanup, "the incomplete backup is still on disk");
+   MCTF_ASSERT(assert_no_azure_objects("primary", label, &listing) == MCTF_OK, cleanup,
+               "the incomplete backup is still in Azure, or azure ls did not report success");
+
+cleanup:
+   if (backup > 0)
+   {
+      kill(backup, SIGKILL);
+   }
+   if (throttled)
+   {
+      mctf_se_cli("conf set server.primary.max_rate 0", NULL);
+   }
+   free(listing);
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_restart_removes_incomplete_backups)
+{
+   char label[256] = {0};
+   char cleaned[256] = {0};
+   char backup_dir[MAX_PATH];
+   char* listing = NULL;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%s/backup/primary/backup", mctf_se_run_dir());
+
+   MCTF_ASSERT(take_backup_and_get_label("primary", label, sizeof(label)) == MCTF_OK, cleanup,
+               "could not create backup and resolve its label");
+   MCTF_ASSERT(take_backup_and_get_label("primary", cleaned, sizeof(cleaned)) == MCTF_OK, cleanup,
+               "could not create backup and resolve its label");
+   MCTF_ASSERT(mctf_sh(NULL, "touch %s/%s.incomplete && mkdir -p %s/20000101000000/data", backup_dir, label, backup_dir) == 0,
+               cleanup, "could not create the leftovers of a crash");
+   MCTF_ASSERT(mctf_sh(NULL, "echo remote > %s/%s.incomplete && rm %s/%s/backup.info", backup_dir, cleaned, backup_dir, cleaned) == 0,
+               cleanup, "could not create the leftovers of an interrupted cleanup");
+
+   MCTF_ASSERT(mctf_se_restart() == MCTF_OK, cleanup, "could not restart pgmoneta");
+
+   MCTF_ASSERT(mctf_sh(NULL, "test -e %s/%s", backup_dir, label) != 0, cleanup, "the incomplete backup is still on disk");
+   MCTF_ASSERT(mctf_sh(NULL, "test -e %s/%s.incomplete", backup_dir, label) != 0, cleanup, "the incomplete marker is still on disk");
+   MCTF_ASSERT(mctf_sh(NULL, "test -e %s/20000101000000", backup_dir) != 0, cleanup,
+               "the backup directory without backup.info is still on disk");
+   MCTF_ASSERT(assert_no_azure_objects("primary", label, &listing) == MCTF_OK, cleanup,
+               "the incomplete backup is still in Azure, or azure ls did not report success");
+   free(listing);
+   listing = NULL;
+   MCTF_ASSERT(mctf_sh(NULL, "test -e %s/%s", backup_dir, cleaned) != 0, cleanup, "the cleaned up backup is still on disk");
+   MCTF_ASSERT(mctf_sh(NULL, "test -e %s/%s.incomplete", backup_dir, cleaned) != 0, cleanup, "the cleaned up marker is still on disk");
+   MCTF_ASSERT(assert_no_azure_objects("primary", cleaned, &listing) == MCTF_OK, cleanup,
+               "the cleaned up backup is still in Azure, or azure ls did not report success");
+   MCTF_ASSERT(mctf_se_has_local_metadata("primary"), cleanup, "a complete backup was removed");
+
+cleanup:
+   free(listing);
+   MCTF_FINISH();
+}
+
+MCTF_INTEGRATION_TEST(test_azure_retention_removes_incomplete_backups)
+{
+   char label[256] = {0};
+   char complete[256] = {0};
+   char backup_dir[MAX_PATH];
+   char conf[MAX_PATH];
+   char* listing = NULL;
+   bool changed = false;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%s/backup/primary/backup", mctf_se_run_dir());
+   pgmoneta_snprintf(conf, sizeof(conf), "%s/pgmoneta.conf", mctf_se_run_dir());
+
+   MCTF_ASSERT(take_backup_and_get_label("primary", complete, sizeof(complete)) == MCTF_OK, cleanup,
+               "could not create backup and resolve its label");
+   MCTF_ASSERT(take_backup_and_get_label("primary", label, sizeof(label)) == MCTF_OK, cleanup,
+               "could not create backup and resolve its label");
+
+   MCTF_ASSERT(mctf_sh(NULL, "sed -i 's/^\\[pgmoneta\\]$/[pgmoneta]\\nretention_interval = 1/' %s", conf) == 0, cleanup,
+               "could not set retention_interval");
+   changed = true;
+   MCTF_ASSERT(mctf_se_restart() == MCTF_OK, cleanup, "could not restart pgmoneta");
+
+   MCTF_ASSERT(mctf_sh(NULL, "echo remote > %s/%s.incomplete && rm %s/%s/backup.info", backup_dir, label, backup_dir, label) == 0,
+               cleanup, "could not create the leftovers of an interrupted cleanup");
+   MCTF_ASSERT(mctf_sh(NULL, "mkdir -p %s/20000101000000/data", backup_dir) == 0, cleanup,
+               "could not create a backup directory without backup.info");
+
+   for (int i = 0; i < 30 && mctf_sh(NULL, "test -e %s/%s.incomplete", backup_dir, label) == 0; i++)
+   {
+      sleep(1);
+   }
+
+   MCTF_ASSERT(mctf_sh(NULL, "test -e %s/%s.incomplete", backup_dir, label) != 0, cleanup, "retention did not remove the incomplete marker");
+   MCTF_ASSERT(mctf_sh(NULL, "test -e %s/%s", backup_dir, label) != 0, cleanup, "retention did not remove the incomplete backup");
+   MCTF_ASSERT(mctf_sh(NULL, "test -e %s/20000101000000", backup_dir) != 0, cleanup,
+               "retention did not remove the backup directory without backup.info");
+   MCTF_ASSERT(assert_no_azure_objects("primary", label, &listing) == MCTF_OK, cleanup,
+               "the incomplete backup is still in Azure, or azure ls did not report success");
+   MCTF_ASSERT(mctf_sh(NULL, "test -e %s/%s/backup.info", backup_dir, complete) == 0, cleanup, "a complete backup was removed");
+
+cleanup:
+   free(listing);
+   if (changed)
+   {
+      mctf_sh(NULL, "sed -i '/^retention_interval = 1$/d' %s", conf);
+      mctf_se_restart();
+   }
    MCTF_FINISH();
 }

@@ -213,6 +213,16 @@ int
 mctf_se_s3_ls(const char* server, const char* label, char** output);
 
 /**
+ * List Azure objects for a specific backup label or prefix (JSON output).
+ * @param server The server name
+ * @param label The backup label or prefix (may be NULL)
+ * @param output Captured JSON (caller frees); may be NULL
+ * @return 0 on success, otherwise non-zero
+ */
+int
+mctf_se_azure_ls(const char* server, const char* label, char** output);
+
+/**
  * Delete a backup through the managed instance.
  * @param server The server name
  * @param label The backup label ("newest", "oldest", or a timestamp label)

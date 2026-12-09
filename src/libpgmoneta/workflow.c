@@ -62,6 +62,7 @@ static struct workflow* wf_delete_backup(void);
 static struct workflow* wf_retention(void);
 static struct workflow* wf_post_rollup(struct backup* backup);
 static struct workflow* wf_list_s3_objects(void);
+static struct workflow* wf_list_azure_objects(void);
 
 static int get_error_code(int type, int flow, struct art* nodes);
 
@@ -99,6 +100,9 @@ pgmoneta_workflow_create(int workflow_type, struct backup* backup)
          break;
       case WORKFLOW_TYPE_S3_LIST:
          w = wf_list_s3_objects();
+         break;
+      case WORKFLOW_TYPE_AZURE_LIST:
+         w = wf_list_azure_objects();
          break;
       case WORKFLOW_TYPE_RETENTION:
          w = wf_retention();
@@ -621,6 +625,8 @@ pgmoneta_workflow_name(int workflow_type)
          return WORKFLOW_NAME_POST_ROLLUP;
       case WORKFLOW_TYPE_S3_LIST:
          return WORKFLOW_NAME_S3_LIST;
+      case WORKFLOW_TYPE_AZURE_LIST:
+         return WORKFLOW_NAME_AZURE_LIST;
       default:
          return WORKFLOW_NAME_UNKNOWN;
    }
@@ -705,6 +711,11 @@ wf_restore(struct backup* backup)
 {
    struct workflow* head = NULL;
    struct workflow* current = NULL;
+
+   if (backup == NULL)
+   {
+      return NULL;
+   }
 
    head = pgmoneta_create_restore();
    current = head;
@@ -811,6 +822,11 @@ wf_post_rollup(struct backup* backup)
    struct workflow* head = NULL;
    struct workflow* current = NULL;
    struct main_configuration* config = NULL;
+
+   if (backup == NULL)
+   {
+      return NULL;
+   }
 
    config = (struct main_configuration*)shmem;
 
@@ -993,6 +1009,11 @@ wf_verify(struct backup* backup)
    struct workflow* head = NULL;
    struct workflow* current = NULL;
 
+   if (backup == NULL)
+   {
+      return NULL;
+   }
+
    head = pgmoneta_create_restore();
    current = head;
 
@@ -1051,6 +1072,11 @@ wf_archive(struct backup* backup)
 {
    struct workflow* head = NULL;
    struct workflow* current = NULL;
+
+   if (backup == NULL)
+   {
+      return NULL;
+   }
 
    head = pgmoneta_create_archive();
    current = head;
@@ -1168,6 +1194,34 @@ wf_list_s3_objects(void)
    if (config->storage_engine & STORAGE_ENGINE_S3)
    {
       head = pgmoneta_storage_create_s3(WORKFLOW_TYPE_S3_LIST);
+   }
+
+#ifdef DEBUG
+   struct workflow* current = head;
+   while (current != NULL)
+   {
+      assert(current->name != NULL);
+      assert(current->setup != NULL);
+      assert(current->execute != NULL);
+      assert(current->teardown != NULL);
+      current = current->next;
+   }
+#endif
+
+   return head;
+}
+
+static struct workflow*
+wf_list_azure_objects(void)
+{
+   struct workflow* head = NULL;
+   struct main_configuration* config = NULL;
+
+   config = (struct main_configuration*)shmem;
+
+   if (config->storage_engine & STORAGE_ENGINE_AZURE)
+   {
+      head = pgmoneta_storage_create_azure(WORKFLOW_TYPE_AZURE_LIST);
    }
 
 #ifdef DEBUG
@@ -1372,6 +1426,14 @@ get_error_code(int type, int flow, struct art* nodes)
          pgmoneta_log_error("Incorrect error code: %d/%d", type, flow);
          return -1;
       }
+   }
+   else if (type == WORKFLOW_TYPE_S3_LIST)
+   {
+      return MANAGEMENT_ERROR_LIST_S3_ERROR;
+   }
+   else if (type == WORKFLOW_TYPE_AZURE_LIST)
+   {
+      return MANAGEMENT_ERROR_LIST_AZURE_ERROR;
    }
    else
    {

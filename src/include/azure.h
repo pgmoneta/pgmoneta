@@ -41,6 +41,17 @@ extern "C" {
 #include <stdint.h>
 
 /**
+ * List Azure objects for a server
+ * @param client_fd The client descriptor
+ * @param server The server index
+ * @param compression The compress method for wire protocol
+ * @param encryption The encrypt method for wire protocol
+ * @param payload The payload
+ */
+void
+pgmoneta_list_azure_objects(int client_fd, int server, uint8_t compression, uint8_t encryption, struct json* payload);
+
+/**
  * Restore a backup held in Azure Blob Storage
  * @param client_fd The client descriptor
  * @param server The server index

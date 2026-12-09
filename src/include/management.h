@@ -108,6 +108,7 @@ extern "C" {
 #define MANAGEMENT_AZURE_RESTORE      202
 #define MANAGEMENT_GCS_RESTORE        203
 #define MANAGEMENT_S3_DELETE          204
+#define MANAGEMENT_AZURE_LS           205
 
 #define MANAGEMENT_JOB_ACTION_UNKNOWN 300
 #define MANAGEMENT_JOB_ACTION_GET     301
@@ -206,6 +207,9 @@ extern "C" {
 #define MANAGEMENT_ARGUMENT_S3_KEY                "S3Key"
 #define MANAGEMENT_ARGUMENT_S3_OBJECTS            "S3Objects"
 #define MANAGEMENT_ARGUMENT_S3_PREFIX             "S3Prefix"
+#define MANAGEMENT_ARGUMENT_AZURE_KEY             "AzureKey"
+#define MANAGEMENT_ARGUMENT_AZURE_OBJECTS         "AzureObjects"
+#define MANAGEMENT_ARGUMENT_AZURE_PREFIX          "AzurePrefix"
 #define MANAGEMENT_ARGUMENT_AZURE_LABEL           "AzureLabel"
 #define MANAGEMENT_ARGUMENT_GCS_LABEL             "GcsLabel"
 #define MANAGEMENT_ARGUMENT_SERVER                "Server"
@@ -445,6 +449,13 @@ extern "C" {
 #define MANAGEMENT_ERROR_RESTORE_AZURE_NETWORK              3403
 #define MANAGEMENT_ERROR_RESTORE_AZURE_ERROR                3404
 
+#define MANAGEMENT_ERROR_LIST_AZURE_NOSERVER                3500
+#define MANAGEMENT_ERROR_LIST_AZURE_NOFORK                  3501
+#define MANAGEMENT_ERROR_LIST_AZURE_WORKFLOW                3502
+#define MANAGEMENT_ERROR_LIST_AZURE_JSON_VALUE              3503
+#define MANAGEMENT_ERROR_LIST_AZURE_NETWORK                 3504
+#define MANAGEMENT_ERROR_LIST_AZURE_ERROR                   3505
+
 #define MANAGEMENT_ERROR_RESTORE_GCS_NOSERVER               3300
 #define MANAGEMENT_ERROR_RESTORE_GCS_NOFORK                 3301
 #define MANAGEMENT_ERROR_RESTORE_GCS_DOWNLOAD               3302
@@ -578,6 +589,20 @@ pgmoneta_management_request_list_s3_objects(SSL* ssl, int socket, char* server, 
  */
 int
 pgmoneta_management_request_restore_s3_objects(SSL* ssl, int socket, char* server, char* prefix, char* position, char* directory, uint8_t compression, uint8_t encryption, int32_t output_format);
+
+/**
+ * Create a list azure objects request
+ * @param ssl The SSL connection
+ * @param socket The socket descriptor
+ * @param server The server
+ * @param prefix Optional prefix filter
+ * @param compression The compress method for wire protocol
+ * @param encryption The encrypt method for wire protocol
+ * @param output_format The output format
+ * @return 0 upon success, otherwise 1
+ */
+int
+pgmoneta_management_request_list_azure_objects(SSL* ssl, int socket, char* server, char* prefix, uint8_t compression, uint8_t encryption, int32_t output_format);
 
 /**
  * Create a restore azure objects request
