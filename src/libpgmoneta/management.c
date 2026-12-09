@@ -1570,6 +1570,12 @@ pgmoneta_management_read_json(SSL* ssl, int socket, uint8_t* compression, uint8_
       goto error;
    }
 
+   if (s == NULL)
+   {
+      pgmoneta_log_error("pgmoneta_management_read_json: Empty payload");
+      goto error;
+   }
+
    if (compress_method || encrypt_method)
    {
       // First, perform decode
