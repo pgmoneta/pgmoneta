@@ -89,6 +89,7 @@ Seeya Vhora <seeyavhora5557@gmail.com>
 Abdulrahman Nader <a0xnader.oss@outlook.com>
 Saad Hassan <shgit29@gmail.com>
 Hitesh Patil <hitesh.200711@gmail.com>
+Ahmed Metwally <t.a.metwally35@gmail.com>
 ```
 
 ## Committers
