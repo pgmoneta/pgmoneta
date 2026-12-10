@@ -1251,12 +1251,26 @@ pgmoneta_query_execute(SSL* ssl, int socket, struct message* msg, struct query_r
 
       cols = get_number_of_columns(rmsg);
 
+      if (cols < 0 || cols > MAX_NUMBER_OF_COLUMNS)
+      {
+         pgmoneta_log_error("pgmoneta_query_execute: RowDescription has %d columns, outside the supported range of 0 to %d", cols, MAX_NUMBER_OF_COLUMNS);
+         goto error;
+      }
+
       r->number_of_columns = cols;
 
       for (int i = 0; i < cols; i++)
       {
          if (get_column_name(rmsg, i, &name))
          {
+            goto error;
+         }
+
+         if (strlen(name) >= MISC_LENGTH)
+         {
+            pgmoneta_log_error("pgmoneta_query_execute: Column name is longer than %d bytes", MISC_LENGTH - 1);
+            free(name);
+            name = NULL;
             goto error;
          }
 
@@ -2339,6 +2353,13 @@ pgmoneta_consume_data_row_messages(int srv, SSL* ssl, int socket, struct stream_
       if (msg->kind == 'T')
       {
          cols = get_number_of_columns(msg);
+
+         if (cols < 0 || cols > MAX_NUMBER_OF_COLUMNS)
+         {
+            pgmoneta_log_error("pgmoneta_consume_data_row_messages: RowDescription has %d columns, outside the supported range of 0 to %d", cols, MAX_NUMBER_OF_COLUMNS);
+            goto error;
+         }
+
          r = (struct query_response*)malloc(sizeof(struct query_response));
 
          if (r == NULL)
@@ -2353,6 +2374,14 @@ pgmoneta_consume_data_row_messages(int srv, SSL* ssl, int socket, struct stream_
          {
             if (get_column_name(msg, i, &name))
             {
+               goto error;
+            }
+
+            if (strlen(name) >= MISC_LENGTH)
+            {
+               pgmoneta_log_error("pgmoneta_consume_data_row_messages: Column name is longer than %d bytes", MISC_LENGTH - 1);
+               free(name);
+               name = NULL;
                goto error;
             }
 

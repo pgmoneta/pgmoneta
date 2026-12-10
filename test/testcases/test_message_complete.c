@@ -27,8 +27,10 @@
  *
  */
 #include <pgmoneta.h>
+#include <configuration.h>
 #include <memory.h>
 #include <message.h>
+#include <shmem.h>
 #include <utils.h>
 #include <mctf.h>
 
@@ -475,6 +477,166 @@ MCTF_TEST(test_data_row_messages_incomplete_when_server_offline)
 {
    MCTF_ASSERT_INT_EQ(consume_data_rows_without_result(true, false), 0, cleanup,
                       "an empty result set was reported as success while the server is offline");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+/*
+ * Regression tests for the RowDescription heap overflow (issue #1904):
+ * pgmoneta_query_execute() copied the column count and each column name
+ * straight from the 'T' reply into struct query_response's fixed
+ * names[MAX_NUMBER_OF_COLUMNS][MISC_LENGTH] (8 x 128) without a bound, so a
+ * reply with more than 8 columns, or a name longer than 127 bytes, overran the
+ * array and corrupted the heap. The parser must reject such a reply instead.
+ */
+
+/* Build a RowDescription ('T') with ncols fields, each name namelen bytes. */
+static size_t
+build_rowdescription(unsigned char* b, int ncols, int namelen)
+{
+   unsigned char* body = b + 5; /* after the kind byte and the int32 length */
+   size_t o = 0;
+
+   pgmoneta_write_int16(body + o, (int16_t)ncols);
+   o += 2;
+   for (int i = 0; i < ncols; i++)
+   {
+      memset(body + o, 'c', namelen);
+      o += namelen;
+      body[o++] = 0; /* name NUL terminator */
+      pgmoneta_write_int32(body + o, 0);
+      o += 4; /* table oid */
+      pgmoneta_write_int16(body + o, 0);
+      o += 2; /* column attribute number */
+      pgmoneta_write_int32(body + o, 25);
+      o += 4; /* type oid */
+      pgmoneta_write_int16(body + o, -1);
+      o += 2; /* type length */
+      pgmoneta_write_int32(body + o, -1);
+      o += 4; /* type modifier */
+      pgmoneta_write_int16(body + o, 0);
+      o += 2; /* format code */
+   }
+
+   b[0] = 'T';
+   pgmoneta_write_int32(b + 1, (int32_t)(o + 4)); /* length covers itself + body */
+
+   return 5 + o;
+}
+
+/* Build a ReadyForQuery ('Z') so pgmoneta_query_execute() stops reading. */
+static size_t
+build_ready(unsigned char* b)
+{
+   b[0] = 'Z';
+   pgmoneta_write_int32(b + 1, 5);
+   b[5] = 'I';
+
+   return 6;
+}
+
+/*
+ * Feed a crafted RowDescription + ReadyForQuery to pgmoneta_query_execute() in
+ * a child process, so a heap overflow shows up as a killed child rather than
+ * taking the test runner down. Returns the child exit status, or -1 when the
+ * child was killed by a signal. 0 means the reply was rejected cleanly.
+ */
+static int
+query_execute_rejects(int ncols, int namelen)
+{
+   int sv[2] = {-1, -1};
+   unsigned char buf[8192];
+   size_t n;
+   pid_t pid;
+   int wstatus = 0;
+   int result = -1;
+
+   if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+   {
+      return -1;
+   }
+
+   n = build_rowdescription(buf, ncols, namelen);
+   n += build_ready(buf + n);
+
+   if (write(sv[1], buf, n) != (ssize_t)n)
+   {
+      goto done;
+   }
+
+   pid = fork();
+   if (pid < 0)
+   {
+      goto done;
+   }
+
+   if (pid == 0)
+   {
+      void* mem = NULL;
+      struct message* query = NULL;
+      struct query_response* response = NULL;
+      int status;
+
+      alarm(5);
+
+      pgmoneta_memory_init();
+      if (pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &mem))
+      {
+         _exit(2);
+      }
+      if (pgmoneta_init_main_configuration(mem))
+      {
+         _exit(2);
+      }
+      shmem = mem;
+
+      if (pgmoneta_create_query_message("SELECT 1", &query) != MESSAGE_STATUS_OK)
+      {
+         _exit(2);
+      }
+
+      status = pgmoneta_query_execute(NULL, sv[0], query, &response);
+
+      _exit(status != 0 && response == NULL ? 0 : 1);
+   }
+
+   if (waitpid(pid, &wstatus, 0) == pid && WIFEXITED(wstatus))
+   {
+      result = WEXITSTATUS(wstatus);
+   }
+   /* A child killed by a signal (the overflow crashing) leaves result == -1. */
+
+done:
+   if (sv[0] >= 0)
+   {
+      close(sv[0]);
+   }
+   if (sv[1] >= 0)
+   {
+      close(sv[1]);
+   }
+
+   return result;
+}
+
+/* More than MAX_NUMBER_OF_COLUMNS columns must be rejected, not written past
+ * names[MAX_NUMBER_OF_COLUMNS]. Negative: the rejection path logs an ERROR. */
+MCTF_TEST_NEGATIVE(test_query_execute_rejects_too_many_columns)
+{
+   MCTF_ASSERT_INT_EQ(query_execute_rejects(9, 1), 0, cleanup,
+                      "a RowDescription with 9 columns was not rejected cleanly");
+
+cleanup:
+   MCTF_FINISH();
+}
+
+/* A column name longer than MISC_LENGTH must be rejected, not memcpy'd into a
+ * 128 byte names[i] slot. Negative: the rejection path logs an ERROR. */
+MCTF_TEST_NEGATIVE(test_query_execute_rejects_long_column_name)
+{
+   MCTF_ASSERT_INT_EQ(query_execute_rejects(1, 2000), 0, cleanup,
+                      "a RowDescription with a 2000 byte column name was not rejected cleanly");
 
 cleanup:
    MCTF_FINISH();
