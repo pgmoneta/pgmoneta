@@ -55,6 +55,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <signal.h>
 
@@ -3250,6 +3251,16 @@ pgmoneta_walbridge_run_sender(int srv, char* downstream_dir, char* map_path)
       close(fds[i]);
    }
    free(fds);
+
+   /* SIG_IGN was set above so the kernel auto-reaped children while running.
+    * Restore the default and drain any connection child that is still flushing
+    * its LSN map — without this wait, the test teardown can remove the map
+    * directory before the child finishes writing, causing a spurious error. */
+   signal(SIGCHLD, SIG_DFL);
+   while (waitpid(-1, NULL, 0) > 0)
+   {
+      ;
+   }
 
    return 0;
 }
