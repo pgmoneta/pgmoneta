@@ -34,7 +34,6 @@
 #include <walfile/sinval.h>
 #include <walfile/wal_reader.h>
 
-#define GIDSIZE                                   200  /**< Maximum size of Global Transaction ID (including '\0'). */
 #define XLOG_XACT_OPMASK                          0x70 /**< Mask for filtering opcodes out of xl_info. */
 #define XLOG_XACT_HAS_INFO                        0x80 /**< Indicates if this record has a 'xinfo' field. */
 #define XLOG_XACT_COMMIT                          0x00
@@ -347,7 +346,7 @@ struct xl_xact_parsed_commit_v14
    union shared_invalidation_message* msgs; /**< Array of invalidation messages. */
 
    transaction_id twophase_xid;      /**< 2PC transaction ID. */
-   char twophase_gid[GIDSIZE];       /**< Global ID for 2PC. */
+   char* twophase_gid;               /**< Global ID for 2PC. */
    int nabortrels;                   /**< Number of relations aborted in 2PC. */
    struct rel_file_node* abortnodes; /**< Array of aborted relation file nodes. */
 
@@ -378,7 +377,7 @@ struct xl_xact_parsed_commit_v15
    int nmsgs;                               /**< Number of invalidation messages. */
    union shared_invalidation_message* msgs; /**< Array of invalidation messages. */
    transaction_id twophase_xid;             /**< 2PC transaction ID. */
-   char twophase_gid[GIDSIZE];              /**< Global ID for 2PC. */
+   char* twophase_gid;                      /**< Global ID for 2PC. */
    int nabortrels;                          /**< Number of relations aborted in 2PC. */
    struct rel_file_node* abortnodes;        /**< Array of aborted relation file nodes. */
    int nabortstats;                         /**< Number of aborted statistical records in 2PC. */
@@ -423,7 +422,7 @@ struct xl_xact_parsed_abort_v14
    int nrels;                     /**< Number of relations involved. */
    struct rel_file_node* xnodes;  /**< Array of relation file nodes. */
    transaction_id twophase_xid;   /**< Two-phase transaction ID. */
-   char twophase_gid[GIDSIZE];    /**< Two-phase transaction GID. */
+   char* twophase_gid;            /**< Two-phase transaction GID. */
    xlog_rec_ptr origin_lsn;       /**< Replication origin LSN. */
    timestamp_tz origin_timestamp; /**< Replication origin timestamp. */
 };
@@ -447,7 +446,7 @@ struct xl_xact_parsed_abort_v15
    int nstats;                       /**< Number of statistical changes. */
    struct xl_xact_stats_item* stats; /**< Array of statistical changes. */
    transaction_id twophase_xid;      /**< Two-phase transaction ID. */
-   char twophase_gid[GIDSIZE];       /**< Two-phase transaction GID. */
+   char* twophase_gid;               /**< Two-phase transaction GID. */
    xlog_rec_ptr origin_lsn;          /**< Replication origin LSN. */
    timestamp_tz origin_timestamp;    /**< Replication origin timestamp. */
 };
