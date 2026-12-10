@@ -533,21 +533,42 @@ int
 pgmoneta_json_iterator_create(struct json* object, struct json_iterator** iter)
 {
    struct json_iterator* i = NULL;
+
+   if (iter == NULL)
+   {
+      return 1;
+   }
+
    *iter = NULL;
+
    if (object == NULL || object->type == JSONUnknown)
    {
       return 1;
    }
+
    i = malloc(sizeof(struct json_iterator));
+   if (i == NULL)
+   {
+      return 1;
+   }
+
    memset(i, 0, sizeof(struct json_iterator));
    i->obj = object;
    if (object->type == JSONItem)
    {
-      pgmoneta_art_iterator_create(object->elements, (struct art_iterator**)(&i->iter));
+      if (pgmoneta_art_iterator_create(object->elements, (struct art_iterator**)(&i->iter)))
+      {
+         free(i);
+         return 1;
+      }
    }
    else
    {
-      pgmoneta_deque_iterator_create(object->elements, (struct deque_iterator**)(&i->iter));
+      if (pgmoneta_deque_iterator_create(object->elements, (struct deque_iterator**)(&i->iter)))
+      {
+         free(i);
+         return 1;
+      }
    }
    *iter = i;
    return 0;
@@ -560,13 +581,16 @@ pgmoneta_json_iterator_destroy(struct json_iterator* iter)
    {
       return;
    }
-   if (iter->obj->type == JSONArray)
+   if (iter->obj != NULL)
    {
-      pgmoneta_deque_iterator_destroy((struct deque_iterator*)iter->iter);
-   }
-   else
-   {
-      pgmoneta_art_iterator_destroy((struct art_iterator*)iter->iter);
+      if (iter->obj->type == JSONArray)
+      {
+         pgmoneta_deque_iterator_destroy((struct deque_iterator*)iter->iter);
+      }
+      else
+      {
+         pgmoneta_art_iterator_destroy((struct art_iterator*)iter->iter);
+      }
    }
    free(iter);
 }
@@ -624,7 +648,7 @@ pgmoneta_json_parse_string(char* str, struct json** obj)
    uint64_t idx = 0;
    uint64_t len = 0;
 
-   if (str == NULL)
+   if (str == NULL || obj == NULL)
    {
       return 1;
    }

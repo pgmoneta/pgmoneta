@@ -430,3 +430,43 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_json_iterator_null_and_empty_elements)
+{
+   struct json* item = NULL;
+   struct json* array = NULL;
+   struct json* parsed = NULL;
+   struct json_iterator* iter = NULL;
+
+   pgmoneta_test_setup();
+
+   pgmoneta_json_create(&item);
+   pgmoneta_json_create(&array);
+   MCTF_ASSERT_PTR_NONNULL(item, cleanup, "json_create item failed");
+   MCTF_ASSERT_PTR_NONNULL(array, cleanup, "json_create array failed");
+
+   // NULL output pointers
+   MCTF_ASSERT(pgmoneta_json_iterator_create(item, NULL) != 0, cleanup, "iterator_create with NULL iter should fail");
+   MCTF_ASSERT(pgmoneta_json_parse_string("{}", NULL) != 0, cleanup, "json_parse_string with NULL obj should fail");
+   MCTF_ASSERT(pgmoneta_json_parse_string("{}", &parsed) == 0, cleanup, "json_parse_string failed");
+   MCTF_ASSERT_PTR_NONNULL(parsed, cleanup, "parsed json should not be NULL");
+
+   // Typed JSON objects with NULL elements must fail iterator creation and keep iter == NULL
+   item->type = JSONItem;
+   item->elements = NULL;
+   MCTF_ASSERT(pgmoneta_json_iterator_create(item, &iter) != 0, cleanup, "iterator_create with NULL item elements should fail");
+   MCTF_ASSERT_PTR_NULL(iter, cleanup, "iter should remain NULL on item elements failure");
+
+   array->type = JSONArray;
+   array->elements = NULL;
+   MCTF_ASSERT(pgmoneta_json_iterator_create(array, &iter) != 0, cleanup, "iterator_create with NULL array elements should fail");
+   MCTF_ASSERT_PTR_NULL(iter, cleanup, "iter should remain NULL on array elements failure");
+
+cleanup:
+   pgmoneta_json_iterator_destroy(iter);
+   pgmoneta_json_destroy(parsed);
+   pgmoneta_json_destroy(item);
+   pgmoneta_json_destroy(array);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
