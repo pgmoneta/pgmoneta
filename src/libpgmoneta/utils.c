@@ -962,49 +962,93 @@ pgmoneta_get_password(void)
 int
 pgmoneta_base64_encode(void* raw, size_t raw_length, char** encoded, size_t* encoded_length)
 {
-   BIO* b64_bio;
-   BIO* mem_bio;
-   BUF_MEM* mem_bio_mem_ptr;
+   BIO* b64_bio = NULL;
+   BIO* mem_bio = NULL;
+   BUF_MEM* mem_bio_mem_ptr = NULL;
    char* r = NULL;
+
+   if (encoded == NULL || encoded_length == NULL)
+   {
+      return 1;
+   }
 
    *encoded = NULL;
    *encoded_length = 0;
 
-   if (raw == NULL)
+   if (raw == NULL || raw_length > (size_t)INT_MAX)
    {
       goto error;
    }
 
    b64_bio = BIO_new(BIO_f_base64());
    mem_bio = BIO_new(BIO_s_mem());
+   if (b64_bio == NULL || mem_bio == NULL)
+   {
+      goto error;
+   }
 
    BIO_push(b64_bio, mem_bio);
    BIO_set_flags(b64_bio, BIO_FLAGS_BASE64_NO_NL);
-   BIO_write(b64_bio, raw, raw_length);
+   if (raw_length > 0 && BIO_write(b64_bio, raw, (int)raw_length) <= 0)
+   {
+      goto error;
+   }
    BIO_flush(b64_bio);
 
    BIO_get_mem_ptr(mem_bio, &mem_bio_mem_ptr);
+   if (mem_bio_mem_ptr == NULL)
+   {
+      goto error;
+   }
 
    BIO_set_close(mem_bio, BIO_NOCLOSE);
    BIO_free_all(b64_bio);
+   b64_bio = NULL;
+   mem_bio = NULL;
 
-   BUF_MEM_grow(mem_bio_mem_ptr, (*mem_bio_mem_ptr).length + 1);
-   (*mem_bio_mem_ptr).data[(*mem_bio_mem_ptr).length] = '\0';
+   if (!BUF_MEM_grow(mem_bio_mem_ptr, mem_bio_mem_ptr->length + 1))
+   {
+      BUF_MEM_free(mem_bio_mem_ptr);
+      goto error;
+   }
+   mem_bio_mem_ptr->data[mem_bio_mem_ptr->length] = '\0';
 
-   r = malloc(strlen((*mem_bio_mem_ptr).data) + 1);
-   memset(r, 0, strlen((*mem_bio_mem_ptr).data) + 1);
-   memcpy(r, (*mem_bio_mem_ptr).data, strlen((*mem_bio_mem_ptr).data));
+   size_t out_len = strlen(mem_bio_mem_ptr->data);
+   r = malloc(out_len + 1);
+   if (r == NULL)
+   {
+      BUF_MEM_free(mem_bio_mem_ptr);
+      goto error;
+   }
+   memcpy(r, mem_bio_mem_ptr->data, out_len + 1);
 
    BUF_MEM_free(mem_bio_mem_ptr);
 
    *encoded = r;
-   *encoded_length = strlen(r);
+   *encoded_length = out_len;
 
    return 0;
 
 error:
 
+   if (b64_bio != NULL && mem_bio != NULL && BIO_next(b64_bio) == mem_bio)
+   {
+      BIO_free_all(b64_bio);
+   }
+   else
+   {
+      if (b64_bio != NULL)
+      {
+         BIO_free_all(b64_bio);
+      }
+      if (mem_bio != NULL)
+      {
+         BIO_free_all(mem_bio);
+      }
+   }
+
    *encoded = NULL;
+   *encoded_length = 0;
 
    return 1;
 }
@@ -1012,33 +1056,48 @@ error:
 int
 pgmoneta_base64_decode(char* encoded, size_t encoded_length, void** raw, size_t* raw_length)
 {
-   BIO* b64_bio;
-   BIO* mem_bio;
+   BIO* b64_bio = NULL;
+   BIO* mem_bio = NULL;
    size_t size;
-   char* decoded;
-   int index;
+   char* decoded = NULL;
+   size_t index = 0;
+
+   if (raw == NULL || raw_length == NULL)
+   {
+      return 1;
+   }
 
    *raw = NULL;
    *raw_length = 0;
 
-   if (encoded == NULL)
+   if (encoded == NULL || encoded_length > (size_t)INT_MAX || encoded_length > (SIZE_MAX - 1) / 3)
    {
       goto error;
    }
 
    size = (encoded_length * 3) / 4 + 1;
    decoded = malloc(size);
+   if (decoded == NULL)
+   {
+      goto error;
+   }
    memset(decoded, 0, size);
 
    b64_bio = BIO_new(BIO_f_base64());
    mem_bio = BIO_new(BIO_s_mem());
+   if (b64_bio == NULL || mem_bio == NULL)
+   {
+      goto error;
+   }
 
-   BIO_write(mem_bio, encoded, encoded_length);
+   if (encoded_length > 0 && BIO_write(mem_bio, encoded, (int)encoded_length) <= 0)
+   {
+      goto error;
+   }
    BIO_push(b64_bio, mem_bio);
    BIO_set_flags(b64_bio, BIO_FLAGS_BASE64_NO_NL);
 
-   index = 0;
-   while (0 < BIO_read(b64_bio, decoded + index, 1))
+   while (index < size && 0 < BIO_read(b64_bio, decoded + index, 1))
    {
       index++;
    }
@@ -1051,6 +1110,23 @@ pgmoneta_base64_decode(char* encoded, size_t encoded_length, void** raw, size_t*
    return 0;
 
 error:
+
+   if (b64_bio != NULL && mem_bio != NULL && BIO_next(b64_bio) == mem_bio)
+   {
+      BIO_free_all(b64_bio);
+   }
+   else
+   {
+      if (b64_bio != NULL)
+      {
+         BIO_free_all(b64_bio);
+      }
+      if (mem_bio != NULL)
+      {
+         BIO_free_all(mem_bio);
+      }
+   }
+   free(decoded);
 
    *raw = NULL;
    *raw_length = 0;

@@ -289,6 +289,46 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_utils_base64_invalid_inputs)
+{
+   char* original = "hello world";
+   char* encoded = NULL;
+   void* decoded = NULL;
+   size_t encoded_length = 0;
+   size_t decoded_length = 0;
+
+   // NULL output pointers
+   MCTF_ASSERT(pgmoneta_base64_encode(original, strlen(original), NULL, &encoded_length) != 0, cleanup, "base64_encode with NULL encoded should fail");
+   MCTF_ASSERT(pgmoneta_base64_encode(original, strlen(original), &encoded, NULL) != 0, cleanup, "base64_encode with NULL encoded_length should fail");
+   MCTF_ASSERT(pgmoneta_base64_decode("aGVsbG8=", 8, NULL, &decoded_length) != 0, cleanup, "base64_decode with NULL raw should fail");
+   MCTF_ASSERT(pgmoneta_base64_decode("aGVsbG8=", 8, &decoded, NULL) != 0, cleanup, "base64_decode with NULL raw_length should fail");
+
+   // NULL input pointers
+   MCTF_ASSERT(pgmoneta_base64_encode(NULL, 5, &encoded, &encoded_length) != 0, cleanup, "base64_encode with NULL raw should fail");
+   MCTF_ASSERT_PTR_NULL(encoded, cleanup, "encoded should remain NULL");
+   MCTF_ASSERT(pgmoneta_base64_decode(NULL, 5, &decoded, &decoded_length) != 0, cleanup, "base64_decode with NULL encoded should fail");
+   MCTF_ASSERT_PTR_NULL(decoded, cleanup, "decoded should remain NULL");
+
+   // Oversized lengths (> INT_MAX / SIZE_MAX overflow guard)
+   MCTF_ASSERT(pgmoneta_base64_encode(original, (size_t)INT_MAX + 1, &encoded, &encoded_length) != 0, cleanup, "base64_encode with oversized length should fail");
+   MCTF_ASSERT_PTR_NULL(encoded, cleanup, "encoded should remain NULL");
+   MCTF_ASSERT(pgmoneta_base64_decode("aGVsbG8=", SIZE_MAX, &decoded, &decoded_length) != 0, cleanup, "base64_decode with SIZE_MAX length should fail");
+   MCTF_ASSERT_PTR_NULL(decoded, cleanup, "decoded should remain NULL");
+
+cleanup:
+   if (encoded != NULL)
+   {
+      free(encoded);
+      encoded = NULL;
+   }
+   if (decoded != NULL)
+   {
+      free(decoded);
+      decoded = NULL;
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_utils_is_incremental_path)
 {
    MCTF_ASSERT(pgmoneta_is_incremental_path("/path/to/backup/INCREMENTAL.20231026120000-20231026110000"), cleanup, "is_incremental_path positive failed");
