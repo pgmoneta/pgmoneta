@@ -51,7 +51,24 @@ int
 pgmoneta_vfile_create_local(char* file_path, char* mode, struct vfile** vfile)
 {
    struct vfile_local* file = NULL;
+
+   if (vfile == NULL)
+   {
+      return 1;
+   }
+
+   *vfile = NULL;
+
+   if (file_path == NULL || mode == NULL)
+   {
+      goto error;
+   }
+
    file = malloc(sizeof(struct vfile_local));
+   if (file == NULL)
+   {
+      goto error;
+   }
    memset(file, 0, sizeof(struct vfile_local));
 
    file->super.close = vfile_local_close;
@@ -85,7 +102,7 @@ vfile_local_read(struct vfile* vfile, void* buffer, size_t capacity, size_t* siz
    size_t s = 0;
    struct vfile_local* this = (struct vfile_local*)vfile;
 
-   if (this == NULL || this->fp == NULL)
+   if (this == NULL || this->fp == NULL || size == NULL || last_chunk == NULL || (buffer == NULL && capacity > 0))
    {
       goto error;
    }
@@ -115,7 +132,7 @@ vfile_local_write(struct vfile* vfile, void* buffer, size_t size, bool last_chun
 
    (void)last_chunk;
 
-   if (this == NULL || this->fp == NULL)
+   if (this == NULL || this->fp == NULL || (buffer == NULL && size > 0))
    {
       goto error;
    }
@@ -146,9 +163,11 @@ vfile_local_delete(struct vfile* vfile)
       pgmoneta_log_error("vfile_local: failed to delete file %s", this->file_path);
       goto error;
    }
-   fclose(this->fp);
-
-   this->fp = NULL;
+   if (this->fp != NULL)
+   {
+      fclose(this->fp);
+      this->fp = NULL;
+   }
    return 0;
 error:
    return 1;
