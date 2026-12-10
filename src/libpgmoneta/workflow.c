@@ -676,6 +676,14 @@ wf_backup(void)
    current->next = pgmoneta_create_sha512();
    current = current->next;
 
+   if ((config->storage_engine & STORAGE_ENGINE_S3) ||
+       (config->storage_engine & STORAGE_ENGINE_AZURE) ||
+       (config->storage_engine & STORAGE_ENGINE_GCS))
+   {
+      current->next = pgmoneta_storage_create_remote_delete();
+      current = current->next;
+   }
+
    if ((config->storage_engine & STORAGE_ENGINE_SSH) ||
        (config->storage_engine & STORAGE_ENGINE_S3) ||
        (config->storage_engine & STORAGE_ENGINE_AZURE) ||
@@ -705,6 +713,11 @@ wf_restore(struct backup* backup)
 {
    struct workflow* head = NULL;
    struct workflow* current = NULL;
+
+   if (backup == NULL)
+   {
+      return NULL;
+   }
 
    head = pgmoneta_create_restore();
    current = head;
@@ -812,6 +825,11 @@ wf_post_rollup(struct backup* backup)
    struct workflow* current = NULL;
    struct main_configuration* config = NULL;
 
+   if (backup == NULL)
+   {
+      return NULL;
+   }
+
    config = (struct main_configuration*)shmem;
 
    head = pgmoneta_create_manifest();
@@ -871,6 +889,14 @@ wf_post_rollup(struct backup* backup)
 
    current->next = pgmoneta_create_sha512();
    current = current->next;
+
+   if ((config->storage_engine & STORAGE_ENGINE_S3) ||
+       (config->storage_engine & STORAGE_ENGINE_AZURE) ||
+       (config->storage_engine & STORAGE_ENGINE_GCS))
+   {
+      current->next = pgmoneta_storage_create_remote_delete();
+      current = current->next;
+   }
 
    if ((config->storage_engine & STORAGE_ENGINE_SSH) ||
        (config->storage_engine & STORAGE_ENGINE_S3) ||
@@ -963,6 +989,14 @@ wf_incremental_backup(void)
    current->next = pgmoneta_create_sha512();
    current = current->next;
 
+   if ((config->storage_engine & STORAGE_ENGINE_S3) ||
+       (config->storage_engine & STORAGE_ENGINE_AZURE) ||
+       (config->storage_engine & STORAGE_ENGINE_GCS))
+   {
+      current->next = pgmoneta_storage_create_remote_delete();
+      current = current->next;
+   }
+
    if ((config->storage_engine & STORAGE_ENGINE_SSH) ||
        (config->storage_engine & STORAGE_ENGINE_S3) ||
        (config->storage_engine & STORAGE_ENGINE_AZURE) ||
@@ -992,6 +1026,11 @@ wf_verify(struct backup* backup)
 {
    struct workflow* head = NULL;
    struct workflow* current = NULL;
+
+   if (backup == NULL)
+   {
+      return NULL;
+   }
 
    head = pgmoneta_create_restore();
    current = head;
@@ -1051,6 +1090,11 @@ wf_archive(struct backup* backup)
 {
    struct workflow* head = NULL;
    struct workflow* current = NULL;
+
+   if (backup == NULL)
+   {
+      return NULL;
+   }
 
    head = pgmoneta_create_archive();
    current = head;

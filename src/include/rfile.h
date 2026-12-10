@@ -78,6 +78,22 @@ int
 pgmoneta_rfile_create(int server, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, struct deque* failures, struct rfile** rfile);
 
 /**
+ * Create an rfile structure of a backup file, falling back to staged_root if absent locally
+ * @param server The server
+ * @param staged_root Optional staging root directory, or NULL
+ * @param label The label of the backup
+ * @param relative_dir The relative path inside the data directory (excluding the filename)
+ * @param base_file_name The file name
+ * @param encryption The encryption method
+ * @param compression The compression method
+ * @param failures The failure deque
+ * @param rfile [out] The rfile
+ * @return 0 if success, otherwise 1
+ */
+int
+pgmoneta_rfile_create_staged(int server, const char* staged_root, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, struct deque* failures, struct rfile** rfile);
+
+/**
  * Destroy the rfile structure
  * @param rfile The rfile to be destroyed
  */
@@ -100,6 +116,24 @@ pgmoneta_rfile_destroy(struct rfile* rf);
  */
 int
 pgmoneta_incremental_rfile_initialize(int server, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, uint32_t block_size, uint32_t relseg_size, struct deque* failures, struct rfile** rfile);
+
+/**
+ * Initialize an rfile structure of an incremental file, falling back to staged_root if absent locally
+ * @param server The server
+ * @param staged_root Optional staging root directory, or NULL
+ * @param label The label of the backup
+ * @param relative_dir The relative path inside the data directory (excluding the filename)
+ * @param base_file_name The file name
+ * @param encryption The encryption method
+ * @param compression The compression method
+ * @param block_size The database block size in bytes
+ * @param relseg_size The relation segment size in blocks
+ * @param failures The failure deque
+ * @param rfile [out] The rfile
+ * @return 0 if success, otherwise 1
+ */
+int
+pgmoneta_incremental_rfile_initialize_staged(int server, const char* staged_root, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, uint32_t block_size, uint32_t relseg_size, struct deque* failures, struct rfile** rfile);
 
 #ifdef __cplusplus
 }

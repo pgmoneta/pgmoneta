@@ -35,6 +35,7 @@
 #include <network.h>
 #include <rfile.h>
 #include <security.h>
+#include <storage.h>
 #include <utils.h>
 #include <walfile/pg_control.h>
 
@@ -842,9 +843,8 @@ error:
 }
 
 int
-pgmoneta_get_backup_parent(int server, struct backup* backup, struct backup** parent)
+pgmoneta_get_backup_parent_staged(int server, const char* staged_root, struct backup* backup, struct backup** parent)
 {
-   char* d = NULL;
    struct backup* p = NULL;
 
    *parent = NULL;
@@ -859,33 +859,30 @@ pgmoneta_get_backup_parent(int server, struct backup* backup, struct backup** pa
       goto error;
    }
 
-   d = pgmoneta_get_server_backup(server);
-
-   if (pgmoneta_load_info(d, backup->parent_label, &p))
-   {
-      goto error;
-   }
-
-   if (p == NULL)
+   if (pgmoneta_storage_remote_load_backup_info(server, staged_root, backup->parent_label, &p))
    {
       goto error;
    }
 
    *parent = p;
 
-   free(d);
-
    return 0;
 
 error:
 
-   free(d);
+   free(p);
 
    return 1;
 }
 
 int
-pgmoneta_get_backup_root(int server, struct backup* backup, struct backup** root)
+pgmoneta_get_backup_parent(int server, struct backup* backup, struct backup** parent)
+{
+   return pgmoneta_get_backup_parent_staged(server, NULL, backup, parent);
+}
+
+int
+pgmoneta_get_backup_root_staged(int server, const char* staged_root, struct backup* backup, struct backup** root)
 {
    struct backup* p = NULL;
    struct backup* bck = NULL;
@@ -902,14 +899,14 @@ pgmoneta_get_backup_root(int server, struct backup* backup, struct backup** root
       goto error;
    }
 
-   if (pgmoneta_get_backup_parent(server, backup, &p))
+   if (pgmoneta_get_backup_parent_staged(server, staged_root, backup, &p))
    {
       goto error;
    }
 
    while (p->type != TYPE_FULL)
    {
-      if (pgmoneta_get_backup_parent(server, p, &bck))
+      if (pgmoneta_get_backup_parent_staged(server, staged_root, p, &bck))
       {
          goto error;
       }
@@ -922,9 +919,16 @@ pgmoneta_get_backup_root(int server, struct backup* backup, struct backup** root
    return 0;
 
 error:
+
    free(p);
 
    return 1;
+}
+
+int
+pgmoneta_get_backup_root(int server, struct backup* backup, struct backup** root)
+{
+   return pgmoneta_get_backup_root_staged(server, NULL, backup, root);
 }
 
 int
