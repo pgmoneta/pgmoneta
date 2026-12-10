@@ -27,6 +27,8 @@
  *
  */
 #include <http.h>
+#include <configuration.h>
+#include <prometheus_client.h>
 #include <tsclient.h>
 #include <tscommon.h>
 #include <mctf.h>
@@ -40,6 +42,8 @@
 #include <sys/time.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdatomic.h>
+#include <fcntl.h>
 #include <errno.h>
 #if !defined(MSG_NOSIGNAL) && !defined(SO_NOSIGPIPE)
 #include <signal.h>
@@ -50,24 +54,135 @@ struct echo_server
    int socket_fd;
    int port;
    pthread_t thread;
-   bool running;
+   atomic_bool running;
    char* response;
    size_t response_len;
    const char* const* segments;
    size_t num_segments;
+   const char* expected_host;
 };
 
 static struct echo_server* test_server = NULL;
 
 static void* echo_server_thread(void* arg);
 static int start_echo_server(int port, char* response, size_t response_len,
-                             const char* const* segments, size_t num_segments);
+                             const char* const* segments, size_t num_segments, const char* expected_host);
 static int stop_echo_server(void);
 static void setup_echo_server(char* response);
 static void setup_echo_server_binary(char* response, size_t response_len);
 static void setup_echo_server_segmented(const char* const* segments, size_t num_segments);
 static void teardown_echo_server(void);
 static int run_echo_request(char* response_text, const char* path, int* out_status);
+
+MCTF_TEST(test_prometheus_client_destinations)
+{
+   const char* hosts[] = {"*", "0.0.0.0", "", "127.0.0.1", "localhost"};
+   const char* destinations[] = {"127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.1", "localhost"};
+   void* original_shmem = shmem;
+   struct main_configuration* config = calloc(1, sizeof(struct main_configuration));
+   struct prometheus_bridge* bridge = NULL;
+   char original_host[MISC_LENGTH];
+   char* response = "HTTP/1.1 200 OK\r\nContent-Length: 19\r\nConnection: close\r\n\r\npgmoneta_running 1\n";
+   int port = 0;
+   bool memory_initialized = false;
+   bool server_started = false;
+
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "failed to allocate configuration");
+   shmem = config;
+   MCTF_ASSERT(!pgmoneta_init_main_configuration(shmem), cleanup, "failed to initialize configuration");
+   pgmoneta_test_setup();
+   memory_initialized = true;
+   MCTF_ASSERT_PTR_NULL(test_server, cleanup, "metrics fixture already running");
+
+   for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); i++)
+   {
+      memset(config->host, 0, sizeof(config->host));
+      snprintf(config->host, sizeof(config->host), "%s", hosts[i]);
+      memcpy(original_host, config->host, sizeof(original_host));
+      MCTF_ASSERT(!start_echo_server(0, response, strlen(response), NULL, 0, destinations[i]), cleanup, "failed to start metrics fixture");
+      server_started = true;
+      port = test_server->port;
+      config->metrics = port;
+      MCTF_ASSERT(!pgmoneta_prometheus_client_create_bridge(&bridge), cleanup, "failed to create bridge");
+      MCTF_ASSERT(!pgmoneta_prometheus_client_get(config->metrics, bridge), cleanup, "failed to fetch metrics for '%s'", hosts[i]);
+      MCTF_ASSERT(!memcmp(original_host, config->host, sizeof(original_host)), cleanup, "host changed after success");
+      MCTF_ASSERT_INT_EQ(config->metrics, port, cleanup, "metrics port changed");
+      MCTF_ASSERT(pgmoneta_art_contains_key(bridge->metrics, "pgmoneta_running"), cleanup, "metric was not parsed");
+      pgmoneta_prometheus_client_destroy_bridge(bridge);
+      bridge = NULL;
+      stop_echo_server();
+      server_started = false;
+   }
+
+cleanup:
+   pgmoneta_prometheus_client_destroy_bridge(bridge);
+   if (server_started)
+   {
+      stop_echo_server();
+   }
+   if (memory_initialized)
+   {
+      pgmoneta_test_teardown();
+   }
+   shmem = original_shmem;
+   free(config);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_prometheus_client_unavailable)
+{
+   const char* hosts[] = {"*", "0.0.0.0", "", "127.0.0.1", "localhost"};
+   void* original_shmem = shmem;
+   struct main_configuration* config = calloc(1, sizeof(struct main_configuration));
+   struct prometheus_bridge* bridge = NULL;
+   struct sockaddr_in address = {0};
+   socklen_t length = sizeof(address);
+   char original_host[MISC_LENGTH];
+   int fd = -1;
+   int port = 0;
+   bool memory_initialized = false;
+
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "failed to allocate configuration");
+   shmem = config;
+   MCTF_ASSERT(!pgmoneta_init_main_configuration(shmem), cleanup, "failed to initialize configuration");
+   pgmoneta_test_setup();
+   memory_initialized = true;
+   fd = socket(AF_INET, SOCK_STREAM, 0);
+   MCTF_ASSERT(fd >= 0, cleanup, "failed to create socket");
+   address.sin_family = AF_INET;
+   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   MCTF_ASSERT(!bind(fd, (struct sockaddr*)&address, sizeof(address)), cleanup, "failed to reserve port");
+   MCTF_ASSERT(!getsockname(fd, (struct sockaddr*)&address, &length), cleanup, "failed to get port");
+   port = ntohs(address.sin_port);
+   config->metrics = port;
+
+   for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); i++)
+   {
+      memset(config->host, 0, sizeof(config->host));
+      snprintf(config->host, sizeof(config->host), "%s", hosts[i]);
+      memcpy(original_host, config->host, sizeof(original_host));
+      MCTF_ASSERT(!pgmoneta_prometheus_client_create_bridge(&bridge), cleanup, "failed to create bridge");
+      MCTF_ASSERT(pgmoneta_prometheus_client_get(config->metrics, bridge) != 0, cleanup, "unavailable endpoint succeeded");
+      MCTF_ASSERT(!memcmp(original_host, config->host, sizeof(original_host)), cleanup, "host changed after failure");
+      MCTF_ASSERT_INT_EQ(config->metrics, port, cleanup, "metrics port changed");
+      pgmoneta_prometheus_client_destroy_bridge(bridge);
+      bridge = NULL;
+   }
+
+cleanup:
+   if (fd >= 0)
+   {
+      close(fd);
+   }
+   pgmoneta_prometheus_client_destroy_bridge(bridge);
+   if (memory_initialized)
+   {
+      pgmoneta_test_teardown();
+   }
+   shmem = original_shmem;
+   free(config);
+   MCTF_FINISH();
+}
 
 MCTF_TEST(test_pgmoneta_http_get)
 {
@@ -1011,25 +1126,59 @@ echo_server_thread(void* arg)
 #endif
 
          char buffer[4096];
+         struct timeval read_timeout = {.tv_sec = 5};
+
+         if (fcntl(client_fd, F_SETFL, 0) < 0 ||
+             setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &read_timeout, sizeof(read_timeout)) < 0 ||
+             setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &read_timeout, sizeof(read_timeout)) < 0)
+         {
+            close(client_fd);
+            continue;
+         }
          ssize_t bytes_read = recv(client_fd, buffer, sizeof(buffer) - 1, 0);
 
          if (bytes_read > 0)
          {
             buffer[bytes_read] = '\0';
-            if (server->segments != NULL && server->num_segments > 0)
+            if (server->expected_host != NULL)
             {
-               for (size_t i = 0; i < server->num_segments; i++)
+               size_t used = bytes_read;
+               char expected[128];
+               while (server->running && strstr(buffer, "\r\n\r\n") == NULL && used < sizeof(buffer) - 1)
                {
-                  if (echo_send_all(client_fd, server->segments[i], strlen(server->segments[i])) != 0)
+                  bytes_read = recv(client_fd, buffer + used, sizeof(buffer) - used - 1, 0);
+                  if (bytes_read <= 0)
                   {
                      break;
                   }
-                  usleep(20000);
+                  used += bytes_read;
+                  buffer[used] = '\0';
+               }
+               snprintf(expected, sizeof(expected), "\r\nHost: %s\r\n", server->expected_host);
+               if (strncmp(buffer, "GET /metrics HTTP/1.1\r\n", strlen("GET /metrics HTTP/1.1\r\n")) != 0 ||
+                   strstr(buffer, "\r\n\r\n") == NULL || strstr(buffer, expected) == NULL)
+               {
+                  close(client_fd);
+                  continue;
                }
             }
-            else
+            if (server->running)
             {
-               echo_send_all(client_fd, server->response, server->response_len);
+               if (server->segments != NULL && server->num_segments > 0)
+               {
+                  for (size_t i = 0; i < server->num_segments; i++)
+                  {
+                     if (!server->running || echo_send_all(client_fd, server->segments[i], strlen(server->segments[i])) != 0)
+                     {
+                        break;
+                     }
+                     usleep(20000);
+                  }
+               }
+               else
+               {
+                  echo_send_all(client_fd, server->response, server->response_len);
+               }
             }
          }
 
@@ -1042,7 +1191,7 @@ echo_server_thread(void* arg)
 
 static int
 start_echo_server(int port, char* response, size_t response_len,
-                  const char* const* segments, size_t num_segments)
+                  const char* const* segments, size_t num_segments, const char* expected_host)
 {
    if (test_server != NULL)
    {
@@ -1056,7 +1205,10 @@ start_echo_server(int port, char* response, size_t response_len,
    }
 
    test_server->port = port;
-   test_server->running = false;
+   atomic_init(&test_server->running, false);
+   test_server->expected_host = expected_host;
+   test_server->segments = segments;
+   test_server->num_segments = num_segments;
    if (response == NULL && segments == NULL)
    {
       response = "HTTP/1.1 200 OK\r\n"
@@ -1068,12 +1220,14 @@ start_echo_server(int port, char* response, size_t response_len,
    }
    test_server->response = response;
    test_server->response_len = response_len;
-   test_server->segments = segments;
-   test_server->num_segments = num_segments;
 
    test_server->socket_fd = socket(AF_INET, SOCK_STREAM, 0);
-   if (test_server->socket_fd < 0)
+   if (test_server->socket_fd < 0 || fcntl(test_server->socket_fd, F_SETFL, O_NONBLOCK) < 0)
    {
+      if (test_server->socket_fd >= 0)
+      {
+         close(test_server->socket_fd);
+      }
       free(test_server);
       test_server = NULL;
       return 1;
@@ -1096,6 +1250,16 @@ start_echo_server(int port, char* response, size_t response_len,
       return 1;
    }
 
+   socklen_t addr_len = sizeof(addr);
+   if (getsockname(test_server->socket_fd, (struct sockaddr*)&addr, &addr_len) < 0)
+   {
+      close(test_server->socket_fd);
+      free(test_server);
+      test_server = NULL;
+      return 1;
+   }
+   test_server->port = ntohs(addr.sin_port);
+
    if (listen(test_server->socket_fd, 5) < 0)
    {
       close(test_server->socket_fd);
@@ -1115,8 +1279,6 @@ start_echo_server(int port, char* response, size_t response_len,
       return 1;
    }
 
-   usleep(100000);
-
    return 0;
 }
 
@@ -1130,15 +1292,13 @@ stop_echo_server(void)
 
    test_server->running = false;
 
-   usleep(1100000);
+   pthread_join(test_server->thread, NULL);
 
    if (test_server->socket_fd >= 0)
    {
       close(test_server->socket_fd);
       test_server->socket_fd = -1;
    }
-
-   pthread_detach(test_server->thread);
 
    free(test_server);
    test_server = NULL;
@@ -1151,19 +1311,19 @@ setup_echo_server(char* response)
 {
    pgmoneta_test_setup();
    size_t len = response != NULL ? strlen(response) : 0;
-   start_echo_server(9999, response, len, NULL, 0);
+   start_echo_server(9999, response, len, NULL, 0, NULL);
 }
 static void
 setup_echo_server_binary(char* response, size_t response_len)
 {
    pgmoneta_test_setup();
-   start_echo_server(9999, response, response_len, NULL, 0);
+   start_echo_server(9999, response, response_len, NULL, 0, NULL);
 }
 static void
 setup_echo_server_segmented(const char* const* segments, size_t num_segments)
 {
    pgmoneta_test_setup();
-   start_echo_server(9999, NULL, 0, segments, num_segments);
+   start_echo_server(9999, NULL, 0, segments, num_segments, NULL);
 }
 
 static void
