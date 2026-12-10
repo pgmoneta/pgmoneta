@@ -49,9 +49,13 @@
 #include <string.h>
 
 static char* azure_storage_name(void);
+static char* azure_wal_shipping_name(void);
 static int azure_storage_setup(char* name, struct art*);
 static int azure_storage_execute(char* name, struct art*);
 static int azure_storage_teardown(char* name, struct art*);
+static int azure_wal_shipping_setup(char* name, struct art*);
+static int azure_wal_shipping_execute(char* name, struct art*);
+static int azure_wal_shipping_teardown(char* name, struct art*);
 
 struct azure_transfer_task
 {
@@ -74,6 +78,8 @@ static int azure_create_transfer_task(int server, char* azure_root, char* remote
 static int azure_upload_one_file(struct azure_transfer_task* task);
 
 static int azure_send_request(int method, char* azure_root, char* relative_path, struct http_response** response);
+static int azure_send_container_request(int method, char* azure_path, char* query, char* canonical_query,
+                                        struct http_response** response);
 static int azure_list_blobs(char* prefix, struct deque** names);
 static int azure_delete_blob(char* name);
 static int azure_object_exists(char* azure_root, char* relative_path, int server);
@@ -85,6 +91,7 @@ static int azure_http_prepare(char* azure_path, char** azure_host, char* request
 
 static char* azure_get_host(void);
 static char* azure_get_basepath(int server, char* identifier);
+static char* azure_get_wal_basepath(int server);
 
 struct azure_upload_file_context
 {
@@ -95,16 +102,35 @@ struct azure_upload_file_context
 static size_t azure_upload_read_cb(void* buffer, size_t size, void* userdata);
 
 struct workflow*
-pgmoneta_storage_create_azure(void)
+pgmoneta_storage_create_azure(int workflow_type)
 {
    struct workflow* wf = NULL;
 
    wf = (struct workflow*)malloc(sizeof(struct workflow));
+   if (wf == NULL)
+   {
+      return NULL;
+   }
 
-   wf->name = &azure_storage_name;
-   wf->setup = &azure_storage_setup;
-   wf->execute = &azure_storage_execute;
-   wf->teardown = &azure_storage_teardown;
+   switch (workflow_type)
+   {
+      case WORKFLOW_TYPE_BACKUP:
+         wf->name = &azure_storage_name;
+         wf->setup = &azure_storage_setup;
+         wf->execute = &azure_storage_execute;
+         wf->teardown = &azure_storage_teardown;
+         break;
+      case WORKFLOW_TYPE_WAL_SHIPPING:
+         wf->name = &azure_wal_shipping_name;
+         wf->setup = &azure_wal_shipping_setup;
+         wf->execute = &azure_wal_shipping_execute;
+         wf->teardown = &azure_wal_shipping_teardown;
+         break;
+      default:
+         free(wf);
+         return NULL;
+   }
+
    wf->next = NULL;
 
    return wf;
@@ -114,6 +140,109 @@ static char*
 azure_storage_name(void)
 {
    return "Azure";
+}
+
+static char*
+azure_wal_shipping_name(void)
+{
+   return "Azure";
+}
+
+static int
+azure_wal_shipping_setup(char* name __attribute__((unused)), struct art* nodes)
+{
+   int server = -1;
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+#ifdef DEBUG
+   pgmoneta_dump_art(nodes);
+
+   assert(pgmoneta_art_contains_key(nodes, NODE_SERVER_ID));
+#endif
+
+   server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
+
+   if (strlen(config->azure_storage_account) == 0 ||
+       strlen(config->azure_container) == 0 ||
+       strlen(config->azure_shared_key) == 0)
+   {
+      pgmoneta_log_error("Azure storage engine (WAL shipping/setup): incomplete Azure configuration");
+      return 1;
+   }
+
+   pgmoneta_log_debug("Azure storage engine (WAL shipping/setup): %s/(wal)",
+                      config->common.servers[server].name);
+
+   return 0;
+}
+
+static int
+azure_wal_shipping_execute(char* name __attribute__((unused)), struct art* nodes)
+{
+   int server = -1;
+   struct http_response* response = NULL;
+   struct main_configuration* config;
+   int rc = 1;
+
+   config = (struct main_configuration*)shmem;
+
+#ifdef DEBUG
+   pgmoneta_dump_art(nodes);
+
+   assert(pgmoneta_art_contains_key(nodes, NODE_SERVER_ID));
+#endif
+
+   server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
+
+   pgmoneta_log_debug("Azure storage engine (WAL shipping/execute): %s/(wal)",
+                      config->common.servers[server].name);
+
+   if (azure_send_container_request(PGMONETA_HTTP_GET, NULL,
+                                    "?restype=container&comp=list&maxresults=1",
+                                    "\ncomp:list\nmaxresults:1\nrestype:container",
+                                    &response))
+   {
+      pgmoneta_log_error("Azure WAL shipping: failed to contact container %s", config->azure_container);
+      goto done;
+   }
+
+   if (response == NULL || response->status_code != 200)
+   {
+      pgmoneta_log_error("Azure WAL shipping: unexpected status %d for container %s",
+                         response != NULL ? response->status_code : -1,
+                         config->azure_container);
+      goto done;
+   }
+
+   rc = 0;
+
+done:
+   pgmoneta_http_response_destroy(response);
+   return rc;
+}
+
+static int
+azure_wal_shipping_teardown(char* name __attribute__((unused)), struct art* nodes)
+{
+   int server = -1;
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+#ifdef DEBUG
+   pgmoneta_dump_art(nodes);
+
+   assert(pgmoneta_art_contains_key(nodes, NODE_SERVER_ID));
+#endif
+
+   server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
+
+   pgmoneta_log_debug("Azure storage engine (WAL shipping/teardown): %s/(wal)",
+                      config->common.servers[server].name);
+
+   return 0;
 }
 
 static int
@@ -1342,14 +1471,42 @@ azure_get_basepath(int server, char* identifier)
 
    config = (struct main_configuration*)shmem;
 
-   d = pgmoneta_append(d, config->azure_base_dir);
-   if (!pgmoneta_ends_with(config->azure_base_dir, "/"))
+   if (strlen(config->azure_base_dir) > 0)
    {
-      d = pgmoneta_append(d, "/");
+      d = pgmoneta_append(d, config->azure_base_dir);
+      if (!pgmoneta_ends_with(config->azure_base_dir, "/"))
+      {
+         d = pgmoneta_append(d, "/");
+      }
    }
    d = pgmoneta_append(d, config->common.servers[server].name);
    d = pgmoneta_append(d, "/backup/");
-   d = pgmoneta_append(d, identifier);
+   if (identifier != NULL)
+   {
+      d = pgmoneta_append(d, identifier);
+   }
+
+   return d;
+}
+
+static char*
+azure_get_wal_basepath(int server)
+{
+   char* d = NULL;
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+   if (strlen(config->azure_base_dir) > 0)
+   {
+      d = pgmoneta_append(d, config->azure_base_dir);
+      if (!pgmoneta_ends_with(config->azure_base_dir, "/"))
+      {
+         d = pgmoneta_append(d, "/");
+      }
+   }
+   d = pgmoneta_append(d, config->common.servers[server].name);
+   d = pgmoneta_append(d, "/wal");
 
    return d;
 }
@@ -1583,5 +1740,157 @@ done:
    free(azure_root);
    free(prefix);
 
+   return rc;
+}
+
+int
+pgmoneta_azure_wal_ship(int server, char* wal_dir, char* filename, bool partial)
+{
+   char* azure_root = NULL;
+   char* remote_name = NULL;
+   int rc = 1;
+
+   if (wal_dir == NULL || filename == NULL || strlen(filename) == 0)
+   {
+      return 1;
+   }
+
+   azure_root = azure_get_wal_basepath(server);
+   if (azure_root == NULL)
+   {
+      goto done;
+   }
+
+   remote_name = pgmoneta_append(remote_name, filename);
+   if (partial && !pgmoneta_ends_with(remote_name, ".partial"))
+   {
+      remote_name = pgmoneta_append(remote_name, ".partial");
+   }
+   if (remote_name == NULL)
+   {
+      goto done;
+   }
+
+   rc = azure_send_upload_request(wal_dir, azure_root, remote_name);
+
+done:
+   free(azure_root);
+   free(remote_name);
+   return rc;
+}
+
+int
+pgmoneta_azure_wal_delete_partial(int server, char* filename)
+{
+   char* azure_root = NULL;
+   char* partial_name = NULL;
+   char* blob_path = NULL;
+   int rc = 1;
+
+   if (filename == NULL || strlen(filename) == 0)
+   {
+      return 1;
+   }
+
+   azure_root = azure_get_wal_basepath(server);
+   partial_name = pgmoneta_format_and_append(NULL, "%s.partial", filename);
+   if (azure_root == NULL || partial_name == NULL)
+   {
+      goto done;
+   }
+
+   blob_path = azure_build_object_path(azure_root, partial_name);
+   if (blob_path == NULL)
+   {
+      goto done;
+   }
+
+   rc = azure_delete_blob(blob_path);
+
+done:
+   free(azure_root);
+   free(partial_name);
+   free(blob_path);
+   return rc;
+}
+
+int
+pgmoneta_azure_wal_delete_older_than(int server, char* srv_wal)
+{
+   char* azure_root = NULL;
+   char* prefix = NULL;
+   struct deque* names = NULL;
+   struct deque_iterator* iter = NULL;
+   struct main_configuration* config;
+   int failed = 0;
+   int deleted = 0;
+   int rc = 1;
+
+   config = (struct main_configuration*)shmem;
+
+   azure_root = azure_get_wal_basepath(server);
+   if (azure_root == NULL)
+   {
+      goto done;
+   }
+
+   prefix = pgmoneta_format_and_append(NULL, "%s/", azure_root);
+   if (prefix == NULL)
+   {
+      goto done;
+   }
+
+   if (azure_list_blobs(prefix, &names))
+   {
+      pgmoneta_log_error("Azure WAL delete: could not list %s", prefix);
+      goto done;
+   }
+
+   if (names == NULL || pgmoneta_deque_size(names) == 0)
+   {
+      rc = 0;
+      goto done;
+   }
+
+   if (pgmoneta_deque_iterator_create(names, &iter))
+   {
+      goto done;
+   }
+
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      char* name = (char*)pgmoneta_value_data(iter->value);
+
+      if (!pgmoneta_wal_segment_is_older(name, srv_wal))
+      {
+         continue;
+      }
+
+      if (azure_delete_blob(name))
+      {
+         failed++;
+      }
+      else
+      {
+         deleted++;
+      }
+   }
+
+   if (failed > 0)
+   {
+      pgmoneta_log_error("Azure WAL delete: %d of %d blobs failed for %s",
+                         failed, failed + deleted, config->common.servers[server].name);
+      goto done;
+   }
+
+   pgmoneta_log_debug("Azure WAL delete: deleted %d WAL blobs for %s",
+                      deleted, config->common.servers[server].name);
+   rc = 0;
+
+done:
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(names);
+   free(azure_root);
+   free(prefix);
    return rc;
 }

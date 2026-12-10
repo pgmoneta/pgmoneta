@@ -43,8 +43,10 @@
 
 /* system */
 #include <assert.h>
+#include <ctype.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 /* Per-backend upload/cleanup entry points defined in their respective se_*.c
@@ -68,21 +70,26 @@ struct storage_engine
    int (*upload)(int server, char* label, int compression, int encryption);
    int (*cleanup)(int server, char* label);
    int (*download)(int server, char* label, char* local_root);
+   int (*wal_ship)(int server, char* wal_dir, char* filename, bool partial);
+   int (*wal_delete_partial)(int server, char* filename);
+   int (*wal_delete_older_than)(int server, char* srv_wal);
 };
 
 static const struct storage_engine engines[] = {
    {"SSH", STORAGE_ENGINE_SSH,
     STORAGE_CAP_ATOMIC_RENAME,
-    ssh_upload, NULL, NULL},
+    ssh_upload, NULL, NULL, NULL, NULL, NULL},
    {"S3", STORAGE_ENGINE_S3,
     STORAGE_CAP_RANGE_GET | STORAGE_CAP_BATCH_DELETE | STORAGE_CAP_MULTIPART | STORAGE_CAP_PARALLEL_SAFE,
-    s3_upload, pgmoneta_s3_cleanup, s3_download},
+    s3_upload, pgmoneta_s3_cleanup, s3_download,
+    pgmoneta_s3_wal_ship, pgmoneta_s3_wal_delete_partial, pgmoneta_s3_wal_delete_older_than},
    {"Azure", STORAGE_ENGINE_AZURE,
     STORAGE_CAP_RANGE_GET | STORAGE_CAP_PARALLEL_SAFE,
-    azure_upload, azure_cleanup, azure_download},
+    azure_upload, azure_cleanup, azure_download,
+    pgmoneta_azure_wal_ship, pgmoneta_azure_wal_delete_partial, pgmoneta_azure_wal_delete_older_than},
    {"GCS", STORAGE_ENGINE_GCS,
     STORAGE_CAP_RANGE_GET | STORAGE_CAP_PARALLEL_SAFE,
-    gcs_upload, gcs_cleanup, gcs_download},
+    gcs_upload, gcs_cleanup, gcs_download, NULL, NULL, NULL},
 };
 
 #define N_ENGINES ((int)(sizeof(engines) / sizeof(engines[0])))
@@ -509,4 +516,141 @@ static int
 remote_noop(char* name __attribute__((unused)), struct art* nodes __attribute__((unused)))
 {
    return 0;
+}
+
+static const char*
+wal_basename(const char* path)
+{
+   const char* slash = NULL;
+
+   if (path == NULL)
+   {
+      return NULL;
+   }
+
+   slash = strrchr(path, '/');
+   return slash != NULL ? slash + 1 : path;
+}
+
+static bool
+has_wal_segment_prefix(const char* name)
+{
+   if (name == NULL || strlen(name) < 24)
+   {
+      return false;
+   }
+
+   for (size_t i = 0; i < 24; i++)
+   {
+      if (!isxdigit((unsigned char)name[i]))
+      {
+         return false;
+      }
+   }
+
+   return true;
+}
+
+bool
+pgmoneta_wal_segment_is_older(const char* name, const char* srv_wal)
+{
+   const char* base = NULL;
+   const char* oldest = NULL;
+   bool is_partial = false;
+
+   base = wal_basename(name);
+   if (base == NULL || base[0] == '\0' || pgmoneta_ends_with((char*)base, ".history"))
+   {
+      return false;
+   }
+
+   if (!has_wal_segment_prefix(base))
+   {
+      return false;
+   }
+
+   is_partial = pgmoneta_ends_with((char*)base, ".partial");
+
+   if (srv_wal == NULL)
+   {
+      return !is_partial;
+   }
+
+   oldest = wal_basename(srv_wal);
+   if (oldest == NULL)
+   {
+      return false;
+   }
+
+   if (has_wal_segment_prefix(oldest))
+   {
+      return strncmp(base, oldest, 24) < 0;
+   }
+
+   return strcmp(base, oldest) < 0;
+}
+
+int
+pgmoneta_storage_remote_wal_ship(int server, char* wal_dir, char* filename, bool partial)
+{
+   int rc = 0;
+
+   for (int i = 0; i < N_ENGINES; i++)
+   {
+      if (pgmoneta_is_storage_engine_enabled(engines[i].engine_flag) &&
+          engines[i].wal_ship != NULL)
+      {
+         if (engines[i].wal_ship(server, wal_dir, filename, partial))
+         {
+            pgmoneta_log_error("Remote WAL ship (%s): failed for %s",
+                               engines[i].name, filename != NULL ? filename : "(null)");
+            rc = 1;
+         }
+      }
+   }
+
+   return rc;
+}
+
+int
+pgmoneta_storage_remote_wal_delete_partial(int server, char* filename)
+{
+   int rc = 0;
+
+   for (int i = 0; i < N_ENGINES; i++)
+   {
+      if (pgmoneta_is_storage_engine_enabled(engines[i].engine_flag) &&
+          engines[i].wal_delete_partial != NULL)
+      {
+         if (engines[i].wal_delete_partial(server, filename))
+         {
+            pgmoneta_log_warn("Remote WAL delete partial (%s): failed for %s",
+                              engines[i].name, filename != NULL ? filename : "(null)");
+            rc = 1;
+         }
+      }
+   }
+
+   return rc;
+}
+
+int
+pgmoneta_storage_remote_wal_delete_older_than(int server, char* srv_wal)
+{
+   int rc = 0;
+
+   for (int i = 0; i < N_ENGINES; i++)
+   {
+      if (pgmoneta_is_storage_engine_enabled(engines[i].engine_flag) &&
+          engines[i].wal_delete_older_than != NULL)
+      {
+         if (engines[i].wal_delete_older_than(server, srv_wal))
+         {
+            pgmoneta_log_warn("Remote WAL retention (%s): cleanup failed", engines[i].name);
+            rc = 1;
+         }
+      }
+   }
+
+   return rc;
 }
