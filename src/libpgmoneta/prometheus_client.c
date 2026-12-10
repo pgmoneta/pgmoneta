@@ -149,6 +149,10 @@ pgmoneta_prometheus_client_get(int endpoint, struct prometheus_bridge* bridge)
    }
 
    host = config->host;
+   if (strlen(host) == 0 || pgmoneta_compare_string(host, "*") || pgmoneta_compare_string(host, "0.0.0.0"))
+   {
+      host = "127.0.0.1";
+   }
 
    secure = strlen(config->metrics_cert_file) > 0 && strlen(config->metrics_key_file) > 0;
 
