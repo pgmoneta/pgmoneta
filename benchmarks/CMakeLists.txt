@@ -25,6 +25,17 @@
 #  TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 #  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #
+option(ART_BENCHMARK "Build the standalone sequential ART benchmark" OFF)
+if (ART_BENCHMARK)
+  if (NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+    message(FATAL_ERROR "ART_BENCHMARK requires CMAKE_BUILD_TYPE=Release")
+  endif()
+  add_executable(pgmoneta-art-bench art/runner.c)
+  target_include_directories(pgmoneta-art-bench PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/include ${OPENSSL_INCLUDE_DIR} ${LIBEV_INCLUDE_DIRS})
+  target_link_libraries(pgmoneta-art-bench pgmoneta)
+endif()
+
 if (benchmark)
 
   if (NOT CMAKE_BUILD_TYPE MATCHES Release)
