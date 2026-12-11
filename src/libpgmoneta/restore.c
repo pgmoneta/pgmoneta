@@ -1684,12 +1684,18 @@ pgmoneta_copy_postgresql_hotstandby(int server, char* from, char* to, char* tbls
                }
                else
                {
-                  pgmoneta_copy_directory(-1, from_buffer, to_buffer, NULL, workers);
+                  if (pgmoneta_copy_directory(-1, from_buffer, to_buffer, NULL, workers))
+                  {
+                     goto error;
+                  }
                }
             }
             else
             {
-               pgmoneta_copy_file(from_buffer, to_buffer, workers);
+               if (pgmoneta_copy_file(from_buffer, to_buffer, workers))
+               {
+                  goto error;
+               }
             }
          }
 
