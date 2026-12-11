@@ -1420,7 +1420,8 @@ scan_messages(char type, void* data, size_t data_size, bool log_response_message
 char*
 pgmoneta_query_response_get_data(struct query_response* response, int column)
 {
-   if (response == NULL || column > response->number_of_columns)
+   if (response == NULL || response->tuples == NULL ||
+       column < 0 || column >= response->number_of_columns)
    {
       return NULL;
    }
