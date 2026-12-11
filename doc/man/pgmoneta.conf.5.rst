@@ -279,9 +279,10 @@ update_process_title
   to set the process title to the full description. Please note that strict and minimal are honored
   only on those systems that do not provide a native way to set the process title (e.g., Linux).
   On other systems, there is no difference between strict and minimal and the assumed behaviour is minimal
-  even if strict is used. never and verbose are always honored, on every system. On Linux systems the
-  process title is always trimmed to 255 characters, while on system that provide a natve way to set the
-  process title it can be longer. Default is verbose
+  even if strict is used. never and verbose are always honored, on every system. On systems that do not
+  provide a native way to set the process title (e.g., Linux), the process title, verbose included, is always
+  cut to the length of the initial process title (and to at most 255 characters), while on systems that
+  provide a native way to set the process title it can be longer. Default is verbose
 
 The options for the PostgreSQL section are
 

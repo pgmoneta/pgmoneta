@@ -1147,21 +1147,9 @@ pgmoneta_set_proc_title(int argc, char** argv, char* s1, char* s2)
    // nuke the command line info
    memset(*argv, 0, max_process_title_size);
 
-   // copy the new title over argv checking
-   // the update_process_title policy
-   if (config->update_process_title == UPDATE_PROCESS_TITLE_STRICT)
-   {
-      // cut the title to the initial length, which stays the limit
-      size = MIN(strlen(title), (size_t)max_process_title_size);
-   }
-   else
-   {
-      // here we can set the title to a full description
-      size = strlen(title) + 1;
-
-      // keep track of how long the title is now
-      max_process_title_size = size;
-   }
+   // copy the new title over argv, cut to the initial length
+   // which stays the limit, as there is no room after it
+   size = MIN(strlen(title), (size_t)max_process_title_size);
 
    memcpy(*argv, title, size);
    memset(*argv + size, 0, 1);
