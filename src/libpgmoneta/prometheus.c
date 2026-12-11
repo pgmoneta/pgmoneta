@@ -52,7 +52,8 @@
 #include <unistd.h>
 #include <sys/types.h>
 
-#define CHUNK_SIZE 32768
+#define CHUNK_SIZE                             32768
+#define PGMONETA_ALERT_DISK_CRITICAL_THRESHOLD 10
 
 /**
  * ART-based metric value with timestamp
@@ -97,6 +98,7 @@ static struct http_route prometheus_routes[] = {
 };
 
 static void general_information(prometheus_metrics_container_t* container);
+static void alert_information(prometheus_metrics_container_t* container, int* number_of_backups, struct backup*** backups);
 static void backup_information(prometheus_metrics_container_t* container, int* number_of_backups, struct backup*** backups);
 static void size_information(prometheus_metrics_container_t* container, int* number_of_backups, struct backup*** backups);
 static void escape_label_value(char* dst, size_t size, char* src);
@@ -1330,6 +1332,7 @@ retry_cache_locking:
                   free(d);
                }
 
+               alert_information(container, num_backups, all_backups);
                backup_information(container, num_backups, all_backups);
                size_information(container, num_backups, all_backups);
 
@@ -1415,6 +1418,178 @@ escape_label_value(char* dst, size_t size, char* src)
    }
 
    dst[i] = '\0';
+}
+
+static void
+alert_information(prometheus_metrics_container_t* container, int* number_of_backups, struct backup*** backups)
+{
+   char* data = NULL;
+   char server_name[2 * MISC_LENGTH];
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+   /* pgmoneta_alert_server_down */
+   data = pgmoneta_append(data, "# HELP pgmoneta_alert_server_down Alert: server is not online (1 = down, 0 = up)\n");
+   data = pgmoneta_append(data, "# TYPE pgmoneta_alert_server_down gauge\n");
+   for (int i = 0; i < config->common.number_of_servers; i++)
+   {
+      data = pgmoneta_append(data, "pgmoneta_alert_server_down{");
+      data = pgmoneta_append(data, "server=\"");
+      escape_label_value(server_name, sizeof(server_name), config->common.servers[i].name);
+      data = pgmoneta_append(data, server_name);
+      data = pgmoneta_append(data, "\",alert=\"server_down\",type=\"state\"} ");
+      data = pgmoneta_append_int(data, config->common.servers[i].online ? 0 : 1);
+      data = pgmoneta_append(data, "\n");
+   }
+   data = pgmoneta_append(data, "\n");
+   add_metric_to_art(container->server_metrics, "pgmoneta_alert_server_down", data, NULL, NULL, 0);
+   free(data);
+   data = NULL;
+
+   /* pgmoneta_alert_wal_streaming_down */
+   data = pgmoneta_append(data, "# HELP pgmoneta_alert_wal_streaming_down Alert: WAL streaming is not active (1 = down, 0 = streaming)\n");
+   data = pgmoneta_append(data, "# TYPE pgmoneta_alert_wal_streaming_down gauge\n");
+   for (int i = 0; i < config->common.number_of_servers; i++)
+   {
+      data = pgmoneta_append(data, "pgmoneta_alert_wal_streaming_down{");
+      data = pgmoneta_append(data, "server=\"");
+      escape_label_value(server_name, sizeof(server_name), config->common.servers[i].name);
+      data = pgmoneta_append(data, server_name);
+      data = pgmoneta_append(data, "\",alert=\"wal_streaming_down\",type=\"state\"} ");
+      data = pgmoneta_append_int(data, config->common.servers[i].wal_streaming > 0 ? 0 : 1);
+      data = pgmoneta_append(data, "\n");
+   }
+
+   data = pgmoneta_append(data, "\n");
+   add_metric_to_art(container->server_metrics, "pgmoneta_alert_wal_streaming_down", data, NULL, NULL, 0);
+   free(data);
+   data = NULL;
+
+   /* pgmoneta_alert_no_valid_backup */
+   data = pgmoneta_append(data, "# HELP pgmoneta_alert_no_valid_backup Alert: no valid backup exists for the server (1 = no valid backup, 0 = ok)\n");
+   data = pgmoneta_append(data, "# TYPE pgmoneta_alert_no_valid_backup gauge\n");
+   for (int i = 0; i < config->common.number_of_servers; i++)
+   {
+      bool has_valid = false;
+
+      for (int j = 0; !has_valid && j < number_of_backups[i]; j++)
+      {
+         if (pgmoneta_is_backup_struct_valid(i, backups[i][j]))
+         {
+            has_valid = true;
+         }
+      }
+
+      data = pgmoneta_append(data, "pgmoneta_alert_no_valid_backup{");
+      data = pgmoneta_append(data, "server=\"");
+      escape_label_value(server_name, sizeof(server_name), config->common.servers[i].name);
+      data = pgmoneta_append(data, server_name);
+      data = pgmoneta_append(data, "\",alert=\"no_valid_backup\",type=\"state\"} ");
+      data = pgmoneta_append_int(data, has_valid ? 0 : 1);
+      data = pgmoneta_append(data, "\n");
+   }
+   data = pgmoneta_append(data, "\n");
+   add_metric_to_art(container->server_metrics, "pgmoneta_alert_no_valid_backup", data, NULL, NULL, 0);
+   free(data);
+   data = NULL;
+
+   /* pgmoneta_alert_backup_stale */
+   data = pgmoneta_append(data, "# HELP pgmoneta_alert_backup_stale Alert: newest valid backup exceeds backup_max_age (1 = stale, 0 = fresh)\n");
+   data = pgmoneta_append(data, "# TYPE pgmoneta_alert_backup_stale gauge\n");
+   for (int i = 0; i < config->common.number_of_servers; i++)
+   {
+      int stale = 1;
+
+      /* Find the newest valid backup */
+      for (int j = number_of_backups[i] - 1; j >= 0; j--)
+      {
+         if (pgmoneta_is_backup_struct_valid(i, backups[i][j]))
+         {
+            struct tm timestamp = {0};
+            time_t backup_ts = -1;
+            char* end;
+
+            timestamp.tm_isdst = -1;
+            end = strptime(backups[i][j]->label, "%Y%m%d%H%M%S", &timestamp);
+            if (end != NULL && *end == '\0')
+            {
+               backup_ts = mktime(&timestamp);
+            }
+
+            if (backup_ts > 0)
+            {
+               time_t now = time(NULL);
+               double age_seconds = difftime(now, backup_ts);
+
+               stale = (age_seconds > (double)pgmoneta_time_convert(config->backup_max_age, FORMAT_TIME_S)) ? 1 : 0;
+            }
+            else
+            {
+               stale = 1;
+            }
+            break;
+         }
+      }
+
+      /* If there are no valid backups at all, consider it stale too */
+      if (number_of_backups[i] == 0)
+      {
+         stale = 1;
+      }
+
+      data = pgmoneta_append(data, "pgmoneta_alert_backup_stale{");
+      data = pgmoneta_append(data, "server=\"");
+      escape_label_value(server_name, sizeof(server_name), config->common.servers[i].name);
+      data = pgmoneta_append(data, server_name);
+      data = pgmoneta_append(data, "\",alert=\"backup_stale\",type=\"state\"} ");
+      data = pgmoneta_append_int(data, stale);
+      data = pgmoneta_append(data, "\n");
+   }
+   data = pgmoneta_append(data, "\n");
+   add_metric_to_art(container->server_metrics, "pgmoneta_alert_backup_stale", data, NULL, NULL, 0);
+   free(data);
+   data = NULL;
+
+   /* pgmoneta_alert_disk_space_critical */
+   data = pgmoneta_append(data, "# HELP pgmoneta_alert_disk_space_critical Alert: free disk space below 10% of total (1 = critical, 0 = ok)\n");
+   data = pgmoneta_append(data, "# TYPE pgmoneta_alert_disk_space_critical gauge\n");
+
+   for (int i = 0; i < config->common.number_of_servers; i++)
+   {
+      char* server_path = pgmoneta_get_server_backup(i);
+      unsigned long free_s = 0;
+      unsigned long total_s = 0;
+
+      if (server_path != NULL)
+      {
+         free_s = pgmoneta_free_space(server_path);
+         total_s = pgmoneta_total_space(server_path);
+      }
+      free(server_path);
+      server_path = NULL;
+
+      int critical;
+
+      /* Do not report a healthy disk when the filesystem cannot be measured. */
+      if (total_s == 0)
+      {
+         continue;
+      }
+      critical = ((long double)free_s / total_s < 1.0L / PGMONETA_ALERT_DISK_CRITICAL_THRESHOLD) ? 1 : 0;
+
+      data = pgmoneta_append(data, "pgmoneta_alert_disk_space_critical{");
+      data = pgmoneta_append(data, "server=\"");
+      escape_label_value(server_name, sizeof(server_name), config->common.servers[i].name);
+      data = pgmoneta_append(data, server_name);
+      data = pgmoneta_append(data, "\",alert=\"disk_space_critical\",type=\"state\"} ");
+      data = pgmoneta_append_int(data, critical);
+      data = pgmoneta_append(data, "\n");
+   }
+   data = pgmoneta_append(data, "\n");
+   add_metric_to_art(container->server_metrics, "pgmoneta_alert_disk_space_critical", data, NULL, NULL, 0);
+   free(data);
+   data = NULL;
 }
 
 static void

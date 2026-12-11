@@ -42,6 +42,11 @@ metrics
 console
   The web console port. Default is 0 (disabled)
 
+backup_max_age
+  Maximum age of the newest valid backup for the Prometheus stale-backup alert.
+  Default is 24h. Must be positive and is independent of retention. Applies to
+  all servers and can be changed by configuration reload.
+
 metrics_cache_max_age
   The time to keep a Prometheus (metrics) response in cache. If this value is specified without units,
   it is taken as seconds. Setting this parameter to 0 disables caching. It supports the following units

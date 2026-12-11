@@ -555,11 +555,12 @@ struct main_configuration
    int azure_port;                          /**< The Azure port (0 = default 443) */
    bool azure_use_tls;                      /**< Use TLS for Azure endpoint */
 
-   int retention_days;     /**< The retention days for the server */
-   int retention_weeks;    /**< The retention weeks for the server */
-   int retention_months;   /**< The retention months for the server */
-   int retention_years;    /**< The retention years for the server */
-   int retention_interval; /**< The retention interval */
+   pgmoneta_time_t backup_max_age; /**< Maximum backup age for freshness alerts */
+   int retention_days;             /**< The retention days for the server */
+   int retention_weeks;            /**< The retention weeks for the server */
+   int retention_months;           /**< The retention months for the server */
+   int retention_years;            /**< The retention years for the server */
+   int retention_interval;         /**< The retention interval */
 
    char workspace[MAX_PATH]; /**< A workspace for combining incremental backups */
 
