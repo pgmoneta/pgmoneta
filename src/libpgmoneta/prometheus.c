@@ -1270,6 +1270,12 @@ retry_cache_locking:
          msg.kind = 0;
          msg.length = strlen(cache->data);
          msg.data = cache->data;
+
+         status = pgmoneta_write_message(client_ssl, client_fd, &msg);
+         if (status != MESSAGE_STATUS_OK)
+         {
+            goto error;
+         }
       }
       else
       {
@@ -1374,18 +1380,13 @@ retry_cache_locking:
       SLEEP_AND_GOTO(1000000L, retry_cache_locking)
    }
 
-   status = pgmoneta_write_message(client_ssl, client_fd, &msg);
-   if (status != MESSAGE_STATUS_OK)
-   {
-      goto error;
-   }
-
    free(data);
 
    return MESSAGE_STATUS_OK;
 
 error:
 
+   atomic_store(&cache->lock, STATE_FREE);
    free(data);
 
    return MESSAGE_STATUS_ERROR;
@@ -4877,7 +4878,7 @@ metrics_cache_append(char* data)
 
    // append the data to the data field
    memcpy(cache->data + origin_length, data, append_length);
-   cache->data[origin_length + append_length + 1] = '\0';
+   cache->data[origin_length + append_length] = '\0';
    return true;
 }
 
@@ -5065,6 +5066,7 @@ static void
 output_art_metrics(SSL* client_ssl, int client_fd, struct art* art_tree)
 {
    char* data = NULL;
+   char chunk_header[32];
    struct art_iterator* iter = NULL;
 
    if (art_tree == NULL)
@@ -5091,7 +5093,10 @@ output_art_metrics(SSL* client_ssl, int client_fd, struct art* art_tree)
    if (data != NULL)
    {
       pgmoneta_http_respond_chunked_write(client_ssl, client_fd, data);
+      pgmoneta_snprintf(chunk_header, sizeof(chunk_header), "%zX\r\n", strlen(data));
+      metrics_cache_append(chunk_header);
       metrics_cache_append(data);
+      metrics_cache_append("\r\n");
       free(data);
    }
 
