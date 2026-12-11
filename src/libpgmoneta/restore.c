@@ -1005,7 +1005,7 @@ pgmoneta_restore_backup(struct art* nodes)
    }
 
    /* a damaged backup, or one it is built on, is refused instead of restored as it is */
-   if (pgmoneta_verify_sha512_chain_staged(server, staged_root, label, true,
+   if (pgmoneta_verify_sha512_chain(server, staged_root, label, true,
                                            pgmoneta_art_contains_key(nodes, NODE_STAGED) && (bool)pgmoneta_art_search(nodes, NODE_STAGED),
                                            NULL))
    {
@@ -1107,7 +1107,7 @@ pgmoneta_combine_backups(int server, char* label, char* base, char* input_dir, c
    config = (struct main_configuration*)shmem;
    staged_root = nodes != NULL ? (const char*)pgmoneta_art_search(nodes, NODE_STAGED_ROOT) : NULL;
 
-   if (pgmoneta_read_backup_page_layout_staged(server, staged_root, label, &block_size, &relseg_size))
+   if (pgmoneta_read_backup_page_layout(server, staged_root, label, &block_size, &relseg_size))
    {
       pgmoneta_log_error("Unable to read database page layout for backup %s", label);
       goto error;
@@ -2093,7 +2093,7 @@ reconstruct_backup_file(int server,
    pgmoneta_snprintf(incr_file_name, MAX_PATH, "%s%s", INCREMENTAL_PREFIX, base_file_name);
    // handle the latest file specially, it is the only file that can only be incremental
    bck = (struct backup*)pgmoneta_art_search(backups, label);
-   if (pgmoneta_incremental_rfile_initialize_staged(server, staged_root, label, relative_dir, incr_file_name, bck->encryption, bck->compression, block_size, relseg_size, failures, &latest_source))
+   if (pgmoneta_incremental_rfile_initialize(server, staged_root, label, relative_dir, incr_file_name, bck->encryption, bck->compression, block_size, relseg_size, failures, &latest_source))
    {
       goto error;
    }
@@ -2159,9 +2159,9 @@ reconstruct_backup_file(int server,
       // 2. final base name (with compression/encryption suffix, no incremental prefix)
       // 3. base incr name (without compression/encryption suffix, with incremental prefix)
       // 4. final incr name (with compression/encryption suffix, and incremental prefix)
-      if (pgmoneta_rfile_create_staged(server, staged_root, prior_label, relative_dir, base_file_name, bck->encryption, bck->compression, NULL, &rf))
+      if (pgmoneta_rfile_create(server, staged_root, prior_label, relative_dir, base_file_name, bck->encryption, bck->compression, NULL, &rf))
       {
-         if (pgmoneta_incremental_rfile_initialize_staged(server, staged_root, prior_label, relative_dir, incr_file_name, bck->encryption, bck->compression, block_size, relseg_size, NULL, &rf))
+         if (pgmoneta_incremental_rfile_initialize(server, staged_root, prior_label, relative_dir, incr_file_name, bck->encryption, bck->compression, block_size, relseg_size, NULL, &rf))
          {
             pgmoneta_log_error("reconstruct: unable to find file %s%s in prior backup %s", relative_dir, base_file_name, prior_label);
             pgmoneta_record_failure(failures, "reconstruct: %s%s missing from prior backup %s", relative_dir, base_file_name, prior_label);
@@ -2333,7 +2333,7 @@ copy_backup_file(int server,
    // copy the full file from input dir to output dir
    // extract before copy
    pgmoneta_snprintf(manifest_path, MAX_PATH_CONCAT, "%s%s", relative_dir, file_name);
-   if (pgmoneta_extract_backup_file_staged(server, staged_root, label, manifest_path, failures, &extracted_file_path))
+   if (pgmoneta_extract_backup_file(server, staged_root, label, manifest_path, failures, &extracted_file_path))
    {
       goto error;
    }

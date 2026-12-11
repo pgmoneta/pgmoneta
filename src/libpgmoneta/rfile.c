@@ -79,13 +79,7 @@ error:
 }
 
 int
-pgmoneta_rfile_create(int server, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, struct deque* failures, struct rfile** rfile)
-{
-   return pgmoneta_rfile_create_staged(server, NULL, label, relative_dir, base_file_name, encryption, compression, failures, rfile);
-}
-
-int
-pgmoneta_rfile_create_staged(int server, const char* staged_root, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, struct deque* failures, struct rfile** rfile)
+pgmoneta_rfile_create(int server, const char* staged_root, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, struct deque* failures, struct rfile** rfile)
 {
    struct rfile* rf = NULL;
    char* extracted_file_path = NULL;
@@ -104,12 +98,12 @@ pgmoneta_rfile_create_staged(int server, const char* staged_root, char* label, c
    }
 
    /* try both base path and suffix-decorated path */
-   if (pgmoneta_extract_backup_file_staged(server, staged_root, label, base_relative_path, failures, &extracted_file_path))
+   if (pgmoneta_extract_backup_file(server, staged_root, label, base_relative_path, failures, &extracted_file_path))
    {
       free(extracted_file_path);
       extracted_file_path = NULL;
       file_final_name(base_relative_path, encryption, compression, &final_relative_path);
-      if (pgmoneta_extract_backup_file_staged(server, staged_root, label, final_relative_path, failures, &extracted_file_path))
+      if (pgmoneta_extract_backup_file(server, staged_root, label, final_relative_path, failures, &extracted_file_path))
       {
          pgmoneta_record_failure(failures, "rfile_create: file not found in backup %s: %s/%s", label, relative_dir, base_file_name);
          goto error;
@@ -169,13 +163,7 @@ pgmoneta_rfile_destroy(struct rfile* rf)
 }
 
 int
-pgmoneta_incremental_rfile_initialize(int server, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, uint32_t block_size, uint32_t relseg_size, struct deque* failures, struct rfile** rfile)
-{
-   return pgmoneta_incremental_rfile_initialize_staged(server, NULL, label, relative_dir, base_file_name, encryption, compression, block_size, relseg_size, failures, rfile);
-}
-
-int
-pgmoneta_incremental_rfile_initialize_staged(int server, const char* staged_root, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, uint32_t block_size, uint32_t relseg_size, struct deque* failures, struct rfile** rfile)
+pgmoneta_incremental_rfile_initialize(int server, const char* staged_root, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, uint32_t block_size, uint32_t relseg_size, struct deque* failures, struct rfile** rfile)
 {
    uint32_t magic = 0;
    uint32_t nread = 0;
@@ -186,7 +174,7 @@ pgmoneta_incremental_rfile_initialize_staged(int server, const char* staged_root
       goto error;
    }
 
-   if (pgmoneta_rfile_create_staged(server, staged_root, label, relative_dir, base_file_name, encryption, compression, failures, &rf))
+   if (pgmoneta_rfile_create(server, staged_root, label, relative_dir, base_file_name, encryption, compression, failures, &rf))
    {
       pgmoneta_log_error("rfile initialize: failed to open incremental backup (label %s) file at %s/%s", label, relative_dir, base_file_name);
       goto error;

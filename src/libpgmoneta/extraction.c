@@ -416,13 +416,7 @@ pgmoneta_extract_file(char* file_path, uint32_t type, bool copy, struct deque* f
 }
 
 int
-pgmoneta_extract_backup_file(int server, char* label, char* relative_file_path, struct deque* failures, char** target_file)
-{
-   return pgmoneta_extract_backup_file_staged(server, NULL, label, relative_file_path, failures, target_file);
-}
-
-int
-pgmoneta_extract_backup_file_staged(int server, const char* staged_root, char* label, char* relative_file_path, struct deque* failures, char** target_file)
+pgmoneta_extract_backup_file(int server, const char* staged_root, char* label, char* relative_file_path, struct deque* failures, char** target_file)
 {
    char* rel = NULL;
    char* from = NULL;

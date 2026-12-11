@@ -637,19 +637,6 @@ pgmoneta_read_control_data(int server, char* directory, struct control_file_data
 /**
  * Read the database page layout from the full backup associated with a backup.
  * @param server The server
- * @param label The backup label
- * @param blcksz [out] The database block size
- * @param relseg_size [out] The relation segment size in blocks
- * @return 0 on success, 1 otherwise
- */
-int
-pgmoneta_read_backup_page_layout(int server, char* label,
-                                 uint32_t* blcksz, uint32_t* relseg_size);
-
-/**
- * Read the database page layout from the full backup associated with a backup,
- * falling back to staged_root if needed.
- * @param server The server
  * @param staged_root Optional staging root directory, or NULL
  * @param label The backup label
  * @param blcksz [out] The database block size
@@ -657,8 +644,9 @@ pgmoneta_read_backup_page_layout(int server, char* label,
  * @return 0 on success, 1 otherwise
  */
 int
-pgmoneta_read_backup_page_layout_staged(int server, const char* staged_root, char* label,
-                                        uint32_t* blcksz, uint32_t* relseg_size);
+pgmoneta_read_backup_page_layout(int server, const char* staged_root, char* label,
+                                 uint32_t* blcksz, uint32_t* relseg_size);
+
 
 /**
  * Get the page geometry of the cluster a control file came from

@@ -843,7 +843,7 @@ error:
 }
 
 int
-pgmoneta_get_backup_parent_staged(int server, const char* staged_root, struct backup* backup, struct backup** parent)
+pgmoneta_get_backup_parent(int server, const char* staged_root, struct backup* backup, struct backup** parent)
 {
    struct backup* p = NULL;
 
@@ -876,13 +876,7 @@ error:
 }
 
 int
-pgmoneta_get_backup_parent(int server, struct backup* backup, struct backup** parent)
-{
-   return pgmoneta_get_backup_parent_staged(server, NULL, backup, parent);
-}
-
-int
-pgmoneta_get_backup_root_staged(int server, const char* staged_root, struct backup* backup, struct backup** root)
+pgmoneta_get_backup_root(int server, const char* staged_root, struct backup* backup, struct backup** root)
 {
    struct backup* p = NULL;
    struct backup* bck = NULL;
@@ -899,14 +893,14 @@ pgmoneta_get_backup_root_staged(int server, const char* staged_root, struct back
       goto error;
    }
 
-   if (pgmoneta_get_backup_parent_staged(server, staged_root, backup, &p))
+   if (pgmoneta_get_backup_parent(server, staged_root, backup, &p))
    {
       goto error;
    }
 
    while (p->type != TYPE_FULL)
    {
-      if (pgmoneta_get_backup_parent_staged(server, staged_root, p, &bck))
+      if (pgmoneta_get_backup_parent(server, staged_root, p, &bck))
       {
          goto error;
       }
@@ -923,12 +917,6 @@ error:
    free(p);
 
    return 1;
-}
-
-int
-pgmoneta_get_backup_root(int server, struct backup* backup, struct backup** root)
-{
-   return pgmoneta_get_backup_root_staged(server, NULL, backup, root);
 }
 
 int
@@ -1547,7 +1535,7 @@ pgmoneta_backup_size(int server, char* label, char* layout_label, unsigned long*
 
    config = (struct main_configuration*)shmem;
 
-   if (pgmoneta_read_backup_page_layout(server, layout_label, &block_size, &relseg_size))
+   if (pgmoneta_read_backup_page_layout(server, NULL, layout_label, &block_size, &relseg_size))
    {
       pgmoneta_log_error("Unable to read database page layout for backup %s", label);
       goto error;
@@ -1590,7 +1578,7 @@ pgmoneta_backup_size(int server, char* label, char* layout_label, unsigned long*
             goto error;
          }
 
-         if (pgmoneta_incremental_rfile_initialize(server, label, relative_path, bare_file_name, config->common.encryption, config->compression_type, block_size, relseg_size, NULL, &rf))
+         if (pgmoneta_incremental_rfile_initialize(server, NULL, label, relative_path, bare_file_name, config->common.encryption, config->compression_type, block_size, relseg_size, NULL, &rf))
          {
             pgmoneta_log_error("Unable to create rfile %s", bare_file_name);
             goto error;

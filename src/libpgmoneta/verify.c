@@ -96,7 +96,7 @@ verify_chain_broken(int server, struct backup* backup, char** problem)
          break;
       }
 
-      if (pgmoneta_get_backup_parent(server, current, &parent) || parent == NULL || strlen(parent->label) == 0)
+      if (pgmoneta_get_backup_parent(server, NULL, current, &parent) || parent == NULL || strlen(parent->label) == 0)
       {
          /* load_info returns an empty struct (no label) when backup.info is
           * absent, so an empty label means the parent is gone, not full. */
@@ -522,7 +522,7 @@ verify_deep_chain(int server, struct backup* backup, char** problem)
       char* base = NULL;
       char* anc_staging = NULL;
 
-      if (pgmoneta_get_backup_parent(server, current, &parent) || parent == NULL || strlen(parent->label) == 0)
+      if (pgmoneta_get_backup_parent(server, NULL, current, &parent) || parent == NULL || strlen(parent->label) == 0)
       {
          /* The chain precondition already reports a missing parent; nothing to
           * add here. */
@@ -863,7 +863,7 @@ pgmoneta_verify(SSL* ssl, int client_fd, int server, uint8_t compression, uint8_
    /* an incremental is restored with the backups it is built on, so check those too */
    if (backup->type == TYPE_INCREMENTAL && f != NULL)
    {
-      pgmoneta_verify_sha512_chain_staged(server, staged_root, backup->label, false, staged, f);
+      pgmoneta_verify_sha512_chain(server, staged_root, backup->label, false, staged, f);
    }
 
    if (staging != NULL)
@@ -1156,7 +1156,7 @@ pgmoneta_sha512_verification(char** argv)
          }
          else
          {
-            int r = pgmoneta_verify_sha512(server, backups[i]->label, false, NULL);
+            int r = pgmoneta_verify_sha512(server, NULL, backups[i]->label, false, NULL);
 
             if (r == 2)
             {
@@ -1231,13 +1231,7 @@ server_cleanup:
 }
 
 int
-pgmoneta_verify_sha512(int server, char* label, bool missing_ok, struct deque* failed)
-{
-   return pgmoneta_verify_sha512_staged(server, NULL, label, missing_ok, failed);
-}
-
-int
-pgmoneta_verify_sha512_staged(int server, const char* staged_root, char* label, bool missing_ok, struct deque* failed)
+pgmoneta_verify_sha512(int server, const char* staged_root, char* label, bool missing_ok, struct deque* failed)
 {
    char* root = NULL;
    char* sha512_path = NULL;
@@ -1363,13 +1357,7 @@ done:
 }
 
 int
-pgmoneta_verify_sha512_chain(int server, char* label, bool self, bool missing_ok, struct deque* failed)
-{
-   return pgmoneta_verify_sha512_chain_staged(server, NULL, label, self, missing_ok, failed);
-}
-
-int
-pgmoneta_verify_sha512_chain_staged(int server, const char* staged_root, char* label, bool self, bool missing_ok, struct deque* failed)
+pgmoneta_verify_sha512_chain(int server, const char* staged_root, char* label, bool self, bool missing_ok, struct deque* failed)
 {
    char current[MISC_LENGTH];
    struct backup* bck = NULL;
@@ -1391,7 +1379,7 @@ pgmoneta_verify_sha512_chain_staged(int server, const char* staged_root, char* l
 
       if (self || !pgmoneta_compare_string(current, label))
       {
-         int r = pgmoneta_verify_sha512_staged(server, staged_root, current, missing_ok, failed);
+         int r = pgmoneta_verify_sha512(server, staged_root, current, missing_ok, failed);
 
          if (r == 2)
          {

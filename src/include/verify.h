@@ -62,29 +62,20 @@ pgmoneta_sha512_verification(char** argv);
 /**
  * Check the files of a backup, as stored, against its backup.sha512
  * @param server The server
+ * @param staged_root Optional staging root directory, or NULL
  * @param label The label of the backup
  * @param missing_ok Whether a missing file is skipped (a backup staged from a remote storage engine)
  * @param failed A deque that gets an entry for each failed file, or NULL
  * @return 0 if all files match, 1 if a file is missing, unreadable or different, 2 if there is no backup.sha512
  */
 int
-pgmoneta_verify_sha512(int server, char* label, bool missing_ok, struct deque* failed);
+pgmoneta_verify_sha512(int server, const char* staged_root, char* label, bool missing_ok, struct deque* failed);
 
-/**
- * Check the files of a backup against its backup.sha512, falling back to staged_root if needed
- * @param server The server
- * @param staged_root Optional staging root directory, or NULL
- * @param label The label of the backup
- * @param missing_ok Whether a missing file is skipped
- * @param failed A deque that gets an entry for each failed file, or NULL
- * @return 0 if all files match, 1 on failure, 2 if there is no backup.sha512
- */
-int
-pgmoneta_verify_sha512_staged(int server, const char* staged_root, char* label, bool missing_ok, struct deque* failed);
 
 /**
  * Check a backup and the backups it is built on against their backup.sha512
  * @param server The server
+ * @param staged_root Optional staging root directory, or NULL
  * @param label The label of the backup
  * @param self Whether to check the backup itself, or only the backups it is built on
  * @param missing_ok Whether a missing file is skipped (a backup staged from a remote storage engine)
@@ -92,20 +83,8 @@ pgmoneta_verify_sha512_staged(int server, const char* staged_root, char* label, 
  * @return 0 if all files match, otherwise 1
  */
 int
-pgmoneta_verify_sha512_chain(int server, char* label, bool self, bool missing_ok, struct deque* failed);
+pgmoneta_verify_sha512_chain(int server, const char* staged_root, char* label, bool self, bool missing_ok, struct deque* failed);
 
-/**
- * Check a backup chain against backup.sha512, falling back to staged_root if needed
- * @param server The server
- * @param staged_root Optional staging root directory, or NULL
- * @param label The label of the backup
- * @param self Whether to check the backup itself, or only the backups it is built on
- * @param missing_ok Whether a missing file is skipped
- * @param failed A deque that gets an entry for each failed file, or NULL
- * @return 0 if all files match, otherwise 1
- */
-int
-pgmoneta_verify_sha512_chain_staged(int server, const char* staged_root, char* label, bool self, bool missing_ok, struct deque* failed);
 
 #ifdef __cplusplus
 }

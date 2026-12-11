@@ -224,7 +224,7 @@ MCTF_TEST(test_pgmoneta_restore_without_sha512)
    /* rewriting backup.info creates backup.sha512 with only the backup.info entry */
    MCTF_ASSERT(pgmoneta_save_info(backup_dir, backups[0]) == 0, cleanup, "failed to save backup.info");
 
-   MCTF_ASSERT(pgmoneta_verify_sha512(PRIMARY_SERVER, backups[0]->label, false, NULL) == 0, cleanup, "the new backup.sha512 does not verify");
+   MCTF_ASSERT(pgmoneta_verify_sha512(PRIMARY_SERVER, NULL, backups[0]->label, false, NULL) == 0, cleanup, "the new backup.sha512 does not verify");
 
    MCTF_ASSERT(pgmoneta_tsclient_restore("primary", "newest", "current", false, 0) == 0, cleanup, "restore operation failed");
 

@@ -290,14 +290,7 @@ cleanup:
 }
 
 int
-pgmoneta_read_backup_page_layout(int server, char* label,
-                                 uint32_t* blcksz, uint32_t* relseg_size)
-{
-   return pgmoneta_read_backup_page_layout_staged(server, NULL, label, blcksz, relseg_size);
-}
-
-int
-pgmoneta_read_backup_page_layout_staged(int server, const char* staged_root, char* label,
+pgmoneta_read_backup_page_layout(int server, const char* staged_root, char* label,
                                         uint32_t* blcksz, uint32_t* relseg_size)
 {
    struct backup* backup = NULL;
@@ -333,7 +326,7 @@ pgmoneta_read_backup_page_layout_staged(int server, const char* staged_root, cha
    }
    else
    {
-      if (pgmoneta_get_backup_root_staged(server, staged_root, backup, &root_backup) ||
+      if (pgmoneta_get_backup_root(server, staged_root, backup, &root_backup) ||
           root_backup == NULL)
       {
          goto done;
@@ -360,7 +353,7 @@ pgmoneta_read_backup_page_layout_staged(int server, const char* staged_root, cha
       goto done;
    }
 
-   if (pgmoneta_extract_backup_file_staged(server, staged_root, control_backup->label,
+   if (pgmoneta_extract_backup_file(server, staged_root, control_backup->label,
                                            control_relative_path, NULL, &control_file))
    {
       if (staged_root != NULL ||

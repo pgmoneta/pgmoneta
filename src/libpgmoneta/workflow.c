@@ -890,14 +890,6 @@ wf_post_rollup(struct backup* backup)
    current->next = pgmoneta_create_sha512();
    current = current->next;
 
-   if ((config->storage_engine & STORAGE_ENGINE_S3) ||
-       (config->storage_engine & STORAGE_ENGINE_AZURE) ||
-       (config->storage_engine & STORAGE_ENGINE_GCS))
-   {
-      current->next = pgmoneta_storage_create_remote_delete();
-      current = current->next;
-   }
-
    if ((config->storage_engine & STORAGE_ENGINE_SSH) ||
        (config->storage_engine & STORAGE_ENGINE_S3) ||
        (config->storage_engine & STORAGE_ENGINE_AZURE) ||
