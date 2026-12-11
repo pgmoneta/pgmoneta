@@ -28,7 +28,11 @@
 
 #include <pgmoneta.h>
 #include <art.h>
+#include <files.h>
+#include <backup.h>
+#include <link.h>
 #include <manifest.h>
+#include <shmem.h>
 #include <mctf.h>
 #include <tscommon.h>
 #include <utils.h>
@@ -36,7 +40,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <info.h>
+#include <workflow.h>
+#include <workflow_funcs.h>
 
 MCTF_TEST(test_manifest_compare_basic)
 {
@@ -273,6 +281,325 @@ cleanup:
    pgmoneta_art_destroy(deleted);
    pgmoneta_art_destroy(changed);
    pgmoneta_art_destroy(added);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_manifest_compare_malformed_row)
+{
+   char old_path[MAX_PATH] = {0};
+   char new_path[MAX_PATH] = {0};
+   FILE* f_old = NULL;
+   FILE* f_new = NULL;
+   struct art* deleted = NULL;
+   struct art* changed = NULL;
+   struct art* added = NULL;
+
+   pgmoneta_test_setup();
+
+   pgmoneta_snprintf(old_path, sizeof(old_path), "%s/manifest_malformed_old_%d.csv", pgmoneta_get_tmpdir(), getpid());
+   pgmoneta_snprintf(new_path, sizeof(new_path), "%s/manifest_malformed_new_%d.csv", pgmoneta_get_tmpdir(), getpid());
+
+   f_old = fopen(old_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(f_old, cleanup, "Failed to create old manifest");
+   fprintf(f_old, "base/1/1234,hash_old\n");
+   fprintf(f_old, "corrupted_row_without_checksum\n");
+   fclose(f_old);
+   f_old = NULL;
+
+   f_new = fopen(new_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(f_new, cleanup, "Failed to create new manifest");
+   fprintf(f_new, "base/1/1234,hash_old\n");
+   fclose(f_new);
+   f_new = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_compare_manifests(old_path, new_path, &deleted, &changed, &added), 1, cleanup,
+                      "pgmoneta_compare_manifests should fail on malformed manifest row");
+   MCTF_ASSERT_PTR_NULL(deleted, cleanup, "deleted should be NULL on malformed row");
+   MCTF_ASSERT_PTR_NULL(changed, cleanup, "changed should be NULL on malformed row");
+   MCTF_ASSERT_PTR_NULL(added, cleanup, "added should be NULL on malformed row");
+
+cleanup:
+   if (f_old != NULL)
+   {
+      fclose(f_old);
+   }
+   if (f_new != NULL)
+   {
+      fclose(f_new);
+   }
+   if (old_path[0] != '\0')
+   {
+      unlink(old_path);
+   }
+   if (new_path[0] != '\0')
+   {
+      unlink(new_path);
+   }
+   pgmoneta_art_destroy(deleted);
+   pgmoneta_art_destroy(changed);
+   pgmoneta_art_destroy(added);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_manifest_link_changed_and_unchanged)
+{
+   char base_dir[MAX_PATH] = {0};
+   char from_dir[MAX_PATH] = {0};
+   char to_dir[MAX_PATH] = {0};
+   char old_manifest[MAX_PATH] = {0};
+   char new_manifest[MAX_PATH] = {0};
+   char from_changed[MAX_PATH] = {0};
+   char to_changed[MAX_PATH] = {0};
+   char from_same[MAX_PATH] = {0};
+   char to_same[MAX_PATH] = {0};
+   char buf[64] = {0};
+   FILE* fp = NULL;
+   struct art* deleted = NULL;
+   struct art* changed = NULL;
+   struct art* added = NULL;
+   struct stat st;
+   bool shmem_locally_allocated = false;
+
+   pgmoneta_test_setup();
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem), 0, cleanup, "Failed to allocate shmem");
+      shmem_locally_allocated = true;
+   }
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s/link_valid_test_%d", pgmoneta_get_tmpdir(), getpid());
+   pgmoneta_snprintf(from_dir, sizeof(from_dir), "%s/from/", base_dir);
+   pgmoneta_snprintf(to_dir, sizeof(to_dir), "%s/to/", base_dir);
+   pgmoneta_snprintf(old_manifest, sizeof(old_manifest), "%s/old.manifest", base_dir);
+   pgmoneta_snprintf(new_manifest, sizeof(new_manifest), "%s/new.manifest", base_dir);
+   pgmoneta_snprintf(from_changed, sizeof(from_changed), "%s/from/changed.dat", base_dir);
+   pgmoneta_snprintf(to_changed, sizeof(to_changed), "%s/to/changed.dat", base_dir);
+   pgmoneta_snprintf(from_same, sizeof(from_same), "%s/from/same.dat", base_dir);
+   pgmoneta_snprintf(to_same, sizeof(to_same), "%s/to/same.dat", base_dir);
+
+   pgmoneta_mkdir(base_dir);
+   pgmoneta_mkdir(from_dir);
+   pgmoneta_mkdir(to_dir);
+
+   fp = fopen(from_changed, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create from_changed");
+   fprintf(fp, "CHANGED_NEW");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(to_changed, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create to_changed");
+   fprintf(fp, "CHANGED_OLD");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(from_same, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create from_same");
+   fprintf(fp, "IDENTICAL");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(to_same, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create to_same");
+   fprintf(fp, "IDENTICAL");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(old_manifest, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create old_manifest");
+   fprintf(fp, "changed.dat,hash_old\n");
+   fprintf(fp, "same.dat,hash_same\n");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(new_manifest, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create new_manifest");
+   fprintf(fp, "changed.dat,hash_new\n");
+   fprintf(fp, "same.dat,hash_same\n");
+   fclose(fp);
+   fp = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_compare_manifests(old_manifest, new_manifest, &deleted, &changed, &added), 0, cleanup,
+                      "pgmoneta_compare_manifests failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_link_manifest(from_dir, to_dir, from_dir, changed, added, NULL, true), 0, cleanup,
+                      "pgmoneta_link_manifest failed");
+
+   MCTF_ASSERT_INT_EQ(lstat(from_changed, &st), 0, cleanup, "from_changed missing");
+   MCTF_ASSERT(!S_ISLNK(st.st_mode), cleanup, "changed file must remain a regular file, not a symlink");
+
+   fp = fopen(from_changed, "r");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to reopen from_changed");
+   MCTF_ASSERT_PTR_NONNULL(fgets(buf, sizeof(buf), fp), cleanup, "Failed to read from_changed");
+   fclose(fp);
+   fp = NULL;
+   MCTF_ASSERT(strcmp(buf, "CHANGED_NEW") == 0, cleanup, "changed file must keep its new contents");
+
+   MCTF_ASSERT_INT_EQ(lstat(from_same, &st), 0, cleanup, "from_same missing");
+   MCTF_ASSERT(S_ISLNK(st.st_mode), cleanup, "unchanged file should be symlinked");
+
+cleanup:
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   pgmoneta_art_destroy(deleted);
+   pgmoneta_art_destroy(changed);
+   pgmoneta_art_destroy(added);
+   if (base_dir[0] != '\0')
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   if (shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_manifest_workflow_link_invalid_manifest)
+{
+   char base_dir[MAX_PATH] = {0};
+   char server_dir[MAX_PATH] = {0};
+   char backup_dir[MAX_PATH] = {0};
+   char b1_dir[MAX_PATH] = {0};
+   char b2_dir[MAX_PATH] = {0};
+   char b1_data[MAX_PATH] = {0};
+   char b2_data[MAX_PATH] = {0};
+   char b1_file[MAX_PATH] = {0};
+   char b2_file[MAX_PATH] = {0};
+   char b1_manifest[MAX_PATH] = {0};
+   char b2_manifest[MAX_PATH] = {0};
+   char buf[64] = {0};
+   FILE* fp = NULL;
+   struct main_configuration* config = NULL;
+   struct workflow* wf = NULL;
+   struct art* nodes = NULL;
+   struct backup* b1 = NULL;
+   struct backup* b2 = NULL;
+   struct stat st;
+   bool shmem_locally_allocated = false;
+
+   pgmoneta_test_setup();
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem), 0, cleanup, "Failed to allocate shmem");
+      shmem_locally_allocated = true;
+   }
+   else
+   {
+      pgmoneta_test_config_save();
+   }
+   MCTF_ASSERT_INT_EQ(pgmoneta_test_load_conf(TEST_CONF_DIR "/progress/02.conf"), 0, cleanup, "Failed to load test conf");
+   config = (struct main_configuration*)shmem;
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s/wf_link_test_%d", pgmoneta_get_tmpdir(), getpid());
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", base_dir);
+
+   pgmoneta_snprintf(server_dir, sizeof(server_dir), "%s/%s/", base_dir, config->common.servers[0].name);
+   pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%sbackup/", server_dir);
+   pgmoneta_snprintf(b1_dir, sizeof(b1_dir), "%s20260101000000", backup_dir);
+   pgmoneta_snprintf(b2_dir, sizeof(b2_dir), "%s20260102000000", backup_dir);
+   pgmoneta_snprintf(b1_data, sizeof(b1_data), "%s/data", b1_dir);
+   pgmoneta_snprintf(b2_data, sizeof(b2_data), "%s/data", b2_dir);
+   pgmoneta_snprintf(b1_file, sizeof(b1_file), "%s/data.bin", b1_data);
+   pgmoneta_snprintf(b2_file, sizeof(b2_file), "%s/data.bin", b2_data);
+   pgmoneta_snprintf(b1_manifest, sizeof(b1_manifest), "%s/backup.manifest", b1_dir);
+   pgmoneta_snprintf(b2_manifest, sizeof(b2_manifest), "%s/backup.manifest", b2_dir);
+
+   pgmoneta_mkdir(base_dir);
+   pgmoneta_mkdir(server_dir);
+   pgmoneta_mkdir(backup_dir);
+   pgmoneta_mkdir(b1_dir);
+   pgmoneta_mkdir(b2_dir);
+   pgmoneta_mkdir(b1_data);
+   pgmoneta_mkdir(b2_data);
+   fp = fopen(b1_file, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create b1_file");
+   fprintf(fp, "OLDER_DATA");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(b2_file, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create b2_file");
+   fprintf(fp, "NEWER_DATA");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(b1_manifest, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create b1_manifest");
+   fprintf(fp, "data.bin,hash1\n");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(b2_manifest, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create b2_manifest");
+   fprintf(fp, "malformed_row_no_comma\n");
+   fclose(fp);
+   fp = NULL;
+
+   b1 = (struct backup*)calloc(1, sizeof(struct backup));
+   b2 = (struct backup*)calloc(1, sizeof(struct backup));
+   MCTF_ASSERT_PTR_NONNULL(b1, cleanup, "Failed to allocate b1");
+   MCTF_ASSERT_PTR_NONNULL(b2, cleanup, "Failed to allocate b2");
+   pgmoneta_snprintf(b1->label, sizeof(b1->label), "20260101000000");
+   b1->valid = VALID_TRUE;
+   b1->major_version = 17;
+   pgmoneta_snprintf(b2->label, sizeof(b2->label), "20260102000000");
+   b2->valid = VALID_TRUE;
+   b2->major_version = 17;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_save_info(backup_dir, b1), 0, cleanup, "Failed to save b1 info");
+   MCTF_ASSERT_INT_EQ(pgmoneta_save_info(backup_dir, b2), 0, cleanup, "Failed to save b2 info");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "Failed to create nodes ART");
+   pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32);
+   pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)"20260102000000", ValueString);
+   pgmoneta_art_insert(nodes, NODE_SERVER_BASE, (uintptr_t)server_dir, ValueString);
+   pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)backup_dir, ValueString);
+   pgmoneta_art_insert(nodes, NODE_BACKUP, (uintptr_t)b2, ValueMem);
+   b2 = NULL;
+
+   wf = pgmoneta_create_link();
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "Failed to create link workflow");
+   MCTF_ASSERT_INT_EQ(wf->execute(wf->name(), nodes), 1, cleanup,
+                      "link workflow should fail when backup manifest is malformed");
+
+   MCTF_ASSERT_INT_EQ(lstat(b2_file, &st), 0, cleanup, "b2_file should still exist");
+   MCTF_ASSERT(!S_ISLNK(st.st_mode), cleanup, "b2_file must not be replaced by a symlink on manifest error");
+
+   fp = fopen(b2_file, "r");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to reopen b2_file");
+   MCTF_ASSERT_PTR_NONNULL(fgets(buf, sizeof(buf), fp), cleanup, "Failed to read b2_file");
+   fclose(fp);
+   fp = NULL;
+   MCTF_ASSERT(strcmp(buf, "NEWER_DATA") == 0, cleanup, "b2_file contents must remain intact");
+
+cleanup:
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   free(wf);
+   pgmoneta_art_destroy(nodes);
+   free(b1);
+   free(b2);
+   if (base_dir[0] != '\0')
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   if (shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   else if (!shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_test_config_restore();
+   }
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }

@@ -45,10 +45,10 @@
 #include <string.h>
 #include <time.h>
 
-static void
+static int
 build_deque(struct deque* deque, struct csv_reader* reader, char** f);
 
-static void
+static int
 build_tree(struct art* tree, struct csv_reader* reader, char** f);
 
 static void
@@ -168,21 +168,27 @@ pgmoneta_compare_manifests(char* old_manifest, char* new_manifest, struct art** 
       {
          pgmoneta_log_error("Incorrect number of columns in manifest file");
          free(f1);
-         continue;
+         goto error;
       }
       // build left chunk into a deque
-      build_deque(que, r1, f1);
+      if (build_deque(que, r1, f1))
+      {
+         goto error;
+      }
       while (pgmoneta_csv_next_row(r2, &cols, &f2))
       {
          if (cols != MANIFEST_COLUMN_COUNT)
          {
             pgmoneta_log_error("Incorrect number of columns in manifest file");
             free(f2);
-            continue;
+            goto error;
          }
          // build every right chunk into an ART
          pgmoneta_art_create(&tree);
-         build_tree(tree, r2, f2);
+         if (build_tree(tree, r2, f2))
+         {
+            goto error;
+         }
          pgmoneta_deque_iterator_create(que, &iter);
          while (pgmoneta_deque_iterator_next(iter))
          {
@@ -238,19 +244,25 @@ pgmoneta_compare_manifests(char* old_manifest, char* new_manifest, struct art** 
       {
          pgmoneta_log_error("Incorrect number of columns in manifest file");
          free(f2);
-         continue;
+         goto error;
       }
-      build_deque(que, r2, f2);
+      if (build_deque(que, r2, f2))
+      {
+         goto error;
+      }
       while (pgmoneta_csv_next_row(r1, &cols, &f1))
       {
          if (cols != MANIFEST_COLUMN_COUNT)
          {
             pgmoneta_log_error("Incorrect number of columns in manifest file");
             free(f1);
-            continue;
+            goto error;
          }
          pgmoneta_art_create(&tree);
-         build_tree(tree, r1, f1);
+         if (build_tree(tree, r1, f1))
+         {
+            goto error;
+         }
          pgmoneta_deque_iterator_create(que, &iter);
          while (pgmoneta_deque_iterator_next(iter))
          {
@@ -743,17 +755,17 @@ error:
    return 1;
 }
 
-static void
+static int
 build_deque(struct deque* deque, struct csv_reader* reader, char** f)
 {
    char** entry = NULL;
    char* path = NULL;
    char* checksum = NULL;
    int cols = 0;
-   if (deque == NULL)
+   if (deque == NULL || f == NULL)
    {
       free(f);
-      return;
+      return 1;
    }
    path = f[MANIFEST_PATH_INDEX];
    checksum = f[MANIFEST_CHECKSUM_INDEX];
@@ -765,7 +777,7 @@ build_deque(struct deque* deque, struct csv_reader* reader, char** f)
       {
          pgmoneta_log_error("Incorrect number of columns in manifest file");
          free(entry);
-         continue;
+         return 1;
       }
       path = entry[MANIFEST_PATH_INDEX];
       checksum = entry[MANIFEST_CHECKSUM_INDEX];
@@ -773,18 +785,19 @@ build_deque(struct deque* deque, struct csv_reader* reader, char** f)
       free(entry);
       entry = NULL;
    }
+   return 0;
 }
 
-static void
+static int
 build_tree(struct art* tree, struct csv_reader* reader, char** f)
 {
    char** entry = NULL;
    char* path = NULL;
    int cols = 0;
-   if (tree == NULL)
+   if (tree == NULL || f == NULL)
    {
       free(f);
-      return;
+      return 1;
    }
    path = f[MANIFEST_PATH_INDEX];
    pgmoneta_art_insert(tree, path, (uintptr_t)f[MANIFEST_CHECKSUM_INDEX], ValueString);
@@ -795,12 +808,13 @@ build_tree(struct art* tree, struct csv_reader* reader, char** f)
       {
          pgmoneta_log_error("Incorrect number of columns in manifest file");
          free(entry);
-         continue;
+         return 1;
       }
       path = entry[MANIFEST_PATH_INDEX];
       pgmoneta_art_insert(tree, path, (uintptr_t)entry[MANIFEST_CHECKSUM_INDEX], ValueString);
       free(entry);
    }
+   return 0;
 }
 
 int
