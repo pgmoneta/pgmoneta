@@ -71,7 +71,6 @@ pgmoneta_sha512_verification(char** argv);
 int
 pgmoneta_verify_sha512(int server, const char* staged_root, char* label, bool missing_ok, struct deque* failed);
 
-
 /**
  * Check a backup and the backups it is built on against their backup.sha512
  * @param server The server
@@ -84,7 +83,6 @@ pgmoneta_verify_sha512(int server, const char* staged_root, char* label, bool mi
  */
 int
 pgmoneta_verify_sha512_chain(int server, const char* staged_root, char* label, bool self, bool missing_ok, struct deque* failed);
-
 
 #ifdef __cplusplus
 }

@@ -78,7 +78,6 @@ struct rfile
 int
 pgmoneta_rfile_create(int server, const char* staged_root, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, struct deque* failures, struct rfile** rfile);
 
-
 /**
  * Destroy the rfile structure
  * @param rfile The rfile to be destroyed
@@ -103,7 +102,6 @@ pgmoneta_rfile_destroy(struct rfile* rf);
  */
 int
 pgmoneta_incremental_rfile_initialize(int server, const char* staged_root, char* label, char* relative_dir, char* base_file_name, int encryption, int compression, uint32_t block_size, uint32_t relseg_size, struct deque* failures, struct rfile** rfile);
-
 
 #ifdef __cplusplus
 }

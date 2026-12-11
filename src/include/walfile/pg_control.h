@@ -647,7 +647,6 @@ int
 pgmoneta_read_backup_page_layout(int server, const char* staged_root, char* label,
                                  uint32_t* blcksz, uint32_t* relseg_size);
 
-
 /**
  * Get the page geometry of the cluster a control file came from
  *

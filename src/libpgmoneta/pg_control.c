@@ -291,7 +291,7 @@ cleanup:
 
 int
 pgmoneta_read_backup_page_layout(int server, const char* staged_root, char* label,
-                                        uint32_t* blcksz, uint32_t* relseg_size)
+                                 uint32_t* blcksz, uint32_t* relseg_size)
 {
    struct backup* backup = NULL;
    struct backup* root_backup = NULL;
@@ -354,7 +354,7 @@ pgmoneta_read_backup_page_layout(int server, const char* staged_root, char* labe
    }
 
    if (pgmoneta_extract_backup_file(server, staged_root, control_backup->label,
-                                           control_relative_path, NULL, &control_file))
+                                    control_relative_path, NULL, &control_file))
    {
       if (staged_root != NULL ||
           stage_and_extract_control_file(server, control_backup->label, control_relative_path,

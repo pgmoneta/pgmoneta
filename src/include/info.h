@@ -211,7 +211,6 @@ pgmoneta_get_backup_parent(int server, const char* staged_root, struct backup* b
 int
 pgmoneta_get_backup_root(int server, const char* staged_root, struct backup* backup, struct backup** root);
 
-
 /**
  * Get the child for a backup
  * @param server The server
