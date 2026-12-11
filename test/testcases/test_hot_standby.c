@@ -30,11 +30,14 @@
 #include <aes.h>
 #include <art.h>
 #include <compression.h>
+#include <configuration.h>
 #include <hot_standby.h>
 #include <info.h>
 #include <logging.h>
 #include <management.h>
 #include <mctf.h>
+#include <restore.h>
+#include <shmem.h>
 #include <tsclient.h>
 #include <tsclient_helpers.h>
 #include <tscommon.h>
@@ -44,6 +47,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
 
 static int run_queries(char* queries[]);
 static int relation_in_standby(char* standby_dir, char* relation);
@@ -427,6 +432,74 @@ MCTF_TEST_NEGATIVE(test_pgmoneta_hot_standby_reset)
 
 cleanup:
    pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+/*
+ * A failed copy during a hot standby must be reported, even when workers are
+ * disabled (the default). pgmoneta_copy_postgresql_hotstandby() used to ignore
+ * the return of pgmoneta_copy_directory()/pgmoneta_copy_file(), so a failure
+ * was only caught when workers were in use.
+ */
+MCTF_TEST_NEGATIVE(test_pgmoneta_hot_standby_copy_reports_failure)
+{
+   void* mem = NULL;
+   void* saved_shmem = shmem;
+   size_t size = sizeof(struct main_configuration);
+   char base[] = "/tmp/pgmoneta-hs-XXXXXX";
+   char from[MAX_PATH];
+   char parent[MAX_PATH];
+   char to[MAX_PATH];
+   char file[MAX_PATH];
+   FILE* fp = NULL;
+   int rc;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(pgmoneta_create_shared_memory(size, HUGEPAGE_OFF, &mem) == 0, cleanup, "failed to create shared memory");
+   pgmoneta_init_main_configuration(mem);
+   shmem = mem;
+
+   MCTF_ASSERT(mkdtemp(base) != NULL, cleanup, "mkdtemp failed");
+
+   pgmoneta_snprintf(from, sizeof(from), "%s/from", base);
+   pgmoneta_snprintf(parent, sizeof(parent), "%s/parent", base);
+   pgmoneta_snprintf(to, sizeof(to), "%s/parent/dest", base);
+   pgmoneta_snprintf(file, sizeof(file), "%s/from/data", base);
+
+   MCTF_ASSERT(mkdir(from, 0700) == 0, cleanup, "failed to create source directory");
+   fp = fopen(file, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "failed to create source file");
+   fputs("hot standby", fp);
+   fclose(fp);
+   fp = NULL;
+
+   /* A regular file in place of the destination parent makes every copy into
+      it fail with ENOTDIR, which root cannot bypass either. */
+   fp = fopen(parent, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "failed to create blocking file");
+   fputs("x", fp);
+   fclose(fp);
+   fp = NULL;
+
+   rc = pgmoneta_copy_postgresql_hotstandby(0, from, to, NULL, NULL, NULL);
+   MCTF_ASSERT(rc != 0, cleanup, "hot standby copy should report failure when a copy fails and workers are disabled");
+
+cleanup:
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   if (base[0] != '\0' && pgmoneta_exists(base))
+   {
+      pgmoneta_delete_directory(base);
+   }
+   if (mem != NULL)
+   {
+      shmem = saved_shmem;
+      pgmoneta_destroy_shared_memory(mem, size);
+   }
+   pgmoneta_test_teardown();
    MCTF_FINISH();
 }
 
