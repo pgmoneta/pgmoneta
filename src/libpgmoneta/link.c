@@ -59,7 +59,6 @@ pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* c
    char* to_entry = NULL;
    struct dirent* entry;
    struct stat statbuf;
-
    if (from_dir == NULL)
    {
       goto error;
@@ -83,13 +82,20 @@ pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* c
       {
          if (S_ISDIR(statbuf.st_mode))
          {
-            pgmoneta_link_manifest(base_from, base_to, from_entry, changed, added, workers, skip_restore_last);
+            if (pgmoneta_link_manifest(base_from, base_to, from_entry, changed, added, workers, skip_restore_last))
+            {
+               goto error;
+            }
          }
          else
          {
             struct worker_input* wi = NULL;
             from_file = pgmoneta_remove_prefix(from_entry, base_from);
             from_file_trimmed = trim_suffix(from_file);
+            if (from_file == NULL || from_file_trimmed == NULL)
+            {
+               goto error;
+            }
             // file in newer dir is not added nor changed, nor is an incremental file.
             // pg_wal is not part of the backup manifest, so its files cannot be
             // assumed to be identical to the previous backup - a WAL segment is

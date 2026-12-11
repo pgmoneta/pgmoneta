@@ -173,7 +173,11 @@ link_execute(char* name __attribute__((unused)), struct art* nodes)
             pgmoneta_log_error("Link: Failed to compare manifests");
             goto error;
          }
-         pgmoneta_link_manifest(from, to, from, changed_files, added_files, workers, true);
+         if (pgmoneta_link_manifest(from, to, from, changed_files, added_files, workers, true))
+         {
+            pgmoneta_log_error("Link: Failed to link manifest");
+            goto error;
+         }
 
          pgmoneta_workers_wait(workers);
          if (workers != NULL && !pgmoneta_workers_outcome_ok(workers))
