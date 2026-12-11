@@ -641,3 +641,168 @@ MCTF_TEST_NEGATIVE(test_query_execute_rejects_long_column_name)
 cleanup:
    MCTF_FINISH();
 }
+
+/*
+ * Regression tests for the pgmoneta_query_response_get_data() NULL dereference
+ * and off-by-one column check (issue #1919). An empty result set leaves
+ * response->tuples == NULL, which the function dereferenced; and the range
+ * check let column == number_of_columns through, reading one slot past the row.
+ */
+
+/* RowDescription ('T') with one column named "c". */
+static size_t
+build_rowdescription_1col(unsigned char* b)
+{
+   unsigned char* body = b + 5;
+   size_t o = 0;
+
+   pgmoneta_write_int16(body + o, 1);
+   o += 2;
+   body[o++] = 'c';
+   body[o++] = 0;
+   pgmoneta_write_int32(body + o, 0);
+   o += 4;
+   pgmoneta_write_int16(body + o, 0);
+   o += 2;
+   pgmoneta_write_int32(body + o, 25);
+   o += 4;
+   pgmoneta_write_int16(body + o, -1);
+   o += 2;
+   pgmoneta_write_int32(body + o, -1);
+   o += 4;
+   pgmoneta_write_int16(body + o, 0);
+   o += 2;
+
+   b[0] = 'T';
+   pgmoneta_write_int32(b + 1, (int32_t)(o + 4));
+
+   return 5 + o;
+}
+
+/* CommandComplete ('C') with the tag "SELECT 0". */
+static size_t
+build_command_complete(unsigned char* b)
+{
+   const char* tag = "SELECT 0";
+   size_t tag_len = strlen(tag) + 1;
+
+   b[0] = 'C';
+   pgmoneta_write_int32(b + 1, (int32_t)(4 + tag_len));
+   memcpy(b + 5, tag, tag_len);
+
+   return 5 + tag_len;
+}
+
+/* ReadyForQuery ('Z'). */
+static size_t
+build_ready_for_query(unsigned char* b)
+{
+   b[0] = 'Z';
+   pgmoneta_write_int32(b + 1, 5);
+   b[5] = 'I';
+
+   return 6;
+}
+
+/*
+ * An empty result set (RowDescription + CommandComplete, no DataRow) makes
+ * pgmoneta_query_execute() return success with tuples == NULL. Reading it back
+ * with pgmoneta_query_response_get_data() used to dereference the NULL tuples.
+ * Run in a child so the crash does not take the test runner down. Negative: the
+ * query path logs an ERROR.
+ */
+MCTF_TEST_NEGATIVE(test_query_response_get_data_no_rows)
+{
+   int sv[2] = {-1, -1};
+   unsigned char buf[4096];
+   size_t n;
+   pid_t pid;
+   int wstatus = 0;
+
+   MCTF_ASSERT_INT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0, cleanup, "socketpair failed");
+
+   n = build_rowdescription_1col(buf);
+   n += build_command_complete(buf + n);
+   n += build_ready_for_query(buf + n);
+   MCTF_ASSERT(write(sv[1], buf, n) == (ssize_t)n, cleanup, "write failed");
+
+   pid = fork();
+   MCTF_ASSERT(pid >= 0, cleanup, "fork failed");
+
+   if (pid == 0)
+   {
+      void* mem = NULL;
+      struct message* query = NULL;
+      struct query_response* response = NULL;
+
+      alarm(5);
+
+      pgmoneta_memory_init();
+      if (pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &mem))
+      {
+         _exit(2);
+      }
+      if (pgmoneta_init_main_configuration(mem))
+      {
+         _exit(2);
+      }
+      shmem = mem;
+
+      if (pgmoneta_create_query_message("SELECT 1", &query) != MESSAGE_STATUS_OK)
+      {
+         _exit(2);
+      }
+
+      if (pgmoneta_query_execute(NULL, sv[0], query, &response))
+      {
+         _exit(3);
+      }
+
+      /* response has columns but no rows: get_data must return NULL, not crash */
+      _exit(pgmoneta_query_response_get_data(response, 0) == NULL ? 0 : 1);
+   }
+
+   MCTF_ASSERT(waitpid(pid, &wstatus, 0) == pid, cleanup, "waitpid failed");
+   MCTF_ASSERT(!WIFSIGNALED(wstatus), cleanup, "get_data crashed on an empty result set");
+   MCTF_ASSERT(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0, cleanup,
+               "get_data did not return NULL on an empty result set");
+
+cleanup:
+   if (sv[0] >= 0)
+   {
+      close(sv[0]);
+   }
+   if (sv[1] >= 0)
+   {
+      close(sv[1]);
+   }
+   MCTF_FINISH();
+}
+
+/* A column index that is not 0..number_of_columns-1 must return NULL, not read
+ * past the row. The data array is deliberately given an extra non-NULL slot, so
+ * the old `column > number_of_columns` check would return that slot instead. */
+MCTF_TEST(test_query_response_get_data_column_out_of_range)
+{
+   struct query_response response;
+   struct tuple row;
+   char* data[2];
+
+   memset(&response, 0, sizeof(response));
+   data[0] = (char*)"value";
+   data[1] = (char*)"past-the-end";
+   row.data = data;
+   row.next = NULL;
+   response.number_of_columns = 1;
+   response.tuples = &row;
+
+   MCTF_ASSERT_PTR_NONNULL(pgmoneta_query_response_get_data(&response, 0), cleanup,
+                           "column 0 should be returned");
+   MCTF_ASSERT(pgmoneta_query_response_get_data(&response, 1) == NULL, cleanup,
+               "column == number_of_columns must be rejected");
+   MCTF_ASSERT(pgmoneta_query_response_get_data(&response, -1) == NULL, cleanup,
+               "a negative column must be rejected");
+
+cleanup:
+   MCTF_FINISH();
+}
