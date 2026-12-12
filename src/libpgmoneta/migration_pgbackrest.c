@@ -123,6 +123,7 @@ static void pgbackrest_manifest_destroy(struct pgbackrest_manifest* manifest);
 static int pgbackrest_manifest_validate(struct pgbackrest_manifest* manifest);
 static int load_pgbackrest_manifest(char* password, char* source_backup_path, char* workspace, struct pgbackrest_manifest** manifest);
 static int parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest);
+static int split_info_line(char* line, char** key, char** value);
 static int migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* backup_info, struct pgbackrest_manifest* manifest, struct json* pg_manifest, char* target_data_dir, char* relative_path, char* source_root_dir, char* target_root_dir, char* workspace_root_dir, struct csv_writer* writer);
 static int create_target_directory(char* target_backup_data_path, char* relative_dir);
 static int create_file_directory(char* target_root_dir, char* workspace_root_dir, char* relative_path);
@@ -729,7 +730,8 @@ load_archive_password(char* source_wal_dir, char* workspace_dir, char** password
    char* workspace_path = NULL;
    char* pass = NULL;
    FILE* file = NULL;
-   char buffer[INFO_BUFFER_SIZE];
+   char* line = NULL;
+   size_t cap = 0;
    struct main_configuration* conf = NULL;
 
    *password = NULL;
@@ -751,38 +753,22 @@ load_archive_password(char* source_wal_dir, char* workspace_dir, char** password
       goto error;
    }
 
-   while ((fgets(&buffer[0], sizeof(buffer), file)) != NULL)
+   while (getline(&line, &cap, file) != -1)
    {
-      char key[INFO_BUFFER_SIZE];
-      char value[INFO_BUFFER_SIZE];
-      char* ptr = NULL;
+      char* key = NULL;
+      char* value = NULL;
 
-      if (buffer[0] == '\n' || buffer[0] == '[')
+      if (line[0] == '\n' || line[0] == '[')
       {
          continue;
       }
-      memset(&key[0], 0, sizeof(key));
-      memset(&value[0], 0, sizeof(value));
 
-      ptr = strtok(&buffer[0], "=");
-
-      if (ptr == NULL)
+      if (split_info_line(line, &key, &value))
       {
          goto error;
       }
 
-      memcpy(&key[0], ptr, strlen(ptr));
-
-      ptr = strtok(NULL, "=");
-
-      if (ptr == NULL)
-      {
-         goto error;
-      }
-
-      memcpy(&value[0], ptr, strlen(ptr) - 1);
-
-      if (pgmoneta_compare_string(PGBACKREST_PASSWORD_KEY, &key[0]))
+      if (pgmoneta_compare_string(PGBACKREST_PASSWORD_KEY, key))
       {
          // remove the double quotes
          value[strlen(value) - 1] = 0;
@@ -792,11 +778,13 @@ load_archive_password(char* source_wal_dir, char* workspace_dir, char** password
 
    *password = pass;
 
+   free(line);
    free(archive_info_path);
    free(workspace_path);
    fclose(file);
    return 0;
 error:
+   free(line);
    free(archive_info_path);
    free(workspace_path);
    free(pass);
@@ -834,12 +822,14 @@ parse_pgbackrest_backup_info(char* path, char** password, struct art** backups)
    struct json* backup_data = NULL;
    struct pgbackrest_backup_info* bck = NULL;
    char* pass = NULL;
-   char buffer[INFO_BUFFER_SIZE];
+   char* line = NULL;
+   size_t cap = 0;
    char section[128];
    FILE* file = NULL;
 
    *password = NULL;
    *backups = NULL;
+   memset(section, 0, sizeof(section));
 
    pgmoneta_art_create(&dict);
 
@@ -850,44 +840,27 @@ parse_pgbackrest_backup_info(char* path, char** password, struct art** backups)
       goto error;
    }
 
-   while ((fgets(&buffer[0], sizeof(buffer), file)) != NULL)
+   while (getline(&line, &cap, file) != -1)
    {
-      char key[INFO_BUFFER_SIZE];
-      char value[INFO_BUFFER_SIZE];
-      char* ptr = NULL;
+      char* key = NULL;
+      char* value = NULL;
 
-      if (buffer[0] == '\n')
+      if (line[0] == '\n')
       {
          continue;
       }
 
-      if (buffer[0] == '[')
+      if (line[0] == '[')
       {
-         memset(section, 0, sizeof(section));
-         memcpy(section, buffer, strlen(buffer) - 1);
+         line[strcspn(line, "\n")] = '\0';
+         snprintf(section, sizeof(section), "%s", line);
          continue;
       }
 
-      memset(&key[0], 0, sizeof(key));
-      memset(&value[0], 0, sizeof(value));
-
-      ptr = strtok(&buffer[0], "=");
-
-      if (ptr == NULL)
+      if (split_info_line(line, &key, &value))
       {
          goto error;
       }
-
-      memcpy(&key[0], ptr, strlen(ptr));
-
-      ptr = strtok(NULL, "=");
-
-      if (ptr == NULL)
-      {
-         goto error;
-      }
-
-      memcpy(&value[0], ptr, strlen(ptr) - 1);
 
       if (pgmoneta_compare_string(section, "[backup:current]"))
       {
@@ -910,13 +883,15 @@ parse_pgbackrest_backup_info(char* path, char** password, struct art** backups)
          pgmoneta_json_destroy(backup_data);
          backup_data = NULL;
       }
-      else if (pgmoneta_compare_string(PGBACKREST_PASSWORD_KEY, &key[0]))
+      else if (pgmoneta_compare_string(PGBACKREST_PASSWORD_KEY, key))
       {
          // remove the double quotes
          value[strlen(value) - 1] = 0;
          pass = pgmoneta_append(pass, &value[1]);
       }
    }
+
+   free(line);
 
    if (file != NULL)
    {
@@ -928,6 +903,8 @@ parse_pgbackrest_backup_info(char* path, char** password, struct art** backups)
    return 0;
 
 error:
+
+   free(line);
 
    if (file != NULL)
    {
@@ -1464,12 +1441,14 @@ parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest)
 {
    struct pgbackrest_manifest* m = NULL;
    FILE* file = NULL;
-   char buffer[INFO_BUFFER_SIZE];
+   char* line = NULL;
+   size_t cap = 0;
    char section[128];
    struct json* file_info = NULL;
    struct json* group_info = NULL;
 
    *manifest = NULL;
+   memset(section, 0, sizeof(section));
    if (pgbackrest_manifest_create(&m))
    {
       goto error;
@@ -1481,44 +1460,27 @@ parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest)
       goto error;
    }
 
-   while ((fgets(&buffer[0], sizeof(buffer), file)) != NULL)
+   while (getline(&line, &cap, file) != -1)
    {
-      char key[INFO_BUFFER_SIZE];
-      char value[INFO_BUFFER_SIZE];
-      char* ptr = NULL;
+      char* key = NULL;
+      char* value = NULL;
 
-      if (buffer[0] == '\n')
+      if (line[0] == '\n')
       {
          continue;
       }
 
-      if (buffer[0] == '[')
+      if (line[0] == '[')
       {
-         memset(section, 0, sizeof(section));
-         memcpy(section, buffer, strlen(buffer) - 1);
+         line[strcspn(line, "\n")] = '\0';
+         snprintf(section, sizeof(section), "%s", line);
          continue;
       }
 
-      memset(&key[0], 0, sizeof(key));
-      memset(&value[0], 0, sizeof(value));
-
-      ptr = strtok(&buffer[0], "=");
-
-      if (ptr == NULL)
+      if (split_info_line(line, &key, &value))
       {
          goto error;
       }
-
-      memcpy(&key[0], ptr, strlen(ptr));
-
-      ptr = strtok(NULL, "=");
-
-      if (ptr == NULL)
-      {
-         goto error;
-      }
-
-      memcpy(&value[0], ptr, strlen(ptr) - 1);
 
       if (pgmoneta_compare_string(section, "[target:file]"))
       {
@@ -1599,6 +1561,8 @@ parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest)
       }
    }
 
+   free(line);
+
    if (file != NULL)
    {
       fclose(file);
@@ -1607,6 +1571,8 @@ parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest)
    *manifest = m;
    return 0;
 error:
+   free(line);
+
    if (file != NULL)
    {
       fclose(file);
@@ -1614,6 +1580,30 @@ error:
 
    pgbackrest_manifest_destroy(m);
    return 1;
+}
+
+static int
+split_info_line(char* line, char** key, char** value)
+{
+   char* eq = NULL;
+
+   *key = NULL;
+   *value = NULL;
+
+   line[strcspn(line, "\n")] = '\0';
+
+   eq = strchr(line, '=');
+   if (eq == NULL || eq == line)
+   {
+      pgmoneta_log_error("Malformed pgBackRest info line: %s", line);
+      return 1;
+   }
+
+   *eq = '\0';
+   *key = line;
+   *value = eq + 1;
+
+   return 0;
 }
 
 static int
