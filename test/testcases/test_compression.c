@@ -1738,3 +1738,153 @@ cleanup:
    free(out);
    MCTF_FINISH();
 }
+
+#define STREAM_TEST_SIZE 100000
+
+/* compresses size bytes like a backup does, and returns the compressed file */
+static char*
+stream_test_compress(int type, const char* data, size_t size, size_t* compressed_size)
+{
+   char* input = "test_stream_end";
+   char* output = "test_stream_end.compressed";
+   char* compressed = NULL;
+   FILE* f = NULL;
+
+   if (write_test_input(input, (char*)data, size) || pgmoneta_compress_file(input, output, type, NULL))
+   {
+      goto done;
+   }
+
+   *compressed_size = (size_t)pgmoneta_get_file_size(output);
+   compressed = malloc(*compressed_size);
+   f = fopen(output, "rb");
+   if (compressed != NULL && (f == NULL || fread(compressed, 1, *compressed_size, f) != *compressed_size))
+   {
+      free(compressed);
+      compressed = NULL;
+   }
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+
+done:
+   remove(input);
+   remove(output);
+   return compressed;
+}
+
+/* returns 0 if src decodes to expected, and 1 otherwise. An empty last chunk is what
+ * the file reader hands over when the file size is a multiple of its buffer size */
+static int
+stream_decode_file_type(int type, char* src, size_t src_size, const char* expected, size_t expected_size,
+                        bool empty_last_chunk)
+{
+   struct compressor* d = NULL;
+   char out[65536];
+   size_t total = 0;
+   size_t produced = 0;
+   bool finished = false;
+   int chunks = empty_last_chunk ? 2 : 1;
+   int ret = 1;
+
+   if (pgmoneta_compressor_create(type, &d))
+   {
+      goto done;
+   }
+
+   for (int i = 0; i < chunks; i++)
+   {
+      pgmoneta_compressor_prepare(d, i == 0 ? src : src + src_size, i == 0 ? src_size : 0, i == chunks - 1);
+      finished = false;
+      while (!finished)
+      {
+         if (d->decompress(d, out, sizeof(out), &produced, &finished))
+         {
+            goto done;
+         }
+         if (total + produced > expected_size || memcmp(out, expected + total, produced) != 0)
+         {
+            goto done;
+         }
+         total += produced;
+      }
+   }
+
+   ret = total == expected_size ? 0 : 1;
+
+done:
+   pgmoneta_compressor_destroy(d);
+   return ret;
+}
+
+static void
+stream_test_data(char* data, size_t size)
+{
+   for (size_t i = 0; i < size; i++)
+   {
+      data[i] = (char)('a' + (i % 6000) * 7 % 26);
+   }
+}
+
+MCTF_TEST(test_compression_stream_decode_complete)
+{
+   int types[] = {COMPRESSION_CLIENT_GZIP, COMPRESSION_CLIENT_LZ4, COMPRESSION_CLIENT_BZIP2};
+   size_t sizes[] = {0, STREAM_TEST_SIZE};
+   char data[STREAM_TEST_SIZE];
+   char* compressed = NULL;
+   size_t compressed_size = 0;
+
+   stream_test_data(data, sizeof(data));
+
+   for (size_t t = 0; t < 3; t++)
+   {
+      for (size_t s = 0; s < 2; s++)
+      {
+         compressed = stream_test_compress(types[t], data, sizes[s], &compressed_size);
+         MCTF_ASSERT_PTR_NONNULL(compressed, cleanup, "compression failed for type %d", types[t]);
+
+         MCTF_ASSERT_INT_EQ(stream_decode_file_type(types[t], compressed, compressed_size, data, sizes[s], false), 0,
+                            cleanup, "decoding %zu bytes failed for type %d", sizes[s], types[t]);
+         MCTF_ASSERT_INT_EQ(stream_decode_file_type(types[t], compressed, compressed_size, data, sizes[s], true), 0,
+                            cleanup, "decoding %zu bytes with an empty last chunk failed for type %d", sizes[s], types[t]);
+
+         free(compressed);
+         compressed = NULL;
+      }
+   }
+
+cleanup:
+   free(compressed);
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_compression_stream_decode_truncated)
+{
+   int types[] = {COMPRESSION_CLIENT_GZIP, COMPRESSION_CLIENT_LZ4, COMPRESSION_CLIENT_BZIP2};
+   char data[STREAM_TEST_SIZE];
+   char* compressed = NULL;
+   size_t compressed_size = 0;
+
+   stream_test_data(data, sizeof(data));
+
+   for (size_t t = 0; t < 3; t++)
+   {
+      compressed = stream_test_compress(types[t], data, sizeof(data), &compressed_size);
+      MCTF_ASSERT_PTR_NONNULL(compressed, cleanup, "compression failed for type %d", types[t]);
+
+      size_t cuts[] = {compressed_size - 1, compressed_size / 2, 2};
+      for (size_t c = 0; c < 3; c++)
+      {
+         MCTF_ASSERT_INT_EQ(stream_decode_file_type(types[t], compressed, cuts[c], data, sizeof(data), false), 1,
+                            cleanup, "input cut to %zu bytes was accepted for type %d", cuts[c], types[t]);
+      }
+
+      free(compressed);
+      compressed = NULL;
+   }
+
+cleanup:
+   free(compressed);
+   MCTF_FINISH();
+}
