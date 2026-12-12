@@ -195,7 +195,10 @@ pgmoneta_init_main_configuration(void* shm)
    config->authentication_timeout = PGMONETA_TIME_SEC(5);
 
    home_dir = pgmoneta_get_home_directory();
-   memcpy(&config->common.home_dir, home_dir, strlen(home_dir));
+   if (home_dir != NULL)
+   {
+      pgmoneta_snprintf(config->common.home_dir, sizeof(config->common.home_dir), "%s", home_dir);
+   }
 
    config->common.keep_alive = true;
    config->common.nodelay = true;
