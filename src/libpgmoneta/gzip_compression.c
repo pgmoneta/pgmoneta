@@ -64,6 +64,7 @@ struct gzip_compressor
    struct compressor super;
    z_stream* deflate_strm;
    z_stream* inflate_strm;
+   bool stream_end;
 };
 
 void
@@ -810,10 +811,21 @@ gzip_compressor_decompress(struct compressor* compressor, void* out_buf, size_t 
       pgmoneta_log_warn("gzip compressor: stream reached end while having %d uncompressed bytes", this->inflate_strm->avail_in);
    }
 
+   if (ret == Z_STREAM_END)
+   {
+      this->stream_end = true;
+   }
+
    *out_size = out_capacity - this->inflate_strm->avail_out;
    *finished = ret == Z_STREAM_END ||
                (this->inflate_strm->avail_in == 0 && this->inflate_strm->avail_out > 0);
    this->super.in_pos = this->super.in_size - this->inflate_strm->avail_in;
+
+   if (*finished && this->super.last_chunk && !this->stream_end)
+   {
+      pgmoneta_log_error("gzip compressor: input ends inside a stream");
+      goto error;
+   }
 
    return 0;
 error:
