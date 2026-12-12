@@ -3676,6 +3676,7 @@ copy_tablespaces_hotstandby(int server, char* from, char* to, char* tblspc_mappi
          bool found = false;
          char* copied_tblspc_mappings = NULL;
          char* token = NULL;
+         char* saveptr = NULL;
 
          src = pgmoneta_append(src, from_tblspc);
          src = pgmoneta_append(src, backup->tablespaces_oids[i]);
@@ -3695,7 +3696,7 @@ copy_tablespaces_hotstandby(int server, char* from, char* to, char* tblspc_mappi
             memset(copied_tblspc_mappings, 0, strlen(tblspc_mappings) + 1);
             memcpy(copied_tblspc_mappings, tblspc_mappings, strlen(tblspc_mappings));
 
-            token = strtok(copied_tblspc_mappings, ",");
+            token = strtok_r(copied_tblspc_mappings, ",", &saveptr);
 
             if (token == NULL)
             {
@@ -3705,23 +3706,44 @@ copy_tablespaces_hotstandby(int server, char* from, char* to, char* tblspc_mappi
 
             while (token != NULL)
             {
-               char* k = NULL;
-               char* v = NULL;
+               char* sep = strstr(token, "->");
 
-               k = strtok(token, "->");
-               k = pgmoneta_remove_whitespace(k);
-               v = strtok(NULL, "->");
-               v = pgmoneta_remove_whitespace(v);
-
-               if (pgmoneta_compare_string(k, backup->tablespaces_oids[i]) || pgmoneta_compare_string(k, backup->tablespaces_paths[i]))
+               if (sep != NULL)
                {
-                  dst = pgmoneta_append(dst, v);
-                  found = true;
+                  char* k = NULL;
+                  char* v = NULL;
+                  char* k_part = token;
+                  char* v_part = sep + 2;
+
+                  *sep = '\0';
+                  k = pgmoneta_remove_whitespace(k_part);
+                  v = pgmoneta_remove_whitespace(v_part);
+
+                  if (k != NULL && k != k_part && v != NULL && v != v_part)
+                  {
+                     if (pgmoneta_compare_string(k, backup->tablespaces_oids[i]) || pgmoneta_compare_string(k, backup->tablespaces_paths[i]))
+                     {
+                        dst = pgmoneta_append(dst, v);
+                        found = true;
+                     }
+                  }
+
+                  if (k != k_part)
+                  {
+                     free(k);
+                  }
+                  if (v != v_part)
+                  {
+                     free(v);
+                  }
+
+                  if (found)
+                  {
+                     break;
+                  }
                }
 
-               token = strtok(NULL, ",");
-               free(k);
-               free(v);
+               token = strtok_r(NULL, ",", &saveptr);
             }
 
             free(copied_tblspc_mappings);
