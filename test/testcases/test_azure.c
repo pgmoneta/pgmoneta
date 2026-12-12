@@ -430,8 +430,11 @@ manifest_entry_count(const char* label)
 MCTF_INTEGRATION_TEST(test_azure_uploads_every_manifest_file)
 {
    char prefix[MAX_PATH];
+   char info_dir[MAX_PATH];
+   struct backup* bck = NULL;
    int entries;
    int blobs;
+   int expected;
 
    if (storage_status == MCTF_SKIPPED)
    {
@@ -443,17 +446,26 @@ MCTF_INTEGRATION_TEST(test_azure_uploads_every_manifest_file)
    entries = manifest_entry_count(shared_label);
    MCTF_ASSERT(entries > 0, cleanup, "could not read backup.manifest");
 
+   snprintf(info_dir, sizeof(info_dir), "%s/backup/primary/backup/", mctf_se_run_dir());
+   expected = entries + 3;
+   if (pgmoneta_load_info(info_dir, shared_label, &bck) == 0 && bck != NULL && bck->major_version >= 17)
+   {
+      expected = entries + 4;
+   }
+   free(bck);
+   bck = NULL;
+
    snprintf(prefix, sizeof(prefix), "pgmoneta/primary/backup/%s/", shared_label);
    blobs = mctf_se_azure_blob_count_prefix(prefix);
 
    /* backup.manifest, backup.sha512 and backup.info are uploaded after the
-    * worker pool drains, and are not themselves manifest entries.
+    * worker pool drains, plus data/backup_manifest on PostgreSQL 17+.
     */
-   MCTF_ASSERT(blobs == entries + 3, cleanup,
+   MCTF_ASSERT(blobs == expected, cleanup,
                "Azurite holds %d blobs under %s (%d in the container overall) but the "
-               "manifest has %d entries (expected %d) — the parallel upload dropped "
+               "manifest has %d entries (expected %d): the parallel upload dropped "
                "or duplicated files",
-               blobs, prefix, mctf_se_azure_blob_count_prefix(""), entries, entries + 3);
+               blobs, prefix, mctf_se_azure_blob_count_prefix(""), entries, expected);
 
 cleanup:
    MCTF_FINISH();

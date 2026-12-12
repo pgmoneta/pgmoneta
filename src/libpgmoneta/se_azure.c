@@ -44,7 +44,6 @@
 
 /* system */
 #include <assert.h>
-#include <libgen.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -334,6 +333,15 @@ static int azure_upload_metadata_files(char* local_root, char* azure_root);
 static int
 azure_upload_metadata_files(char* local_root, char* azure_root)
 {
+   if (pgmoneta_object_has_backup_manifest(local_root))
+   {
+      if (azure_send_upload_request(local_root, azure_root, "data/backup_manifest"))
+      {
+         pgmoneta_log_error("Azure upload: failed to upload data/backup_manifest");
+         return 1;
+      }
+   }
+
    if (azure_send_upload_request(local_root, azure_root, "backup.manifest"))
    {
       pgmoneta_log_error("Azure upload: failed to upload backup.manifest");
@@ -1583,5 +1591,28 @@ done:
    free(azure_root);
    free(prefix);
 
+   return rc;
+}
+
+int
+azure_download_file(int server, char* label, char* relative_path, char* local_path)
+{
+   char* azure_root = NULL;
+   int rc = 1;
+
+   if (label == NULL || relative_path == NULL || local_path == NULL)
+   {
+      return 1;
+   }
+
+   azure_root = azure_get_basepath(server, label);
+   if (azure_root == NULL)
+   {
+      return 1;
+   }
+
+   rc = pgmoneta_object_download_file(&azure_ops, azure_root, server, relative_path, local_path);
+
+   free(azure_root);
    return rc;
 }

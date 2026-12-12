@@ -38,6 +38,7 @@
 #include <rfile.h>
 #include <restore.h>
 #include <security.h>
+#include <storage.h>
 #include <utils.h>
 #include <value.h>
 #include <verify.h>
@@ -76,6 +77,7 @@ struct build_backup_file_input
    char output_dir[MAX_PATH];
    char relative_dir[MAX_PATH];
    char file_name[MAX_PATH];
+   char staged_root[MAX_PATH];
    struct deque* prior_labels;
    struct art* backups;
    struct json* files;
@@ -114,6 +116,7 @@ static void clear_manifest_incremental_entries(struct json* manifest);
 static int combine_backups_recursive(uint32_t tsoid,
                                      int server,
                                      char* label,
+                                     const char* staged_root,
                                      char* input_dir,
                                      char* output_dir,
                                      char* relative_dir,
@@ -143,6 +146,7 @@ static int combine_backups_recursive(uint32_t tsoid,
 static int
 reconstruct_backup_file(int server,
                         char* label,
+                        const char* staged_root,
                         char* output_dir,
                         char* relative_dir,
                         char* bare_file_name,
@@ -160,6 +164,7 @@ do_reconstruct_backup_file(struct worker_common* wc);
 static void
 create_reconstruct_backup_file_input(int server,
                                      char* label,
+                                     const char* staged_root,
                                      char* output_dir,
                                      char* relative_dir,
                                      char* bare_file_name,
@@ -187,6 +192,7 @@ create_reconstruct_backup_file_input(int server,
 static int
 copy_backup_file(int server,
                  char* label,
+                 const char* staged_root,
                  char* output_dir,
                  char* relative_dir,
                  char* file_name,
@@ -200,6 +206,7 @@ static void
 create_copy_backup_file_input(
    int server,
    char* label,
+   const char* staged_root,
    char* output_dir,
    char* relative_dir,
    char* file_name,
@@ -247,7 +254,7 @@ static int
 write_backup_label(char* from_dir, char* to_dir, char* lsn_entry, char* tli_entry);
 
 static int
-write_backup_label_incremental(int server, char* oldest_label, char* from_dir, char* to_dir);
+write_backup_label_incremental(int server, const char* staged_root, char* oldest_label, char* from_dir, char* to_dir);
 
 static uint32_t
 parse_oid(char* name);
@@ -271,7 +278,7 @@ create_workspace_directories(int server, struct deque* labels, char* relative_pr
  * @return 0 on success, 1 if otherwise
  */
 static int
-construct_backup_label_chain(int server, char* newest_label, char* oldest_label, bool inclusive, struct deque** labels);
+construct_backup_label_chain(int server, const char* staged_root, char* newest_label, char* oldest_label, bool inclusive, struct deque** labels);
 
 static int
 file_base_name(char* file, char** basename);
@@ -434,6 +441,7 @@ pgmoneta_restore(SSL* ssl, int client_fd, int server, uint8_t compression, uint8
    char label[MISC_LENGTH];
    char* target_identifier = NULL;
    char* timeline_value = NULL;
+   char* staging = NULL;
    struct backup* backup = NULL;
    struct art* nodes = NULL;
    struct json* req = NULL;
@@ -743,7 +751,19 @@ job_error:
       }
    }
 
+   if (pgmoneta_storage_remote_stage_backup(server, backup, nodes, &staging))
+   {
+      ec = MANAGEMENT_ERROR_RESTORE_ERROR;
+      goto error;
+   }
+
    ret = pgmoneta_restore_backup(nodes);
+
+   if (staging != NULL)
+   {
+      pgmoneta_storage_remote_unstage(nodes, &staging);
+   }
+
    if (ret == RESTORE_OK)
    {
       if (pgmoneta_management_create_response(payload, server, &response))
@@ -831,10 +851,16 @@ job_error:
    free(output);
    free(target_identifier);
    free(timeline_value);
+   free(staging);
 
    exit(0);
 
 error:
+
+   if (staging != NULL)
+   {
+      pgmoneta_storage_remote_unstage(nodes, &staging);
+   }
 
    pgmoneta_management_response_error_with_nodes(ssl, client_fd, config->common.servers[server].name,
                                                  ec != -1 ? ec : MANAGEMENT_ERROR_RESTORE_ERROR, en != NULL ? en : NAME,
@@ -873,6 +899,7 @@ pgmoneta_restore_backup(struct art* nodes)
    struct deque* labels = NULL;
    int server = 0;
    char* label = NULL;
+   const char* staged_root = NULL;
 
 #ifdef DEBUG
    pgmoneta_dump_art(nodes);
@@ -890,6 +917,7 @@ pgmoneta_restore_backup(struct art* nodes)
    backup = (struct backup*)pgmoneta_art_search(nodes, NODE_BACKUP);
    server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
    label = (char*)pgmoneta_art_search(nodes, NODE_LABEL);
+   staged_root = (const char*)pgmoneta_art_search(nodes, NODE_STAGED_ROOT);
 
    if (position != NULL && strlen(position) > 0)
    {
@@ -977,7 +1005,7 @@ pgmoneta_restore_backup(struct art* nodes)
    }
 
    /* a damaged backup, or one it is built on, is refused instead of restored as it is */
-   if (pgmoneta_verify_sha512_chain(server, label, true,
+   if (pgmoneta_verify_sha512_chain(server, staged_root, label, true,
                                     pgmoneta_art_contains_key(nodes, NODE_STAGED) && (bool)pgmoneta_art_search(nodes, NODE_STAGED),
                                     NULL))
    {
@@ -992,7 +1020,7 @@ pgmoneta_restore_backup(struct art* nodes)
    }
    else if (backup->type == TYPE_INCREMENTAL)
    {
-      if (construct_backup_label_chain(server, label, NULL, false, &labels))
+      if (construct_backup_label_chain(server, staged_root, label, NULL, false, &labels))
       {
          return RESTORE_MISSING_LABEL;
       }
@@ -1047,7 +1075,7 @@ pgmoneta_combine_backups(int server, char* label, char* base, char* input_dir, c
    char otblspc_dir[MAX_PATH];
    char manifest_path[MAX_PATH];
    char* oldest_label = NULL;
-   char* server_dir = NULL;
+   const char* staged_root = NULL;
    int number_of_workers = 0;
    struct workers* workers = NULL;
    struct art* backups = NULL;
@@ -1077,8 +1105,9 @@ pgmoneta_combine_backups(int server, char* label, char* base, char* input_dir, c
    }
 
    config = (struct main_configuration*)shmem;
+   staged_root = nodes != NULL ? (const char*)pgmoneta_art_search(nodes, NODE_STAGED_ROOT) : NULL;
 
-   if (pgmoneta_read_backup_page_layout(server, label, &block_size, &relseg_size))
+   if (pgmoneta_read_backup_page_layout(server, staged_root, label, &block_size, &relseg_size))
    {
       pgmoneta_log_error("Unable to read database page layout for backup %s", label);
       goto error;
@@ -1092,14 +1121,12 @@ pgmoneta_combine_backups(int server, char* label, char* base, char* input_dir, c
 
    pgmoneta_deque_iterator_create(prior_labels, &iter);
    pgmoneta_art_create(&backups);
-   server_dir = pgmoneta_get_server_backup(server);
    while (pgmoneta_deque_iterator_next(iter))
    {
       struct backup* b = NULL;
       char* l = NULL;
       l = (char*)pgmoneta_value_data(iter->value);
-      pgmoneta_load_info(server_dir, l, &b);
-      if (b == NULL)
+      if (pgmoneta_storage_remote_load_backup_info(server, staged_root, l, &b))
       {
          pgmoneta_log_error("Unable to find backup %s", l);
          goto error;
@@ -1135,7 +1162,7 @@ pgmoneta_combine_backups(int server, char* label, char* base, char* input_dir, c
    create_workspace_directories(server, prior_labels, NULL);
 
    // round 1 for base data directory
-   if (combine_backups_recursive(0, server, label, input_dir, output_dir, NULL, prior_labels, backups, files, block_size, relseg_size, incremental, !combine_as_is, workers))
+   if (combine_backups_recursive(0, server, label, staged_root, input_dir, output_dir, NULL, prior_labels, backups, files, block_size, relseg_size, incremental, !combine_as_is, workers))
    {
       goto error;
    }
@@ -1191,7 +1218,7 @@ pgmoneta_combine_backups(int server, char* label, char* base, char* input_dir, c
          goto error;
       }
 
-      if (combine_backups_recursive(tsoid, server, label, itblspc_dir, full_tablespace_path, NULL, prior_labels, backups, files, block_size, relseg_size, incremental, !combine_as_is, workers))
+      if (combine_backups_recursive(tsoid, server, label, staged_root, itblspc_dir, full_tablespace_path, NULL, prior_labels, backups, files, block_size, relseg_size, incremental, !combine_as_is, workers))
       {
          goto error;
       }
@@ -1208,7 +1235,7 @@ pgmoneta_combine_backups(int server, char* label, char* base, char* input_dir, c
    if (incremental)
    {
       oldest_label = (char*)pgmoneta_deque_peek_last(prior_labels, NULL);
-      if (write_backup_label_incremental(server, oldest_label, input_dir, output_dir))
+      if (write_backup_label_incremental(server, staged_root, oldest_label, input_dir, output_dir))
       {
          goto error;
       }
@@ -1230,14 +1257,12 @@ pgmoneta_combine_backups(int server, char* label, char* base, char* input_dir, c
    pgmoneta_workers_destroy(workers);
    pgmoneta_art_destroy(backups);
    pgmoneta_deque_iterator_destroy(iter);
-   free(server_dir);
    return 0;
 
 error:
    pgmoneta_workers_destroy(workers);
    pgmoneta_art_destroy(backups);
    pgmoneta_deque_iterator_destroy(iter);
-   free(server_dir);
    return 1;
 }
 
@@ -1254,6 +1279,8 @@ pgmoneta_rollup_backups(int server, char* newest_label, char* oldest_label)
    char* tmp_backup_root = NULL;
    char* tmp_backup_label = NULL;
    char* backup_dir = NULL;
+   char* staging = NULL;
+   char* orig_backup_data = NULL;
    char backup_info_path[MAX_PATH];
    char tmp_backup_info_path[MAX_PATH];
    struct workflow* workflow = NULL;
@@ -1285,7 +1312,7 @@ pgmoneta_rollup_backups(int server, char* newest_label, char* oldest_label)
       goto error;
    }
 
-   if (construct_backup_label_chain(server, newest_label, oldest_label, false, &labels))
+   if (construct_backup_label_chain(server, NULL, newest_label, oldest_label, false, &labels))
    {
       pgmoneta_log_error("Unable to construct chain from backup %s to backup %s", newest_label, oldest_label);
       goto error;
@@ -1303,6 +1330,11 @@ pgmoneta_rollup_backups(int server, char* newest_label, char* oldest_label)
    pgmoneta_art_insert(nodes, USER_DIRECTORY, (uintptr_t)tmp_backup_root, ValueString);
    pgmoneta_art_insert(nodes, NODE_INCREMENTAL_COMBINE, (uintptr_t)incremental, ValueBool);
    pgmoneta_art_insert(nodes, NODE_COMBINE_AS_IS, (uintptr_t)true, ValueBool);
+   if (pgmoneta_storage_remote_stage_backup(server, newest_backup, nodes, &staging))
+   {
+      pgmoneta_log_error("Unable to stage remote chain for rollup of %s", newest_label);
+      goto error;
+   }
    if (restore_backup_incremental(nodes))
    {
       pgmoneta_log_error("Unable to roll up backups from %s to %s", oldest_label, newest_label);
@@ -1345,6 +1377,25 @@ pgmoneta_rollup_backups(int server, char* newest_label, char* oldest_label)
       goto error;
    }
 
+   if (staging != NULL)
+   {
+      orig_backup_data = pgmoneta_get_server_backup_identifier_data(server, newest_label);
+
+      pgmoneta_storage_remote_unstage(nodes, &staging);
+
+      if (orig_backup_data == NULL ||
+          pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)tmp_backup_dir, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_BACKUP_BASE, (uintptr_t)backup_dir, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_BACKUP_DATA, (uintptr_t)orig_backup_data, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_STAGED, false, ValueBool))
+      {
+         free(orig_backup_data);
+         goto error;
+      }
+
+      free(orig_backup_data);
+   }
+
    workflow = pgmoneta_workflow_create(WORKFLOW_TYPE_POST_ROLLUP, tmp_backup);
 
    pgmoneta_progress_setup(server, workflow, nodes, WORKFLOW_TYPE_POST_ROLLUP);
@@ -1369,6 +1420,7 @@ pgmoneta_rollup_backups(int server, char* newest_label, char* oldest_label)
    return 0;
 
 error:
+   pgmoneta_storage_remote_unstage(nodes, &staging);
    if (pgmoneta_is_progress_enabled(server))
    {
       pgmoneta_progress_teardown(server);
@@ -1395,6 +1447,7 @@ pgmoneta_extract_incremental_backup(int server, char* label, char** root, char**
    struct deque* labels = NULL;
    char* backup_root = NULL;
    char* backup_base = NULL;
+   char* staging = NULL;
    char backup_info_path[MAX_PATH];
    char tmp_backup_info_path[MAX_PATH];
 
@@ -1413,7 +1466,7 @@ pgmoneta_extract_incremental_backup(int server, char* label, char** root, char**
       goto error;
    }
 
-   if (construct_backup_label_chain(server, label, NULL, false, &labels))
+   if (construct_backup_label_chain(server, NULL, label, NULL, false, &labels))
    {
       pgmoneta_log_error("Unable to construct chain from backup %s", label);
       goto error;
@@ -1429,11 +1482,18 @@ pgmoneta_extract_incremental_backup(int server, char* label, char** root, char**
    pgmoneta_art_insert(nodes, USER_DIRECTORY, (uintptr_t)backup_root, ValueString);
    pgmoneta_art_insert(nodes, NODE_INCREMENTAL_COMBINE, (uintptr_t)false, ValueBool);
    pgmoneta_art_insert(nodes, NODE_COMBINE_AS_IS, (uintptr_t)false, ValueBool);
+   if (pgmoneta_storage_remote_stage_backup(server, backup, nodes, &staging))
+   {
+      pgmoneta_log_error("Unable to stage remote chain for backup %s", label);
+      goto error;
+   }
    if (restore_backup_incremental(nodes))
    {
       pgmoneta_log_error("Unable to extract backup %s", label);
       goto error;
    }
+
+   pgmoneta_storage_remote_unstage(nodes, &staging);
 
 #ifdef DEBUG
    assert(pgmoneta_art_contains_key(nodes, NODE_TARGET_BASE));
@@ -1446,6 +1506,7 @@ pgmoneta_extract_incremental_backup(int server, char* label, char** root, char**
    return 0;
 
 error:
+   pgmoneta_storage_remote_unstage(nodes, &staging);
    if (backup_root != NULL && pgmoneta_exists(backup_root))
    {
       pgmoneta_delete_directory(backup_root);
@@ -1735,6 +1796,7 @@ static int
 combine_backups_recursive(uint32_t tsoid,
                           int server,
                           char* label,
+                          const char* staged_root,
                           char* input_dir,
                           char* output_dir,
                           char* relative_dir,
@@ -1851,7 +1913,7 @@ combine_backups_recursive(uint32_t tsoid,
          create_workspace_directory(server, label, new_relative_prefix);
          create_workspace_directories(server, prior_labels, new_relative_prefix);
 
-         if (combine_backups_recursive(tsoid, server, label, input_dir, output_dir, new_relative_dir, prior_labels, backups, files, block_size, relseg_size, incremental, exclude, workers))
+         if (combine_backups_recursive(tsoid, server, label, staged_root, input_dir, output_dir, new_relative_dir, prior_labels, backups, files, block_size, relseg_size, incremental, exclude, workers))
          {
             goto error;
          }
@@ -1890,6 +1952,7 @@ combine_backups_recursive(uint32_t tsoid,
             {
                create_reconstruct_backup_file_input(server,
                                                     label,
+                                                    staged_root,
                                                     ofulldir,
                                                     relative_prefix,
                                                     entry->d_name + INCREMENTAL_PREFIX_LENGTH,
@@ -1917,6 +1980,7 @@ combine_backups_recursive(uint32_t tsoid,
          {
             if (reconstruct_backup_file(server,
                                         label,
+                                        staged_root,
                                         ofulldir,
                                         relative_prefix,
                                         entry->d_name + INCREMENTAL_PREFIX_LENGTH,
@@ -1940,7 +2004,7 @@ combine_backups_recursive(uint32_t tsoid,
             struct build_backup_file_input* wi = NULL;
             if (pgmoneta_workers_outcome_ok(workers))
             {
-               create_copy_backup_file_input(server, label, ofulldir, relative_prefix, entry->d_name, exclude, workers, &wi);
+               create_copy_backup_file_input(server, label, staged_root, ofulldir, relative_prefix, entry->d_name, exclude, workers, &wi);
                if (wi == NULL)
                {
                   goto error;
@@ -1955,7 +2019,7 @@ combine_backups_recursive(uint32_t tsoid,
          }
          else
          {
-            if (copy_backup_file(server, label, ofulldir, relative_prefix, entry->d_name, exclude, NULL))
+            if (copy_backup_file(server, label, staged_root, ofulldir, relative_prefix, entry->d_name, exclude, NULL))
             {
                pgmoneta_log_error("unable to copy file %s%s", relative_prefix, entry->d_name);
                goto error;
@@ -1981,6 +2045,7 @@ error:
 static int
 reconstruct_backup_file(int server,
                         char* label,
+                        const char* staged_root,
                         char* output_dir,
                         char* relative_dir,
                         char* bare_file_name,
@@ -2034,7 +2099,7 @@ reconstruct_backup_file(int server,
    pgmoneta_snprintf(incr_file_name, MAX_PATH, "%s%s", INCREMENTAL_PREFIX, base_file_name);
    // handle the latest file specially, it is the only file that can only be incremental
    bck = (struct backup*)pgmoneta_art_search(backups, label);
-   if (pgmoneta_incremental_rfile_initialize(server, label, relative_dir, incr_file_name, bck->encryption, bck->compression, block_size, relseg_size, failures, &latest_source))
+   if (pgmoneta_incremental_rfile_initialize(server, staged_root, label, relative_dir, incr_file_name, bck->encryption, bck->compression, block_size, relseg_size, failures, &latest_source))
    {
       goto error;
    }
@@ -2100,9 +2165,9 @@ reconstruct_backup_file(int server,
       // 2. final base name (with compression/encryption suffix, no incremental prefix)
       // 3. base incr name (without compression/encryption suffix, with incremental prefix)
       // 4. final incr name (with compression/encryption suffix, and incremental prefix)
-      if (pgmoneta_rfile_create(server, prior_label, relative_dir, base_file_name, bck->encryption, bck->compression, NULL, &rf))
+      if (pgmoneta_rfile_create(server, staged_root, prior_label, relative_dir, base_file_name, bck->encryption, bck->compression, NULL, &rf))
       {
-         if (pgmoneta_incremental_rfile_initialize(server, prior_label, relative_dir, incr_file_name, bck->encryption, bck->compression, block_size, relseg_size, NULL, &rf))
+         if (pgmoneta_incremental_rfile_initialize(server, staged_root, prior_label, relative_dir, incr_file_name, bck->encryption, bck->compression, block_size, relseg_size, NULL, &rf))
          {
             pgmoneta_log_error("reconstruct: unable to find file %s%s in prior backup %s", relative_dir, base_file_name, prior_label);
             pgmoneta_record_failure(failures, "reconstruct: %s%s missing from prior backup %s", relative_dir, base_file_name, prior_label);
@@ -2248,6 +2313,7 @@ error:
 static int
 copy_backup_file(int server,
                  char* label,
+                 const char* staged_root,
                  char* output_dir,
                  char* relative_dir,
                  char* file_name,
@@ -2273,7 +2339,7 @@ copy_backup_file(int server,
    // copy the full file from input dir to output dir
    // extract before copy
    pgmoneta_snprintf(manifest_path, MAX_PATH_CONCAT, "%s%s", relative_dir, file_name);
-   if (pgmoneta_extract_backup_file(server, label, manifest_path, failures, &extracted_file_path))
+   if (pgmoneta_extract_backup_file(server, staged_root, label, manifest_path, failures, &extracted_file_path))
    {
       goto error;
    }
@@ -2640,15 +2706,17 @@ error:
 }
 
 static int
-write_backup_label_incremental(int server, char* oldest_label, char* from_dir, char* to_dir)
+write_backup_label_incremental(int server, const char* staged_root, char* oldest_label, char* from_dir, char* to_dir)
 {
    char* path = NULL;
    char buf[MISC_LENGTH];
    char lsn_entry[MISC_LENGTH];
    char tli_entry[MISC_LENGTH];
    FILE* fp = NULL;
-   path = pgmoneta_get_server_backup_identifier_data(server, oldest_label);
-   path = pgmoneta_append(path, "backup_label");
+   if (pgmoneta_storage_remote_resolve_backup_path(server, staged_root, oldest_label, "data/backup_label", NULL, &path))
+   {
+      goto error;
+   }
    fp = fopen(path, "r");
    if (fp == NULL)
    {
@@ -2957,7 +3025,14 @@ restore_backup_incremental(struct art* nodes)
       pgmoneta_snprintf(target_base_combine, MAX_PATH_CONCAT, "%s/data", directory);
    }
 
-   manifest_path = pgmoneta_get_server_backup_identifier_data(server, backup->label);
+   if (pgmoneta_art_contains_key(nodes, NODE_BACKUP_DATA))
+   {
+      manifest_path = pgmoneta_append(NULL, (char*)pgmoneta_art_search(nodes, NODE_BACKUP_DATA));
+   }
+   else
+   {
+      manifest_path = pgmoneta_get_server_backup_identifier_data(server, backup->label);
+   }
    manifest_path = pgmoneta_append(manifest_path, "backup_manifest");
    // read the manifest for later usage
    if (pgmoneta_json_read_file(manifest_path, &manifest))
@@ -2979,7 +3054,19 @@ restore_backup_incremental(struct art* nodes)
    required_space =
       backup->restore_size + (pgmoneta_get_number_of_workers(server) * backup->biggest_file_size);
 
-   backup_wal_dir = pgmoneta_get_server_backup_identifier_data_wal(server, backup->label);
+   if (pgmoneta_art_contains_key(nodes, NODE_BACKUP_DATA))
+   {
+      backup_wal_dir = pgmoneta_append(NULL, (char*)pgmoneta_art_search(nodes, NODE_BACKUP_DATA));
+      if (!pgmoneta_ends_with(backup_wal_dir, "/"))
+      {
+         backup_wal_dir = pgmoneta_append_char(backup_wal_dir, '/');
+      }
+      backup_wal_dir = pgmoneta_append(backup_wal_dir, "pg_wal/");
+   }
+   else
+   {
+      backup_wal_dir = pgmoneta_get_server_backup_identifier_data_wal(server, backup->label);
+   }
    required_space += pgmoneta_directory_size(backup_wal_dir);
    free(backup_wal_dir);
 
@@ -3224,10 +3311,9 @@ cleanup_workspaces(int server, struct deque* labels)
 }
 
 static int
-construct_backup_label_chain(int server, char* newest_label, char* oldest_label, bool inclusive, struct deque** labels)
+construct_backup_label_chain(int server, const char* staged_root, char* newest_label, char* oldest_label, bool inclusive, struct deque** labels)
 {
    struct backup* bck = NULL;
-   char* server_dir = NULL;
    char label[MISC_LENGTH];
    struct deque* l = NULL;
 
@@ -3237,11 +3323,9 @@ construct_backup_label_chain(int server, char* newest_label, char* oldest_label,
       goto error;
    }
 
-   server_dir = pgmoneta_get_server_backup(server);
    pgmoneta_deque_create(false, &l);
 
-   pgmoneta_load_info(server_dir, newest_label, &bck);
-   if (bck == NULL)
+   if (pgmoneta_storage_remote_load_backup_info(server, staged_root, newest_label, &bck))
    {
       pgmoneta_log_error("Unable to find backup %s", newest_label);
       goto error;
@@ -3267,9 +3351,7 @@ construct_backup_label_chain(int server, char* newest_label, char* oldest_label,
          free(bck);
          bck = NULL;
 
-         pgmoneta_load_info(server_dir, label, &bck);
-
-         if (bck == NULL)
+         if (pgmoneta_storage_remote_load_backup_info(server, staged_root, label, &bck))
          {
             pgmoneta_log_error("Unable to find backup %s", label);
             goto error;
@@ -3287,9 +3369,7 @@ construct_backup_label_chain(int server, char* newest_label, char* oldest_label,
          free(bck);
          bck = NULL;
 
-         pgmoneta_load_info(server_dir, label, &bck);
-
-         if (bck == NULL)
+         if (pgmoneta_storage_remote_load_backup_info(server, staged_root, label, &bck))
          {
             pgmoneta_log_error("Unable to find backup %s", label);
             goto error;
@@ -3302,12 +3382,10 @@ construct_backup_label_chain(int server, char* newest_label, char* oldest_label,
    *labels = l;
 
    free(bck);
-   free(server_dir);
    return 0;
 
 error:
    free(bck);
-   free(server_dir);
    pgmoneta_deque_destroy(l);
    return 1;
 }
@@ -3352,6 +3430,7 @@ do_reconstruct_backup_file(struct worker_common* wc)
 
    if (reconstruct_backup_file(input->server,
                                input->label,
+                               input->staged_root[0] != '\0' ? input->staged_root : NULL,
                                input->output_dir,
                                input->relative_dir,
                                input->file_name,
@@ -3385,6 +3464,7 @@ do_copy_backup_file(struct worker_common* wc)
 
    if (copy_backup_file(input->server,
                         input->label,
+                        input->staged_root[0] != '\0' ? input->staged_root : NULL,
                         input->output_dir,
                         input->relative_dir,
                         input->file_name,
@@ -3407,6 +3487,7 @@ error:
 static void
 create_reconstruct_backup_file_input(int server,
                                      char* label,
+                                     const char* staged_root,
                                      char* output_dir,
                                      char* relative_dir,
                                      char* bare_file_name,
@@ -3436,6 +3517,10 @@ create_reconstruct_backup_file_input(int server,
    memcpy(input->output_dir, output_dir, strlen(output_dir));
    memcpy(input->relative_dir, relative_dir, strlen(relative_dir));
    memcpy(input->file_name, bare_file_name, strlen(bare_file_name));
+   if (staged_root != NULL)
+   {
+      pgmoneta_snprintf(input->staged_root, sizeof(input->staged_root), "%s", staged_root);
+   }
    input->prior_labels = prior_labels;
    input->backups = backups;
    input->incremental = incremental;
@@ -3447,6 +3532,7 @@ static void
 create_copy_backup_file_input(
    int server,
    char* label,
+   const char* staged_root,
    char* output_dir,
    char* relative_dir,
    char* file_name,
@@ -3469,6 +3555,10 @@ create_copy_backup_file_input(
    memcpy(input->output_dir, output_dir, strlen(output_dir));
    memcpy(input->relative_dir, relative_dir, strlen(relative_dir));
    memcpy(input->file_name, file_name, strlen(file_name));
+   if (staged_root != NULL)
+   {
+      pgmoneta_snprintf(input->staged_root, sizeof(input->staged_root), "%s", staged_root);
+   }
    input->exclude = exclude;
    *wi = input;
 }

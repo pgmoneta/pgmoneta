@@ -199,3 +199,159 @@ MCTF_INTEGRATION_TEST(test_remote_second_backup_succeeds)
 cleanup:
    MCTF_FINISH();
 }
+
+/* Standard restore must stage remote-only backup data automatically. */
+MCTF_INTEGRATION_TEST(test_remote_standard_restore_recovers_data)
+{
+   char target[MAX_PATH] = {0};
+   char pg_version[MAX_PATH];
+   char args[2 * MAX_PATH];
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+   MCTF_ASSERT(shared_label[0] != '\0', cleanup, "no backup label available");
+
+   pgmoneta_snprintf(target, sizeof(target), "%s/restore_remote_standard", mctf_se_run_dir());
+   MCTF_ASSERT(mctf_sh(NULL, "rm -rf %s && mkdir -p %s", target, target) == 0,
+               cleanup, "could not prepare restore target directory");
+
+   pgmoneta_snprintf(args, sizeof(args), "restore primary %s %s", shared_label, target);
+   MCTF_ASSERT(mctf_se_cli(args, NULL) == 0, cleanup,
+               "standard restore command failed for remote-only backup %s", shared_label);
+
+   pgmoneta_snprintf(pg_version, sizeof(pg_version), "%s/primary-%s/PG_VERSION", target, shared_label);
+   MCTF_ASSERT(pgmoneta_exists(pg_version), cleanup,
+               "standard restore did not stage and restore PG_VERSION");
+
+   MCTF_ASSERT(mctf_sh(NULL, "! ls -A %s/workspace | grep -q '^\\.tmp_primary_'", mctf_se_run_dir()) == 0,
+               cleanup, "standard restore left its staging directory in the workspace");
+
+cleanup:
+   if (target[0] != '\0' && pgmoneta_exists(target))
+   {
+      pgmoneta_delete_directory(target);
+   }
+   MCTF_FINISH();
+}
+
+/* Archive must stage remote-only backup data automatically and clean up. */
+MCTF_INTEGRATION_TEST(test_remote_archive_recovers_backup)
+{
+   char args[2 * MAX_PATH];
+   char path[MAX_PATH] = {0};
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+   MCTF_ASSERT(shared_label[0] != '\0', cleanup, "no backup label available");
+
+   pgmoneta_snprintf(args, sizeof(args), "archive primary %s %s", shared_label, TEST_RESTORE_DIR);
+   MCTF_ASSERT(mctf_se_cli(args, NULL) == 0, cleanup,
+               "archive command failed for remote-only backup %s", shared_label);
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/archive-primary-%s.tar.zstd", TEST_RESTORE_DIR, shared_label);
+   MCTF_ASSERT(pgmoneta_exists(path), cleanup, "archive file was not created for remote-only backup");
+
+   MCTF_ASSERT(mctf_sh(NULL, "! ls -A %s/workspace | grep -q '^\\.tmp_primary_'", mctf_se_run_dir()) == 0,
+               cleanup, "archive left its staging directory in the workspace");
+
+cleanup:
+   if (path[0] != '\0' && pgmoneta_exists(path))
+   {
+      pgmoneta_delete_file(path, NULL);
+   }
+   MCTF_FINISH();
+}
+
+/* Verify must stage remote-only backup data automatically and clean up. */
+MCTF_INTEGRATION_TEST(test_remote_verify_succeeds)
+{
+   char target[MAX_PATH] = {0};
+   char args[2 * MAX_PATH];
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+   MCTF_ASSERT(shared_label[0] != '\0', cleanup, "no backup label available");
+
+   pgmoneta_snprintf(target, sizeof(target), "%s/verify_remote", mctf_se_run_dir());
+   MCTF_ASSERT(mctf_sh(NULL, "rm -rf %s && mkdir -p %s", target, target) == 0,
+               cleanup, "could not prepare verify target directory");
+
+   pgmoneta_snprintf(args, sizeof(args), "verify primary %s %s", shared_label, target);
+   MCTF_ASSERT(mctf_se_cli(args, NULL) == 0, cleanup,
+               "verify command failed for remote-only backup %s", shared_label);
+
+   MCTF_ASSERT(mctf_sh(NULL, "! ls -A %s/workspace | grep -q '^\\.tmp_primary_'", mctf_se_run_dir()) == 0,
+               cleanup, "verify left its staging directory in the workspace");
+
+cleanup:
+   if (target[0] != '\0' && pgmoneta_exists(target))
+   {
+      pgmoneta_delete_directory(target);
+   }
+   MCTF_FINISH();
+}
+
+/* Incremental backup from remote parent, delete parent (rollup + remote delete before upload), and restore child. */
+MCTF_INTEGRATION_TEST(test_remote_incremental_backup_rollup_and_restore)
+{
+   char full_label[256] = {0};
+   char incr_label[256] = {0};
+   char target[MAX_PATH] = {0};
+   char pg_version[MAX_PATH];
+   char args[2 * MAX_PATH];
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   MCTF_ASSERT(mctf_se_backup("primary") == 0, cleanup, "base full backup failed");
+   MCTF_ASSERT(mctf_se_newest_label("primary", full_label, sizeof(full_label)) == MCTF_OK, cleanup,
+               "could not resolve full backup label");
+
+   pgmoneta_snprintf(args, sizeof(args), "backup primary %s", full_label);
+   MCTF_ASSERT(mctf_se_cli(args, NULL) == 0, cleanup,
+               "incremental backup against remote parent %s failed", full_label);
+   MCTF_ASSERT(mctf_se_newest_label("primary", incr_label, sizeof(incr_label)) == MCTF_OK, cleanup,
+               "could not resolve incremental backup label");
+   MCTF_ASSERT(strcmp(incr_label, full_label) > 0, cleanup, "incremental label did not advance");
+
+   MCTF_ASSERT(mctf_sh(NULL, "! ls -A %s/workspace | grep -q '^\\.tmp_'", mctf_se_run_dir()) == 0,
+               cleanup, "incremental backup left staging directory in workspace");
+
+   pgmoneta_snprintf(args, sizeof(args), "delete primary %s", full_label);
+   MCTF_ASSERT(mctf_se_cli(args, NULL) == 0, cleanup,
+               "deleting remote parent %s (rollup) failed", full_label);
+
+   pgmoneta_snprintf(target, sizeof(target), "%s/restore_remote_rollup", mctf_se_run_dir());
+   MCTF_ASSERT(mctf_sh(NULL, "rm -rf %s && mkdir -p %s", target, target) == 0,
+               cleanup, "could not prepare rollup restore target directory");
+
+   pgmoneta_snprintf(args, sizeof(args), "restore primary %s %s", incr_label, target);
+   MCTF_ASSERT(mctf_se_cli(args, NULL) == 0, cleanup,
+               "restore of rolled-up backup %s failed", incr_label);
+
+   pgmoneta_snprintf(pg_version, sizeof(pg_version), "%s/primary-%s/PG_VERSION", target, incr_label);
+   MCTF_ASSERT(pgmoneta_exists(pg_version), cleanup,
+               "rolled-up backup restore did not produce PG_VERSION");
+
+   MCTF_ASSERT(mctf_sh(NULL, "! ls -A %s/workspace | grep -q '^\\.tmp_'", mctf_se_run_dir()) == 0,
+               cleanup, "rollup/restore left staging directory in workspace");
+
+cleanup:
+   if (target[0] != '\0' && pgmoneta_exists(target))
+   {
+      pgmoneta_delete_directory(target);
+   }
+   MCTF_FINISH();
+}

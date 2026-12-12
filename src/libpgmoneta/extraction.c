@@ -32,6 +32,7 @@
 #include <extraction.h>
 #include <files.h>
 #include <logging.h>
+#include <storage.h>
 #include <stream.h>
 #include <tar.h>
 #include <utils.h>
@@ -415,10 +416,13 @@ pgmoneta_extract_file(char* file_path, uint32_t type, bool copy, struct deque* f
 }
 
 int
-pgmoneta_extract_backup_file(int server, char* label, char* relative_file_path, struct deque* failures, char** target_file)
+pgmoneta_extract_backup_file(int server, const char* staged_root, char* label, char* relative_file_path, struct deque* failures, char** target_file)
 {
+   char* rel = NULL;
    char* from = NULL;
    char* to = NULL;
+   char* to_dir = NULL;
+   char* slash = NULL;
 
    if (target_file == NULL || label == NULL || relative_file_path == NULL)
    {
@@ -427,17 +431,11 @@ pgmoneta_extract_backup_file(int server, char* label, char* relative_file_path, 
 
    *target_file = NULL;
 
-   from = pgmoneta_get_server_backup_identifier_data(server, label);
-   if (from == NULL)
+   rel = pgmoneta_format_and_append(NULL, "data/%s", relative_file_path);
+   if (rel == NULL || pgmoneta_storage_remote_resolve_backup_path(server, staged_root, label, rel, NULL, &from))
    {
       goto error;
    }
-
-   if (!pgmoneta_ends_with(from, "/"))
-   {
-      from = pgmoneta_append_char(from, '/');
-   }
-   from = pgmoneta_append(from, relative_file_path);
 
    if (!pgmoneta_exists(from))
    {
@@ -454,6 +452,19 @@ pgmoneta_extract_backup_file(int server, char* label, char* relative_file_path, 
    }
    to = pgmoneta_append(to, relative_file_path);
 
+   to_dir = strdup(to);
+   if (to_dir != NULL)
+   {
+      slash = strrchr(to_dir, '/');
+      if (slash != NULL && slash != to_dir)
+      {
+         *slash = '\0';
+         pgmoneta_mkdir(to_dir);
+      }
+      free(to_dir);
+      to_dir = NULL;
+   }
+
    if (pgmoneta_extract_file(from, 0, true, failures, &to))
    {
       pgmoneta_record_failure(failures, "extract_backup_file: failed to extract %s from label %s", relative_file_path, label);
@@ -461,12 +472,15 @@ pgmoneta_extract_backup_file(int server, char* label, char* relative_file_path, 
    }
 
    *target_file = to;
+   free(rel);
    free(from);
 
    return 0;
 
 error:
+   free(rel);
    free(from);
    free(to);
+   free(to_dir);
    return 1;
 }

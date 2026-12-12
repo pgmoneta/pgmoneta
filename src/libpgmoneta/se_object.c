@@ -42,8 +42,11 @@
 #include <workers.h>
 
 /* system */
+#include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 struct object_transfer_task
 {
@@ -640,6 +643,208 @@ error:
    return 1;
 }
 
+static int
+object_restore_tablespaces(const struct object_storage_ops* ops, struct backup* backup, char* local_root)
+{
+   char pg_tblspc_dir[MAX_PATH];
+   char pg_tblspc_entry[MAX_PATH];
+   char tblspc_dir[MAX_PATH];
+   char rel_target[MAX_PATH];
+   struct stat st;
+
+   if (ops == NULL || backup == NULL || local_root == NULL)
+   {
+      return 1;
+   }
+
+   if (backup->number_of_tablespaces == 0)
+   {
+      return 0;
+   }
+
+   if (pgmoneta_snprintf(pg_tblspc_dir, sizeof(pg_tblspc_dir), "%sdata/pg_tblspc", local_root) <= 0 ||
+       pgmoneta_mkdir(pg_tblspc_dir))
+   {
+      pgmoneta_log_error("%s restore: could not create %s", ops->name, pg_tblspc_dir);
+      return 1;
+   }
+
+   for (uint64_t i = 0; i < backup->number_of_tablespaces; i++)
+   {
+      if (pgmoneta_snprintf(tblspc_dir, sizeof(tblspc_dir), "%s%s", local_root, backup->tablespaces[i]) <= 0 ||
+          pgmoneta_snprintf(pg_tblspc_entry, sizeof(pg_tblspc_entry), "%s/%s", pg_tblspc_dir, backup->tablespaces_oids[i]) <= 0 ||
+          pgmoneta_snprintf(rel_target, sizeof(rel_target), "../../%s/", backup->tablespaces[i]) <= 0)
+      {
+         return 1;
+      }
+
+      if (lstat(pg_tblspc_entry, &st) == 0)
+      {
+         if (S_ISLNK(st.st_mode))
+         {
+            if (pgmoneta_mkdir(tblspc_dir))
+            {
+               pgmoneta_log_error("%s restore: could not create %s", ops->name, tblspc_dir);
+               return 1;
+            }
+            continue;
+         }
+         else if (S_ISDIR(st.st_mode))
+         {
+            if (pgmoneta_exists(tblspc_dir))
+            {
+               pgmoneta_delete_directory(tblspc_dir);
+            }
+            if (rename(pg_tblspc_entry, tblspc_dir) != 0)
+            {
+               pgmoneta_log_error("%s restore: could not move tablespace %s to %s (%s)",
+                                  ops->name, pg_tblspc_entry, tblspc_dir, strerror(errno));
+               return 1;
+            }
+         }
+         else
+         {
+            pgmoneta_delete_file(pg_tblspc_entry, NULL);
+         }
+      }
+
+      if (pgmoneta_mkdir(tblspc_dir))
+      {
+         pgmoneta_log_error("%s restore: could not create %s", ops->name, tblspc_dir);
+         return 1;
+      }
+
+      if (pgmoneta_symlink_at_file(pg_tblspc_entry, rel_target))
+      {
+         pgmoneta_log_error("%s restore: could not symlink %s -> %s", ops->name, pg_tblspc_entry, rel_target);
+         return 1;
+      }
+   }
+
+   return 0;
+}
+
+static int
+object_download_backup_manifest(const struct object_storage_ops* ops, char* root, int server, char* local_root)
+{
+   char* bm_local = NULL;
+   char* bm_dir = NULL;
+   struct http_response* bm_resp = NULL;
+   int rc = 0;
+
+   bm_local = pgmoneta_format_and_append(NULL, "%sdata/backup_manifest", local_root);
+   if (bm_local == NULL || pgmoneta_exists(bm_local))
+   {
+      goto done;
+   }
+
+   if (ops->get_object(server, root, "data/backup_manifest", &bm_resp) == 0 &&
+       bm_resp != NULL && bm_resp->status_code == 200)
+   {
+      bm_dir = pgmoneta_format_and_append(NULL, "%sdata", local_root);
+      if (bm_dir != NULL)
+      {
+         pgmoneta_mkdir(bm_dir);
+      }
+      if (pgmoneta_append_file_chunk(bm_local, bm_resp->payload.data, bm_resp->payload.data_size, 0))
+      {
+         rc = 1;
+      }
+   }
+
+done:
+   pgmoneta_http_response_destroy(bm_resp);
+   free(bm_dir);
+   free(bm_local);
+   return rc;
+}
+
+bool
+pgmoneta_object_has_backup_manifest(char* local_root)
+{
+   char* bm_path = NULL;
+   bool result = false;
+
+   if (local_root == NULL)
+   {
+      return false;
+   }
+
+   bm_path = pgmoneta_format_and_append(NULL,
+                                        pgmoneta_ends_with(local_root, "/") ? "%sdata/backup_manifest" : "%s/data/backup_manifest",
+                                        local_root);
+
+   if (bm_path != NULL && pgmoneta_exists(bm_path))
+   {
+      result = true;
+   }
+
+   free(bm_path);
+   return result;
+}
+
+int
+pgmoneta_object_download_file(const struct object_storage_ops* ops, char* root, int server,
+                              char* relative_path, char* local_path)
+{
+   char* local_copy = NULL;
+   char* slash = NULL;
+   struct http_response* response = NULL;
+   int rc = 1;
+
+   if (ops == NULL || ops->get_object == NULL || root == NULL || relative_path == NULL || local_path == NULL)
+   {
+      return 1;
+   }
+
+   if (ops->get_object(server, root, relative_path, &response))
+   {
+      goto cleanup;
+   }
+
+   if (response == NULL || response->status_code != 200)
+   {
+      pgmoneta_log_error("%s download file: %s returned status %d",
+                         ops->name, relative_path,
+                         response != NULL ? response->status_code : -1);
+      goto cleanup;
+   }
+
+   local_copy = strdup(local_path);
+   if (local_copy == NULL)
+   {
+      goto cleanup;
+   }
+   slash = strrchr(local_copy, '/');
+   if (slash != NULL && slash != local_copy)
+   {
+      *slash = '\0';
+      if (pgmoneta_mkdir(local_copy))
+      {
+         pgmoneta_log_error("%s download file: could not create parent directory %s", ops->name, local_copy);
+         goto cleanup;
+      }
+   }
+
+   if (pgmoneta_exists(local_path))
+   {
+      pgmoneta_delete_file(local_path, NULL);
+   }
+
+   if (pgmoneta_append_file_chunk(local_path, response->payload.data, response->payload.data_size, 0))
+   {
+      pgmoneta_log_error("%s download file: failed to write %s", ops->name, local_path);
+      goto cleanup;
+   }
+
+   rc = 0;
+
+cleanup:
+   pgmoneta_http_response_destroy(response);
+   free(local_copy);
+   return rc;
+}
+
 int
 pgmoneta_object_download(const struct object_storage_ops* ops, char* root, int server, char* label, char* local_root)
 {
@@ -680,13 +885,6 @@ pgmoneta_object_download(const struct object_storage_ops* ops, char* root, int s
       goto error;
    }
 
-   if (backup->type == TYPE_INCREMENTAL)
-   {
-      pgmoneta_log_error("%s restore: %s/%s is an incremental backup, which can not be restored from object storage",
-                         ops->name, config->common.servers[server].name, label);
-      goto error;
-   }
-
    pgmoneta_log_debug("%s restore: compression=%d encryption=%d", ops->name, backup->compression, backup->encryption);
 
    if (pgmoneta_object_download_files(ops, root, local_root, server, backup->compression, backup->encryption))
@@ -696,6 +894,16 @@ pgmoneta_object_download(const struct object_storage_ops* ops, char* root, int s
 
    /* directory rows are excluded from the file list, so recreate them here */
    if (pgmoneta_object_restore_directories(ops, local_root))
+   {
+      goto error;
+   }
+
+   if (object_restore_tablespaces(ops, backup, local_root))
+   {
+      goto error;
+   }
+
+   if (object_download_backup_manifest(ops, root, server, local_root))
    {
       goto error;
    }

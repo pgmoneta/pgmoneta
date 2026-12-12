@@ -110,6 +110,12 @@ pgmoneta-cli s3 restore primary 20260316000957 /tmp
 ```
 
 This stages the backup files from S3 in a temporary directory in the workspace, verifies `backup.info` integrity via SHA512, restores the backup into the requested target directory, and removes the staging directory afterwards. Only full backups can be restored this way.
+
+### Automatic staging of pruned backups
+
+When a backup remains in configured remote storage but its local `data/` directory has been removed, pgmoneta can stage the backup into a temporary workspace directory for operations that need the files. This includes restore, archive, verification, and rollup. Incremental backups require their parent chain to be available from remote storage as well. The temporary files are removed when the operation finishes, including error paths.
+
+Staging uses the first configured remote storage engine that supports downloading the backup. The backup metadata must still be present in the local catalog or be included in the staged backup. Object storage staging also retrieves the backup manifest and referenced tablespace files when needed.
 ```
 pgmoneta-cli restore primary 20260316000957 current /tmp
 ```

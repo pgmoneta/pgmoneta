@@ -164,6 +164,87 @@ int
 pgmoneta_storage_remote_download(int server, int engine_flag, char* label, char** root);
 
 /**
+ * Stage a backup chain from the first configured remote storage engine that supports downloads
+ * @param server The server index
+ * @param backup The backup metadata
+ * @param nodes The workflow nodes (updated with staged paths and NODE_STAGED_ROOT)
+ * @param staging Output staging root (unstaged and freed by caller), or NULL if local data is present
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_stage_backup(int server, struct backup* backup, struct art* nodes, char** staging);
+
+/**
+ * Download a backup from a specific remote storage engine into an existing staging root directory
+ * @param server The server index
+ * @param engine_flag The storage engine flag (e.g. STORAGE_ENGINE_AZURE)
+ * @param label The backup label
+ * @param staging_root The pre-created staging root directory (ending with '/')
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_download_into(int server, int engine_flag, char* label, const char* staging_root);
+
+/**
+ * Download a single relative file for a backup from configured remote storage
+ * @param server The server index
+ * @param label The backup label
+ * @param relative_path The path relative to the backup directory (e.g. "data/backup_label")
+ * @param local_path The destination path on local disk
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_download_file(int server, char* label, char* relative_path, char* local_path);
+
+/**
+ * Ensure a relative file for a backup is available locally, staging it into a temporary
+ * workspace directory from remote storage when absent from local disk
+ * @param server The server index
+ * @param label The backup label
+ * @param relative_path The path relative to the backup directory (e.g. "data/backup_label")
+ * @param local_path The expected path in the local catalog
+ * @param staged_dir Output temporary staging directory ending with '/' (delete/free by caller), or NULL
+ * @param staged_path Output path to use (either copy of local_path or file inside staged_dir)
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_stage_file(int server, char* label, char* relative_path, char* local_path,
+                                   char** staged_dir, char** staged_path);
+
+/**
+ * Load backup metadata from the local catalog, falling back to staged_root if needed
+ * @param server The server index
+ * @param staged_root Optional staging root directory, or NULL
+ * @param label The backup label
+ * @param backup Output backup struct
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_load_backup_info(int server, const char* staged_root, char* label, struct backup** backup);
+
+/**
+ * Resolve a path under a backup directory in the local catalog, falling back to staged_root if missing
+ * @param server The server index
+ * @param staged_root Optional staging root directory, or NULL
+ * @param label The backup label
+ * @param relative_path Path relative to the backup directory (e.g. "backup.sha512" or "data/pg_control")
+ * @param root Optional output backup directory (<base>/<label>/)
+ * @param path Output full file path (<base>/<label>/<relative_path>)
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_resolve_backup_path(int server, const char* staged_root, char* label,
+                                            const char* relative_path, char** root, char** path);
+
+/**
+ * Tear down a remote staging directory and clear NODE_STAGED_ROOT from nodes
+ * @param nodes Workflow nodes containing NODE_STAGED_ROOT (may be NULL)
+ * @param staging Pointer to staging path pointer (deleted, freed, set to NULL)
+ */
+void
+pgmoneta_storage_remote_unstage(struct art* nodes, char** staging);
+
+/**
  * Remove a backup from the remote storage engines
  * @param server The server index
  * @param label The backup label

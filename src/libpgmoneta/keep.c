@@ -173,7 +173,7 @@ keep(char* prefix, SSL* ssl, int client_fd, int srv, bool k, uint8_t compression
          bck = (struct backup*)malloc(sizeof(struct backup));
          memcpy(bck, backups[backup_index], sizeof(struct backup));
 
-         while (!pgmoneta_get_backup_parent(srv, bck, &temp_bck))
+         while (!pgmoneta_get_backup_parent(srv, NULL, bck, &temp_bck))
          {
             free(bck);
             bck = temp_bck;

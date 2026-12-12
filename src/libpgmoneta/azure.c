@@ -123,7 +123,8 @@ pgmoneta_restore_azure_objects(int client_fd, int server, char* label, uint8_t c
       goto error;
    }
 
-   if (pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)staging, ValueString))
+   if (pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)staging, ValueString) ||
+       pgmoneta_art_insert(nodes, NODE_STAGED_ROOT, (uintptr_t)staging, ValueString))
    {
       ec = MANAGEMENT_ERROR_RESTORE_AZURE_ERROR;
       goto error;
@@ -135,6 +136,64 @@ pgmoneta_restore_azure_objects(int client_fd, int server, char* label, uint8_t c
       pgmoneta_log_error("Azure restore: could not load workflow nodes for %s/%s",
                          config->common.servers[server].name, label);
       goto error;
+   }
+
+   if (backup != NULL && backup->type == TYPE_INCREMENTAL)
+   {
+      struct backup* curr = backup;
+      struct backup* owned = NULL;
+      int depth = 0;
+
+      while (curr != NULL && curr->type == TYPE_INCREMENTAL)
+      {
+         char* anc_label = curr->parent_label;
+         struct backup* parent = NULL;
+
+         if (depth >= 256)
+         {
+            pgmoneta_log_error("Azure restore: incremental chain exceeded maximum depth for %s/%s",
+                               config->common.servers[server].name, label);
+            free(owned);
+            owned = NULL;
+            ec = MANAGEMENT_ERROR_RESTORE_AZURE_DOWNLOAD;
+            goto error;
+         }
+
+         if (strlen(anc_label) == 0)
+         {
+            pgmoneta_log_error("Azure restore: incremental backup %s/%s has empty parent label",
+                               config->common.servers[server].name, curr->label);
+            free(owned);
+            ec = MANAGEMENT_ERROR_RESTORE_AZURE_DOWNLOAD;
+            goto error;
+         }
+
+         if (pgmoneta_storage_remote_download_into(server, STORAGE_ENGINE_AZURE, anc_label, staging))
+         {
+            pgmoneta_log_error("Azure restore: failed to stage ancestor %s/%s",
+                               config->common.servers[server].name, anc_label);
+            free(owned);
+            ec = MANAGEMENT_ERROR_RESTORE_AZURE_DOWNLOAD;
+            goto error;
+         }
+
+         if (pgmoneta_load_info(staging, anc_label, &parent) || parent == NULL || strlen(parent->label) == 0)
+         {
+            pgmoneta_log_error("Azure restore: could not read staged info for %s/%s",
+                               config->common.servers[server].name, anc_label);
+            free(parent);
+            free(owned);
+            ec = MANAGEMENT_ERROR_RESTORE_AZURE_DOWNLOAD;
+            goto error;
+         }
+
+         free(owned);
+         owned = parent;
+         curr = parent;
+         depth++;
+      }
+
+      free(owned);
    }
 
    if (pgmoneta_art_insert(nodes, USER_POSITION, (uintptr_t)position, ValueString))
@@ -166,7 +225,7 @@ pgmoneta_restore_azure_objects(int client_fd, int server, char* label, uint8_t c
       goto error;
    }
 
-   pgmoneta_delete_directory(staging);
+   pgmoneta_storage_remote_unstage(nodes, &staging);
 
 #ifdef HAVE_FREEBSD
    clock_gettime(CLOCK_MONOTONIC_FAST, &end_t);
@@ -189,7 +248,6 @@ pgmoneta_restore_azure_objects(int client_fd, int server, char* label, uint8_t c
    pgmoneta_json_destroy(payload);
    pgmoneta_art_destroy(nodes);
    free(elapsed);
-   free(staging);
 
    pgmoneta_disconnect(client_fd);
    pgmoneta_stop_logging();
@@ -206,13 +264,9 @@ error:
    pgmoneta_art_destroy(nodes);
    free(elapsed);
 
-   if (staging != NULL)
-   {
-      pgmoneta_delete_directory(staging);
-   }
+   pgmoneta_storage_remote_unstage(NULL, &staging);
 
    pgmoneta_disconnect(client_fd);
    pgmoneta_stop_logging();
-   free(staging);
    exit(1);
 }

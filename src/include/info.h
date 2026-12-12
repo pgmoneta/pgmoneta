@@ -190,24 +190,26 @@ int
 pgmoneta_get_number_of_valid_backups(int server);
 
 /**
- * Get the parent for a backup
+ * Get the parent for a backup, checking an optional staging root if absent locally
  * @param server The server
+ * @param staged_root Optional staging root directory, or NULL
  * @param backup The backup
  * @param parent The parent
  * @return The result
  */
 int
-pgmoneta_get_backup_parent(int server, struct backup* backup, struct backup** parent);
+pgmoneta_get_backup_parent(int server, const char* staged_root, struct backup* backup, struct backup** parent);
 
 /**
- * Get the root for a backup
+ * Get the root for a backup, checking an optional staging root if absent locally
  * @param server The server
+ * @param staged_root Optional staging root directory, or NULL
  * @param backup The backup
  * @param root The root
  * @return The result
  */
 int
-pgmoneta_get_backup_root(int server, struct backup* backup, struct backup** root);
+pgmoneta_get_backup_root(int server, const char* staged_root, struct backup* backup, struct backup** root);
 
 /**
  * Get the child for a backup
