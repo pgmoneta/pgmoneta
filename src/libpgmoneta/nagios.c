@@ -91,8 +91,6 @@ nagios_page(SSL* client_ssl, int client_fd)
       goto error;
    }
 
-   perf_data = pgmoneta_append(perf_data, "");
-
    while (pgmoneta_art_iterator_next(iter))
    {
       struct prometheus_metric* metric = (struct prometheus_metric*)iter->value->data;
@@ -129,7 +127,7 @@ nagios_page(SSL* client_ssl, int client_fd)
                continue;
             }
 
-            if (strlen(perf_data) > 0)
+            if (perf_data != NULL && strlen(perf_data) > 0)
             {
                perf_data = pgmoneta_append(perf_data, " ");
             }
@@ -178,25 +176,11 @@ error:
 static int
 send_nagios_response(SSL* client_ssl, int client_fd, char* data)
 {
-   int status;
-   char* m = NULL;
    struct message msg;
 
    memset(&msg, 0, sizeof(struct message));
-
-   m = malloc(20);
-   if (m == NULL)
-   {
-      return 1;
-   }
-   memset(m, 0, 20);
-   sprintf(m, "%zX\r\n", strlen(data));
-   m = pgmoneta_append(m, data);
-   m = pgmoneta_append(m, "\r\n");
    msg.kind = 0;
-   msg.length = strlen(m);
-   msg.data = m;
-   status = pgmoneta_write_message(client_ssl, client_fd, &msg);
-   free(m);
-   return status;
+   msg.length = strlen(data);
+   msg.data = data;
+   return pgmoneta_write_message(client_ssl, client_fd, &msg);
 }
