@@ -524,17 +524,23 @@ pgmoneta_status_details(SSL* ssl, int client_fd, uint8_t compression, uint8_t en
 
 error:
 
-   for (int i = 0; i < number_of_backups; i++)
+   if (backups != NULL)
    {
-      free(backups[i]);
+      for (int i = 0; i < number_of_backups; i++)
+      {
+         free(backups[i]);
+      }
+      free(backups);
    }
-   free(backups);
 
-   for (int i = 0; i < number_of_directories; i++)
+   if (array != NULL)
    {
-      free(array[i]);
+      for (int i = 0; i < number_of_directories; i++)
+      {
+         free(array[i]);
+      }
+      free(array);
    }
-   free(array);
 
    free(d);
 
