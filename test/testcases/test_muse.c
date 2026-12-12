@@ -57,11 +57,11 @@ write_file(char* path, char* content)
 }
 
 /*
- * A pgBackRest repository with the directory of the backup but without its
- * backup.info, so pgmoneta-muse gets past its argument checks and then fails
+ * Set up the source repository and WAL directory. When the backup is present,
+ * leave it without backup.info so Muse fails after its argument checks.
  */
 static int
-prepare_muse(char* conf, size_t size)
+prepare_muse(char* conf, size_t size, bool backup_present)
 {
    char path[MAX_PATH];
    char content[4 * MAX_PATH];
@@ -69,7 +69,7 @@ prepare_muse(char* conf, size_t size)
    pgmoneta_snprintf(muse_dir, sizeof(muse_dir), "%s/muse", TEST_BASE_DIR);
    pgmoneta_delete_directory(muse_dir);
 
-   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s", muse_dir, MUSE_BACKUP_ID);
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo", muse_dir);
    if (pgmoneta_mkdir(path))
    {
       return 1;
@@ -81,10 +81,19 @@ prepare_muse(char* conf, size_t size)
       return 1;
    }
 
-   pgmoneta_snprintf(path, sizeof(path), "%s/target", muse_dir);
-   if (pgmoneta_mkdir(path))
+   if (backup_present)
    {
-      return 1;
+      pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s", muse_dir, MUSE_BACKUP_ID);
+      if (pgmoneta_mkdir(path))
+      {
+         return 1;
+      }
+
+      pgmoneta_snprintf(path, sizeof(path), "%s/target", muse_dir);
+      if (pgmoneta_mkdir(path))
+      {
+         return 1;
+      }
    }
 
    pgmoneta_snprintf(conf, size, "%s/pgmoneta.conf", muse_dir);
@@ -94,6 +103,7 @@ prepare_muse(char* conf, size_t size)
                      "log_level = info\n"
                      "log_path = %s/pgmoneta_muse.log\n"
                      "base_dir = %s/target\n"
+                     "workspace = %s/workspace\n"
                      "compression = none\n"
                      "encryption = none\n"
                      "\n"
@@ -102,17 +112,17 @@ prepare_muse(char* conf, size_t size)
                      "source_tool = pgbackrest\n"
                      "source_data_dir = %s/source/repo\n"
                      "source_wal_dir = %s/source/wal\n",
-                     muse_dir, muse_dir, muse_dir, muse_dir);
+                     muse_dir, muse_dir, muse_dir, muse_dir, muse_dir);
 
    return write_file(conf, content);
 }
 
 static int
-run_muse(char* conf, int* exit_code)
+run_muse(char* conf, int* exit_code, char** output)
 {
    char muse[MAX_PATH];
    char command[3 * MAX_PATH];
-   char* output = NULL;
+   char* captured = NULL;
    int ret = 1;
 
    if (pgmoneta_test_resolve_binary_path("pgmoneta-muse", muse))
@@ -120,9 +130,16 @@ run_muse(char* conf, int* exit_code)
       return 1;
    }
 
-   pgmoneta_snprintf(command, sizeof(command), "%s -c %s -s primary -b %s", muse, conf, MUSE_BACKUP_ID);
-   ret = pgmoneta_test_exec_command(command, &output, exit_code);
-   free(output);
+   pgmoneta_snprintf(command, sizeof(command), "\"%s\" -c \"%s\" -s primary -b %s", muse, conf, MUSE_BACKUP_ID);
+   ret = pgmoneta_test_exec_command(command, &captured, exit_code);
+   if (output != NULL)
+   {
+      *output = captured;
+   }
+   else
+   {
+      free(captured);
+   }
 
    return ret;
 }
@@ -137,7 +154,7 @@ MCTF_TEST(test_muse_failed_migration_keeps_existing_data)
 
    pgmoneta_test_setup();
 
-   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf)), cleanup, "could not prepare the migration");
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), true), cleanup, "could not prepare the migration");
 
    pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/backup/20200101000000", muse_dir);
    MCTF_ASSERT(!pgmoneta_mkdir(path), cleanup, "could not create the existing backup");
@@ -149,7 +166,7 @@ MCTF_TEST(test_muse_failed_migration_keeps_existing_data)
    pgmoneta_snprintf(wal, sizeof(wal), "%s/000000010000000000000001", path);
    MCTF_ASSERT(!write_file(wal, "wal"), cleanup, "could not create the existing WAL segment");
 
-   MCTF_ASSERT(!run_muse(conf, &exit_code), cleanup, "could not run pgmoneta-muse");
+   MCTF_ASSERT(!run_muse(conf, &exit_code, NULL), cleanup, "could not run pgmoneta-muse");
 
    MCTF_ASSERT(pgmoneta_exists(backup), cleanup, "the failed migration removed an existing backup");
    MCTF_ASSERT(pgmoneta_exists(wal), cleanup, "the failed migration removed an existing WAL segment");
@@ -169,15 +186,42 @@ MCTF_TEST(test_muse_failed_check_writes_nothing)
 
    pgmoneta_test_setup();
 
-   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf)), cleanup, "could not prepare the migration");
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), true), cleanup, "could not prepare the migration");
 
-   MCTF_ASSERT(!run_muse(conf, &exit_code), cleanup, "could not run pgmoneta-muse");
+   MCTF_ASSERT(!run_muse(conf, &exit_code, NULL), cleanup, "could not run pgmoneta-muse");
 
    pgmoneta_snprintf(path, sizeof(path), "%s/target/primary", muse_dir);
    MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "a migration that failed its checks wrote into the target");
    MCTF_ASSERT(exit_code != 0, cleanup, "a failed migration exited with 0");
 
 cleanup:
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_missing_ending_backup)
+{
+   char conf[MAX_PATH];
+   char path[MAX_PATH];
+   char* output = NULL;
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), false), cleanup, "could not prepare an empty source repository");
+   MCTF_ASSERT(!run_muse(conf, &exit_code, &output), cleanup, "could not run pgmoneta-muse");
+   MCTF_ASSERT(exit_code != 0, cleanup, "migration of a missing backup exited with 0");
+   MCTF_ASSERT(output != NULL && strstr(output, "Unable to find backup " MUSE_BACKUP_ID) != NULL,
+               cleanup, "expected a diagnostic for the missing backup, got: %s", output != NULL ? output : "");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/workspace", muse_dir);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "migration of a missing backup created a workspace");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target", muse_dir);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "migration of a missing backup created a destination");
+
+cleanup:
+   free(output);
    pgmoneta_delete_directory(muse_dir);
    pgmoneta_test_basedir_cleanup();
    MCTF_FINISH();
