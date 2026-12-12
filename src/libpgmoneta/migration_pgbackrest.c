@@ -1917,6 +1917,14 @@ extract_wal_segments(char* password, char* source_dir, char* target_dir, char* w
          continue;
       }
 
+      if (!pgmoneta_is_pgbackrest_wal_file(entry->d_name))
+      {
+         pgmoneta_log_debug("Skipping non-WAL file %s", path);
+         free(path);
+         path = NULL;
+         continue;
+      }
+
       if (extract_wal_file_info(entry->d_name, &seg_name, &compression))
       {
          pgmoneta_log_error("Failed to extract WAL file info from %s", entry->d_name);
@@ -2034,6 +2042,93 @@ is_wal_dir(char* dir)
       }
    }
    return true;
+}
+
+static bool
+is_hex_string(const char* value, size_t length)
+{
+   for (size_t i = 0; i < length; i++)
+   {
+      if (!isxdigit((unsigned char)value[i]))
+      {
+         return false;
+      }
+   }
+   return true;
+}
+
+static bool
+is_supported_compression_extension(const char* extension)
+{
+   return pgmoneta_compare_string(extension, "gz") ||
+          pgmoneta_compare_string(extension, "bz2") ||
+          pgmoneta_compare_string(extension, "lz4") ||
+          pgmoneta_compare_string(extension, "zst");
+}
+
+bool
+pgmoneta_is_pgbackrest_wal_file(char* file_name)
+{
+   char segment_name[25];
+   size_t length;
+   const char* suffix;
+   const char* extension;
+
+   if (file_name == NULL)
+   {
+      return false;
+   }
+
+   length = strlen(file_name);
+   if (length < 24 || !is_hex_string(file_name, 24))
+   {
+      return false;
+   }
+
+   memcpy(segment_name, file_name, 24);
+   segment_name[24] = '\0';
+   if (!pgmoneta_is_wal_file(segment_name))
+   {
+      return false;
+   }
+
+   suffix = file_name + 24;
+   if (*suffix == '\0' || pgmoneta_compare_string(suffix, ".partial"))
+   {
+      return true;
+   }
+
+   /* Some archives omit the checksum suffix but still use a compression extension. */
+   if (*suffix == '.' && is_supported_compression_extension(suffix + 1))
+   {
+      return true;
+   }
+
+   if (*suffix != '-')
+   {
+      return false;
+   }
+
+   suffix++;
+   if (strlen(suffix) < PGBACKREST_WAL_CHECKSUM_LEN ||
+       !is_hex_string(suffix, PGBACKREST_WAL_CHECKSUM_LEN))
+   {
+      return false;
+   }
+
+   suffix += PGBACKREST_WAL_CHECKSUM_LEN;
+   if (*suffix == '\0')
+   {
+      return true;
+   }
+
+   if (*suffix++ != '.')
+   {
+      return false;
+   }
+
+   extension = suffix;
+   return is_supported_compression_extension(extension);
 }
 
 static int
