@@ -4525,6 +4525,21 @@ wb_send_msg(int fd, char type, const void* body, uint32_t body_len)
    return 0;
 }
 
+/* Wait for the sender to close the socket: its per-connection child flushes
+ * the LSN map before it exits, and the teardown removes that file */
+static void
+wb_terminate(int fd)
+{
+   char c;
+
+   wb_send_msg(fd, WB_MSG_TERMINATE, NULL, 0);
+   shutdown(fd, SHUT_WR);
+   while (wb_read_fully(fd, &c, 1, 5000) == 0)
+   {
+   }
+   close(fd);
+}
+
 static int
 wb_recv_msg_timeout(int fd, char* type, unsigned char** body, uint32_t* body_len, int timeout_ms)
 {
@@ -6389,8 +6404,7 @@ MCTF_TEST(test_walbridge_sender_live_tail_resume)
    MCTF_ASSERT_INT_EQ(wb_stream_read(fd, lt.live_ref, lt.live_len, lt.store_len, lt.live_len, &st, &copydone), 0, cleanup, "seam resume byte identity failed");
    MCTF_ASSERT_INT_EQ((int)st.delivered, (int)lt.live_len, cleanup, "resume delivered count mismatch");
 
-   wb_send_msg(fd, WB_MSG_TERMINATE, NULL, 0);
-   close(fd);
+   wb_terminate(fd);
    fd = -1;
 
    wb_stop_sender(spid);
@@ -6498,8 +6512,7 @@ MCTF_TEST(test_walbridge_sender_live_tail_keepalive)
       MCTF_ASSERT_INT_EQ(seen_ready, 1, cleanup, "ReadyForQuery after CopyDone not received");
    }
 
-   wb_send_msg(fd, WB_MSG_TERMINATE, NULL, 0);
-   close(fd);
+   wb_terminate(fd);
    fd = -1;
 
    /* the accept loop must survive the first client: a fresh connection still
@@ -6512,8 +6525,7 @@ MCTF_TEST(test_walbridge_sender_live_tail_keepalive)
       MCTF_ASSERT_INT_EQ(wb_query(fd, "IDENTIFY_SYSTEM", &csv, &csv_len), 0, cleanup, "IDENTIFY_SYSTEM on reconnect failed");
       free(csv);
    }
-   wb_send_msg(fd, WB_MSG_TERMINATE, NULL, 0);
-   close(fd);
+   wb_terminate(fd);
    fd = -1;
 
    wb_stop_sender(spid);
