@@ -1036,9 +1036,10 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
    decoded->block_size = block_size;
    decoded->max_block_id = -1;
 
-   //read id
+   // read id
    uint32_t remaining = 0;
-   uint32_t datatotal = 0;
+   uint64_t datatotal = 0;
+   bool has_main_data = false;
    char* ptr = NULL;
    struct rel_file_locator* rlocator = NULL;
    uint8_t block_id;
@@ -1046,7 +1047,7 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
    remaining = record->xl_tot_len - SIZE_OF_XLOG_RECORD;
    ptr = buffer;
 
-   while (remaining > datatotal)
+   while ((uint64_t)remaining > datatotal)
    {
       COPY_HEADER_FIELD(&block_id, sizeof(uint8_t));
 
@@ -1054,6 +1055,11 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
       {
          /* xlog_record_data_header_short */
          uint8_t main_data_len;
+         if (has_main_data)
+         {
+            goto err;
+         }
+         has_main_data = true;
          COPY_HEADER_FIELD(&main_data_len, sizeof(uint8_t));
          decoded->main_data_len = main_data_len;
          datatotal += main_data_len;
@@ -1062,6 +1068,11 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
       {
          /* xlog_record_data_header_long */
          uint32_t main_data_len;
+         if (has_main_data)
+         {
+            goto err;
+         }
+         has_main_data = true;
          COPY_HEADER_FIELD(&main_data_len, sizeof(uint32_t));
          decoded->main_data_len = main_data_len;
          datatotal += main_data_len;
@@ -1219,7 +1230,7 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
          goto err;
       }
    }
-   if (remaining != datatotal)
+   if ((uint64_t)remaining != datatotal)
    {
       goto shortdata_err;
    }
