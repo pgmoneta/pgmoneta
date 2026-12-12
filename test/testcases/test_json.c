@@ -31,7 +31,9 @@
 #include <tscommon.h>
 #include <mctf.h>
 #include <utils.h>
+#include <value.h>
 #include <stdio.h>
+#include <unistd.h>
 
 MCTF_TEST(test_json_create)
 {
@@ -427,6 +429,59 @@ cleanup:
    pgmoneta_json_iterator_destroy(iter);
    pgmoneta_json_destroy(item);
    pgmoneta_json_destroy(empty);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_json_stream_parse_float)
+{
+   char* path = NULL;
+   FILE* fp = NULL;
+   struct json_reader* reader = NULL;
+   struct json* item = NULL;
+   enum value_type type = ValueNone;
+   uintptr_t raw = 0;
+   float val = 0.0f;
+
+   pgmoneta_test_setup();
+
+   path = pgmoneta_append(path, TEST_BASE_DIR);
+   MCTF_ASSERT_PTR_NONNULL(path, cleanup, "failed to append TEST_BASE_DIR");
+   path = pgmoneta_append(path, "/stream_float.json");
+   MCTF_ASSERT_PTR_NONNULL(path, cleanup, "failed to append filename");
+
+   fp = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "failed to open test json file");
+   fputs("[{\"pos\": 2.5, \"other\": 12.25}]", fp);
+   fclose(fp);
+   fp = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_reader_init(path, &reader), 0, cleanup, "json_reader_init failed");
+   MCTF_ASSERT(pgmoneta_json_next_array_item(reader, &item), cleanup, "expected first array item");
+   MCTF_ASSERT_PTR_NONNULL(item, cleanup, "array item is NULL");
+
+   raw = pgmoneta_json_get_typed(item, "pos", &type);
+   MCTF_ASSERT_INT_EQ(type, ValueFloat, cleanup, "pos type must be ValueFloat");
+   val = pgmoneta_value_to_float(raw);
+   MCTF_ASSERT(val == 2.5f, cleanup, "pos float mismatch");
+
+   raw = pgmoneta_json_get_typed(item, "other", &type);
+   MCTF_ASSERT_INT_EQ(type, ValueFloat, cleanup, "other type must be ValueFloat");
+   val = pgmoneta_value_to_float(raw);
+   MCTF_ASSERT(val == 12.25f, cleanup, "other float mismatch");
+
+cleanup:
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   pgmoneta_json_destroy(item);
+   pgmoneta_json_reader_close(reader);
+   if (path != NULL)
+   {
+      unlink(path);
+      free(path);
+   }
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
