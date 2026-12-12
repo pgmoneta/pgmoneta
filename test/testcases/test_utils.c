@@ -3068,3 +3068,34 @@ cleanup:
    pgmoneta_delete_directory(base);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_utils_split_null_and_empty)
+{
+   char** results = NULL;
+   int count = 42;
+
+   MCTF_ASSERT(pgmoneta_split(NULL, &results, &count, ',') != 0, cleanup, "split with NULL string should fail");
+   MCTF_ASSERT_PTR_NULL(results, cleanup, "results should be NULL on NULL string");
+   MCTF_ASSERT_INT_EQ(count, 0, cleanup, "count should be 0 on NULL string");
+
+   count = 42;
+   MCTF_ASSERT(pgmoneta_split("a,b", NULL, &count, ',') != 0, cleanup, "split with NULL results should fail");
+   MCTF_ASSERT_INT_EQ(count, 0, cleanup, "count should be 0 on NULL results");
+
+   MCTF_ASSERT(pgmoneta_split("a,b", &results, NULL, ',') != 0, cleanup, "split with NULL count should fail");
+   MCTF_ASSERT_PTR_NULL(results, cleanup, "results should be NULL on NULL count");
+
+   count = 42;
+   MCTF_ASSERT_INT_EQ(pgmoneta_split("", &results, &count, ','), 0, cleanup, "split on empty string should succeed");
+   MCTF_ASSERT_INT_EQ(count, 0, cleanup, "empty string split count should be 0");
+   MCTF_ASSERT_PTR_NONNULL(results, cleanup, "empty string split results should not be NULL");
+   MCTF_ASSERT_PTR_NULL(results[0], cleanup, "empty string split results[0] should be NULL");
+
+cleanup:
+   if (results != NULL)
+   {
+      free(results);
+      results = NULL;
+   }
+   MCTF_FINISH();
+}
