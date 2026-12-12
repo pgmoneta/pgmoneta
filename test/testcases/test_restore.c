@@ -280,3 +280,71 @@ cleanup:
    pgmoneta_delete_directory(base);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_pgmoneta_hot_standby_tablespace_mappings)
+{
+   char base[] = "test_hs_tblspc";
+   char src[] = "test_hs_tblspc/src";
+   char dst[] = "test_hs_tblspc/dst";
+   char src_ts1[] = "test_hs_tblspc/src/pg_tblspc/16385";
+   char src_ts2[] = "test_hs_tblspc/src/pg_tblspc/16386";
+   char* files[] = {"test_hs_tblspc/src/pg_tblspc/16385/f1", "test_hs_tblspc/src/pg_tblspc/16386/f2", NULL};
+   char mappings[] = "16385->test_hs_tblspc/mapped/pg-ts1, test_hs_tblspc/orig-ts2->test_hs_tblspc/mapped/pg-ts2";
+   char link_target[MAX_PATH];
+   ssize_t link_len;
+   struct backup bck;
+   FILE* f = NULL;
+
+   pgmoneta_test_setup();
+
+   memset(&bck, 0, sizeof(bck));
+   bck.number_of_tablespaces = 2;
+   pgmoneta_snprintf(bck.tablespaces_oids[0], MISC_LENGTH, "16385");
+   pgmoneta_snprintf(bck.tablespaces_paths[0], MAX_PATH, "test_hs_tblspc/orig-ts1");
+   pgmoneta_snprintf(bck.tablespaces_oids[1], MISC_LENGTH, "16386");
+   pgmoneta_snprintf(bck.tablespaces_paths[1], MAX_PATH, "test_hs_tblspc/orig-ts2");
+
+   pgmoneta_delete_directory(base);
+   pgmoneta_mkdir(src_ts1);
+   pgmoneta_mkdir(src_ts2);
+
+   for (int i = 0; files[i] != NULL; i++)
+   {
+      f = fopen(files[i], "w");
+      MCTF_ASSERT_PTR_NONNULL(f, cleanup, "could not create %s", files[i]);
+      fprintf(f, "data");
+      fclose(f);
+      f = NULL;
+   }
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_copy_postgresql_hotstandby(0, src, dst, mappings, &bck, NULL), 0, cleanup,
+                      "pgmoneta_copy_postgresql_hotstandby failed");
+
+   MCTF_ASSERT(pgmoneta_exists("test_hs_tblspc/mapped/pg-ts1/f1"), cleanup,
+               "first hyphenated tablespace mapping target missing file");
+   MCTF_ASSERT(pgmoneta_exists("test_hs_tblspc/mapped/pg-ts2/f2"), cleanup,
+               "second hyphenated tablespace mapping target missing file");
+   MCTF_ASSERT(!pgmoneta_exists("test_hs_tblspc/mapped/pg"), cleanup,
+               "hyphenated tablespace target must not be truncated");
+   MCTF_ASSERT(!pgmoneta_exists("test_hs_tblspc/orig-ts2hs"), cleanup,
+               "second tablespace mapping must not fall back to default path");
+
+   memset(link_target, 0, sizeof(link_target));
+   link_len = readlink("test_hs_tblspc/dst/pg_tblspc/16385", link_target, sizeof(link_target) - 1);
+   MCTF_ASSERT(link_len > 0, cleanup, "readlink failed for tablespace 16385");
+   MCTF_ASSERT_STR_EQ(link_target, "test_hs_tblspc/mapped/pg-ts1", cleanup, "symlink mismatch for 16385");
+
+   memset(link_target, 0, sizeof(link_target));
+   link_len = readlink("test_hs_tblspc/dst/pg_tblspc/16386", link_target, sizeof(link_target) - 1);
+   MCTF_ASSERT(link_len > 0, cleanup, "readlink failed for tablespace 16386");
+   MCTF_ASSERT_STR_EQ(link_target, "test_hs_tblspc/mapped/pg-ts2", cleanup, "symlink mismatch for 16386");
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   pgmoneta_delete_directory(base);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
