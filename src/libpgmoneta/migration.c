@@ -40,6 +40,11 @@ pgmoneta_migrate(char* backup_id, char* server, char* workspace, bool dry_run)
 
    config = (struct main_configuration*)shmem;
 
+   if (config->muse.source_tool == TOOL_WALG)
+   {
+      return pgmoneta_migrate_walg(backup_id, server, workspace, dry_run);
+   }
+
    source_data_dir = pgmoneta_append(source_data_dir, config->muse.source_data_dir);
    if (!pgmoneta_ends_with(source_data_dir, "/"))
    {

@@ -77,6 +77,12 @@ pgmoneta_extract_file(char* file_path, uint32_t type, bool copy, struct deque* f
 int
 pgmoneta_extract_backup_file(int server, char* label, char* relative_file_path, struct deque* failures, char** target_file);
 
+/** Decompress an LZ4 frame or Zstandard file using the streamer, with a
+ * maximum output size. Remove the destination on failure.
+ */
+int
+pgmoneta_extract_file_bounded(char* source, char* destination, int compression, uint64_t output_limit);
+
 #ifdef __cplusplus
 }
 #endif

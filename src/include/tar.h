@@ -34,6 +34,7 @@ extern "C" {
 #endif
 
 #include <deque.h>
+#include <art.h>
 
 /**
  * Create a tar archive of the given directories
@@ -44,14 +45,27 @@ extern "C" {
 int
 pgmoneta_tar(struct deque* directories, char* dst);
 
+/** Optional limits for importing regular files and directories only.
+ * Reuse the same state across partitions to reject duplicate files and bound
+ * their cumulative size. The caller owns files and initializes extracted_size.
+ */
+struct tar_options
+{
+   int compression;
+   uint64_t limit;
+   uint64_t extracted_size;
+   struct art* files;
+};
+
 /**
  * Extract a tar archive to the given directory
+ * @param options Optional import limits, or NULL for normal extraction
  * @param src The path to the tar file
  * @param dst The destination directory
  * @return 0 upon success, otherwise 1
  */
 int
-pgmoneta_untar(char* src, char* dst);
+pgmoneta_untar(char* src, char* dst, struct tar_options* options);
 
 #ifdef __cplusplus
 }

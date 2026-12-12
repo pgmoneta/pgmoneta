@@ -94,13 +94,6 @@ struct manifest_files
    struct art* index;  // path to entry in files, built on first lookup
 };
 
-struct timeline_history
-{
-   uint32_t tli;
-   // max lsn is FFFFFFFF/FFFFFFFF which takes 17 bytes
-   char lsn[18];
-};
-
 static int load_backup_info(char* source_dir, char* workspace, char** password, struct art** backups);
 static int load_archive_password(char* source_wal_dir, char* workspace_dir, char** password);
 static void build_target_dir(char* source_dir, char* server, char** target_data_dir, char** target_wal_dir);
@@ -138,10 +131,6 @@ static int write_backup_manifest(char* target_backup_data_path, struct json* pg_
 static int set_backup_info(char* target_backup_data_path, struct pgbackrest_backup_info* backup_info, struct pgbackrest_manifest* manifest, struct backup** backup);
 static int get_current_timeline(char* wal_name, uint32_t* tli);
 static int check_wal_complete(uint32_t start_tli, uint32_t stop_tli, char* target_backup_data_path, char* wal_start, char* wal_stop);
-static int build_wal_ranges(char* lsn_start, char* lsn_stop, uint32_t start_tli, uint32_t stop_tli, char* history_path, struct json** wal_ranges);
-static int read_history(char* history_path, struct deque** switch_points);
-static int timeline_history_create(struct timeline_history** entry);
-static int wal_range_create(uint32_t tli, char* start_lsn, char* stop_lsn, struct json** range);
 static int add_pg_manifest_info(struct pgbackrest_manifest* manifest, struct json* pg_manifest);
 static int get_and_set_file_manifest(struct art* manifests, struct pgbackrest_backup_info* backup, char* reference_backup_id, char* target_data_dir, char* relative_path, struct pgbackrest_manifest* manifest, struct json* pg_manifest, struct csv_writer* writer);
 static int insert_manifest_files(struct art* manifests, char* backup_id, struct json** files);
@@ -2218,7 +2207,7 @@ pgbackrest_handle_pg_wal(uint32_t start_tli, uint32_t stop_tli, char* wal_dir, c
       }
    }
 
-   if (build_wal_ranges(lsn_start, lsn_stop, start_tli, stop_tli, history_path, &wal_ranges))
+   if (pgmoneta_manifest_build_wal_ranges(lsn_start, lsn_stop, start_tli, stop_tli, history_path, &wal_ranges))
    {
       pgmoneta_log_error("Failed to build the WAL range");
       goto error;
@@ -2421,180 +2410,6 @@ error:
 }
 
 static int
-build_wal_ranges(char* lsn_start, char* lsn_stop, uint32_t start_tli, uint32_t stop_tli, char* history_path, struct json** wal_ranges)
-{
-   struct json* ranges = NULL;
-   struct json* range = NULL;
-   char* cur_lsn = NULL;
-   struct deque* switch_points = NULL;
-   struct timeline_history* entry = NULL;
-   struct deque_iterator* iter = NULL;
-
-   pgmoneta_json_create(&ranges);
-
-   if (start_tli != stop_tli)
-   {
-      if (history_path == NULL || !pgmoneta_exists(history_path))
-      {
-         pgmoneta_log_error("Failed to find the corresponding history to build WAL ranges at %s", history_path);
-         goto error;
-      }
-      if (read_history(history_path, &switch_points))
-      {
-         pgmoneta_log_error("Failed to read history at %s", history_path);
-         goto error;
-      }
-
-      if (pgmoneta_deque_iterator_create(switch_points, &iter))
-      {
-         pgmoneta_log_error("Failed to create deque iterator for switch points");
-         goto error;
-      }
-
-      cur_lsn = lsn_start;
-      while (pgmoneta_deque_iterator_next(iter))
-      {
-         entry = (struct timeline_history*)pgmoneta_value_data(iter->value);
-         if (entry->tli < start_tli)
-         {
-            continue;
-         }
-         if (wal_range_create(entry->tli, cur_lsn, entry->lsn, &range))
-         {
-            pgmoneta_log_error("Failed to create WAL range");
-            goto error;
-         }
-         pgmoneta_json_append(ranges, (uintptr_t)range, ValueJSON);
-         range = NULL;
-         cur_lsn = entry->lsn;
-      }
-      if (wal_range_create(stop_tli, cur_lsn, lsn_stop, &range))
-      {
-         pgmoneta_log_error("Failed to create WAL range");
-         goto error;
-      }
-      pgmoneta_json_append(ranges, (uintptr_t)range, ValueJSON);
-      range = NULL;
-   }
-   else
-   {
-      if (wal_range_create(start_tli, lsn_start, lsn_stop, &range))
-      {
-         pgmoneta_log_error("Failed to create WAL range");
-         goto error;
-      }
-      pgmoneta_json_append(ranges, (uintptr_t)range, ValueJSON);
-   }
-
-   pgmoneta_deque_iterator_destroy(iter);
-   pgmoneta_deque_destroy(switch_points);
-   *wal_ranges = ranges;
-   return 0;
-error:
-   pgmoneta_deque_iterator_destroy(iter);
-   pgmoneta_deque_destroy(switch_points);
-   pgmoneta_json_destroy(ranges);
-   return 1;
-}
-
-static int
-read_history(char* history_path, struct deque** switch_points)
-{
-   struct deque* sp = NULL;
-   FILE* file = NULL;
-   char line[1024];
-   if (pgmoneta_fopen_secure(history_path, "r", &file))
-   {
-      pgmoneta_log_error("Failed to read history file %s", history_path);
-      goto error;
-   }
-
-   while (fgets(line, sizeof(line), file) != NULL)
-   {
-      char* ptr = line;
-      uint32_t timeline;
-      uint32_t high;
-      uint32_t low;
-      struct timeline_history* entry = NULL;
-      while (isspace((unsigned char)(*ptr)))
-      {
-         ptr++;
-      }
-
-      if (*ptr == '#' || *ptr == '\0')
-      {
-         continue;
-      }
-      if (sscanf(ptr, "%u\t%X/%08X", &timeline, &high, &low) != 3)
-      {
-         pgmoneta_log_error("Failed to parse line %s", ptr);
-         goto error;
-      }
-      if (timeline_history_create(&entry))
-      {
-         pgmoneta_log_error("Failed to create timeline history entry");
-         goto error;
-      }
-      entry->tli = timeline;
-      snprintf(entry->lsn, sizeof(entry->lsn), "%X/%08X", high, low);
-      pgmoneta_deque_add(sp, NULL, (uintptr_t)entry, ValueMem);
-   }
-
-   *switch_points = sp;
-   return 0;
-error:
-   pgmoneta_deque_destroy(sp);
-   return 1;
-}
-
-static int
-timeline_history_create(struct timeline_history** entry)
-{
-   struct timeline_history* e = NULL;
-   e = malloc(sizeof(struct timeline_history));
-   if (e == NULL)
-   {
-      return 1;
-   }
-   memset(e, 0, sizeof(struct timeline_history));
-   *entry = e;
-
-   return 0;
-}
-
-static int
-wal_range_create(uint32_t tli, char* start_lsn, char* stop_lsn, struct json** range)
-{
-   struct json* r = NULL;
-   *range = NULL;
-   if (pgmoneta_json_create(&r))
-   {
-      pgmoneta_log_error("Failed to create range json");
-      goto error;
-   }
-   if (pgmoneta_json_put(r, "Timeline", (uintptr_t)tli, ValueUInt32))
-   {
-      pgmoneta_log_error("Failed to put timeline");
-      goto error;
-   }
-   if (pgmoneta_json_put(r, "Start-LSN", (uintptr_t)start_lsn, ValueString))
-   {
-      pgmoneta_log_error("Failed to put start LSN");
-      goto error;
-   }
-   if (pgmoneta_json_put(r, "End-LSN", (uintptr_t)stop_lsn, ValueString))
-   {
-      pgmoneta_log_error("Failed to put end LSN");
-      goto error;
-   }
-   *range = r;
-   return 0;
-error:
-   pgmoneta_json_destroy(r);
-   return 1;
-}
-
-static int
 add_pg_manifest_info(struct pgbackrest_manifest* manifest, struct json* pg_manifest)
 {
    if (manifest == NULL || pg_manifest == NULL)
@@ -2643,7 +2458,6 @@ get_and_set_file_manifest(struct art* manifests, struct pgbackrest_backup_info* 
    struct json* pg_files = NULL;
    time_t timestamp;
    struct manifest_files* ref_files = NULL;
-   char* info[MANIFEST_COLUMN_COUNT];
 
    if (backup == NULL)
    {
@@ -2679,7 +2493,7 @@ get_and_set_file_manifest(struct art* manifests, struct pgbackrest_backup_info* 
          pgmoneta_log_error("Failed to find referenced file manifest %s in backup %s", relative_path, reference_backup_id);
          goto error;
       }
-      if (pgmoneta_json_append(pg_files, (uintptr_t)pg_file, ValueJSONRef))
+      if (pgmoneta_manifest_add_file(pg_files, pg_file, writer, true))
       {
          pgmoneta_log_error("Failed to add file to file array: %s", relative_path);
          goto error;
@@ -2708,17 +2522,13 @@ get_and_set_file_manifest(struct art* manifests, struct pgbackrest_backup_info* 
          pgmoneta_log_error("Failed to get manifest of file %s", file_path);
          goto error;
       }
-      if (pgmoneta_json_append(pg_files, (uintptr_t)pg_file, ValueJSON))
+      if (pgmoneta_manifest_add_file(pg_files, pg_file, writer, false))
       {
+         pgmoneta_json_destroy(pg_file);
          pgmoneta_log_error("Failed to add file to file array: %s", relative_path);
          goto error;
       }
    }
-
-   //TODO: relative path might not be the manifest path for table spaces, need to handle differently
-   info[MANIFEST_PATH_INDEX] = relative_path;
-   info[MANIFEST_CHECKSUM_INDEX] = (char*)pgmoneta_json_get(pg_file, MANIFEST_FILE_KEY_CHECKSUM);
-   pgmoneta_csv_write(writer, MANIFEST_COLUMN_COUNT, info);
 
    free(file_path);
    return 0;
