@@ -28,8 +28,11 @@
 
 #include <pgmoneta.h>
 #include <art.h>
+#include <configuration.h>
+#include <http.h>
 #include <manifest.h>
 #include <mctf.h>
+#include <se_object.h>
 #include <tscommon.h>
 #include <utils.h>
 
@@ -273,6 +276,129 @@ cleanup:
    pgmoneta_art_destroy(deleted);
    pgmoneta_art_destroy(changed);
    pgmoneta_art_destroy(added);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+static int mock_object_get_calls = 0;
+
+static int
+mock_object_get_object(int server __attribute__((unused)),
+                       char* root __attribute__((unused)),
+                       char* relative_path __attribute__((unused)),
+                       struct http_response** response)
+{
+   const char payload[] = "17\n";
+
+   mock_object_get_calls++;
+
+   if (response == NULL || *response == NULL)
+   {
+      return 1;
+   }
+
+   (*response)->status_code = 200;
+   if ((*response)->write_cb != NULL)
+   {
+      (*response)->write_cb((void*)payload, sizeof(payload) - 1, (*response)->write_userdata);
+   }
+
+   return 0;
+}
+
+MCTF_TEST_NEGATIVE(test_object_download_path_traversal)
+{
+   struct main_configuration* config = (struct main_configuration*)shmem;
+   const struct object_storage_ops ops = {
+      .name = "mock",
+      .get_object = mock_object_get_object,
+   };
+   char base_dir[] = "/tmp/pgmoneta_test_obj_XXXXXX";
+   char staging_root[MAX_PATH];
+   char manifest_path[MAX_PATH];
+   char escaped_root[MAX_PATH];
+   char escaped_outer[MAX_PATH];
+   char safe_file[MAX_PATH];
+   char dotdot_file[MAX_PATH];
+   FILE* f = NULL;
+   int orig_workers = 0;
+   int orig_progress = 0;
+   bool dir_created = false;
+   bool config_saved = false;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "Shared configuration is NULL");
+   orig_workers = config->common.servers[0].workers;
+   orig_progress = config->common.servers[0].progress_enabled;
+   config_saved = true;
+   config->common.servers[0].workers = 0;
+   config->common.servers[0].progress_enabled = 0;
+
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(base_dir), cleanup, "Failed to create temporary directory");
+   dir_created = true;
+
+   snprintf(staging_root, sizeof(staging_root), "%s/outer/staging/", base_dir);
+   snprintf(manifest_path, sizeof(manifest_path), "%s/outer/staging/backup.manifest.tmp", base_dir);
+   snprintf(escaped_root, sizeof(escaped_root), "%s/pgmoneta_poc_escaped", base_dir);
+   snprintf(escaped_outer, sizeof(escaped_outer), "%s/outer/escaped_nested", base_dir);
+   snprintf(safe_file, sizeof(safe_file), "%s/outer/staging/data/PG_VERSION", base_dir);
+   snprintf(dotdot_file, sizeof(dotdot_file), "%s/outer/staging/data/base/16384/foo..bar", base_dir);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(staging_root), 0, cleanup, "Failed to create staging directory");
+
+   f = fopen(manifest_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "Failed to create malicious manifest file");
+   fprintf(f, "PG_VERSION,hash_valid\n");
+   fprintf(f, "../../../pgmoneta_poc_escaped,hash_evil_1\n");
+   fprintf(f, "base/../../escaped_nested,hash_evil_2\n");
+   fprintf(f, "/abs_escaped,hash_evil_3\n");
+   fclose(f);
+   f = NULL;
+
+   mock_object_get_calls = 0;
+   MCTF_ASSERT_INT_EQ(pgmoneta_object_download_files(&ops, "backup", staging_root, 0,
+                                                     COMPRESSION_NONE, ENCRYPTION_NONE),
+                      1, cleanup, "Expected traversal manifest to be rejected");
+   MCTF_ASSERT_INT_EQ(mock_object_get_calls, 0, cleanup,
+                      "Expected zero downloads before rejecting malicious manifest");
+   MCTF_ASSERT(!pgmoneta_exists(escaped_root), cleanup,
+               "Traversal path escaped above outer directory");
+   MCTF_ASSERT(!pgmoneta_exists(escaped_outer), cleanup,
+               "Nested traversal path escaped staging directory");
+   MCTF_ASSERT(!pgmoneta_exists(safe_file), cleanup,
+               "Valid entry should not be downloaded when manifest contains traversal paths");
+
+   f = fopen(manifest_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "Failed to create valid manifest file");
+   fprintf(f, "PG_VERSION,hash_1\n");
+   fprintf(f, "base/16384/foo..bar,hash_2\n");
+   fclose(f);
+   f = NULL;
+
+   mock_object_get_calls = 0;
+   MCTF_ASSERT_INT_EQ(pgmoneta_object_download_files(&ops, "backup", staging_root, 0,
+                                                     COMPRESSION_NONE, ENCRYPTION_NONE),
+                      0, cleanup, "Expected valid manifest download to succeed");
+   MCTF_ASSERT_INT_EQ(mock_object_get_calls, 2, cleanup,
+                      "Expected all valid entries to be downloaded");
+   MCTF_ASSERT(pgmoneta_exists(safe_file), cleanup, "Expected PG_VERSION to exist inside data/");
+   MCTF_ASSERT(pgmoneta_exists(dotdot_file), cleanup, "Expected base/16384/foo..bar to exist inside data/");
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   if (config_saved)
+   {
+      config->common.servers[0].workers = orig_workers;
+      config->common.servers[0].progress_enabled = orig_progress;
+   }
+   if (dir_created)
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
