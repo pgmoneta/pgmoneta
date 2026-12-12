@@ -2091,9 +2091,13 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
                      {
                         config->muse.source_tool = TOOL_PGBACKREST;
                      }
+                     else if (pgmoneta_compare_string(value, "barman"))
+                     {
+                        config->muse.source_tool = TOOL_BARMAN;
+                     }
                      else
                      {
-                        warnx("Unknown source tool: %s, support \"pgbackrest\"", value);
+                        warnx("Unknown source tool: %s, support \"pgbackrest\" and \"barman\"", value);
                         unknown = true;
                      }
                   }
