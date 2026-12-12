@@ -139,6 +139,59 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_deque_poll_peek_tags)
+{
+   struct deque* dq = NULL;
+   char* tag = (char*)0x1;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!pgmoneta_deque_create(true, &dq), cleanup, "deque creation failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_poll(NULL, &tag), 0, cleanup, "poll NULL deque should return 0");
+   MCTF_ASSERT_PTR_NULL(tag, cleanup, "poll NULL deque should clear tag");
+   tag = (char*)0x1;
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_poll_last(dq, &tag), 0, cleanup, "poll_last empty should return 0");
+   MCTF_ASSERT_PTR_NULL(tag, cleanup, "poll_last empty should clear tag");
+   tag = (char*)0x1;
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_peek(dq, &tag), 0, cleanup, "peek empty should return 0");
+   MCTF_ASSERT_PTR_NULL(tag, cleanup, "peek empty should clear tag");
+   tag = (char*)0x1;
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_peek_last(dq, &tag), 0, cleanup, "peek_last empty should return 0");
+   MCTF_ASSERT_PTR_NULL(tag, cleanup, "peek_last empty should clear tag");
+
+   MCTF_ASSERT(!pgmoneta_deque_add(dq, "tag_head", (uintptr_t)10, ValueInt32), cleanup, "add head failed");
+   MCTF_ASSERT(!pgmoneta_deque_add(dq, "tag_mid", (uintptr_t)20, ValueInt32), cleanup, "add mid failed");
+   MCTF_ASSERT(!pgmoneta_deque_add(dq, "tag_tail", (uintptr_t)30, ValueInt32), cleanup, "add tail failed");
+
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_deque_peek(dq, &tag), 10, cleanup, "peek value mismatch");
+   MCTF_ASSERT_PTR_NONNULL(tag, cleanup, "peek tag is null");
+   MCTF_ASSERT_STR_EQ(tag, "tag_head", cleanup, "peek tag mismatch");
+
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_deque_peek_last(dq, &tag), 30, cleanup, "peek_last value mismatch");
+   MCTF_ASSERT_PTR_NONNULL(tag, cleanup, "peek_last tag is null");
+   MCTF_ASSERT_STR_EQ(tag, "tag_tail", cleanup, "peek_last tag mismatch");
+
+   /* Polling tagged nodes with tag == NULL must free internal tag without leaking */
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_deque_poll(dq, NULL), 10, cleanup, "poll with NULL tag failed");
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_deque_poll_last(dq, NULL), 30, cleanup, "poll_last with NULL tag failed");
+
+   /* Polling with non-NULL tag transfers ownership to caller */
+   tag = NULL;
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_deque_poll(dq, &tag), 20, cleanup, "poll with tag failed");
+   MCTF_ASSERT_PTR_NONNULL(tag, cleanup, "poll tag is null");
+   MCTF_ASSERT_STR_EQ(tag, "tag_mid", cleanup, "poll tag mismatch");
+   free(tag);
+   tag = NULL;
+
+   MCTF_ASSERT_INT_EQ(dq->size, 0, cleanup, "deque size should be 0");
+
+cleanup:
+   pgmoneta_deque_destroy(dq);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_deque_clear)
 {
    struct deque* dq = NULL;

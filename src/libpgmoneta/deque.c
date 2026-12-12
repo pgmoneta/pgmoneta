@@ -163,6 +163,10 @@ pgmoneta_deque_poll(struct deque* deque, char** tag)
    struct deque_node* head = NULL;
    struct value* val = NULL;
    uintptr_t data = 0;
+   if (tag != NULL)
+   {
+      *tag = NULL;
+   }
    if (deque == NULL || pgmoneta_deque_size(deque) == 0)
    {
       return 0;
@@ -184,6 +188,10 @@ pgmoneta_deque_poll(struct deque* deque, char** tag)
    {
       *tag = head->tag;
    }
+   else
+   {
+      free(head->tag);
+   }
    free(head);
 
    data = pgmoneta_value_data(val);
@@ -199,6 +207,10 @@ pgmoneta_deque_poll_last(struct deque* deque, char** tag)
    struct deque_node* tail = NULL;
    struct value* val = NULL;
    uintptr_t data = 0;
+   if (tag != NULL)
+   {
+      *tag = NULL;
+   }
    if (deque == NULL || pgmoneta_deque_size(deque) == 0)
    {
       return 0;
@@ -220,6 +232,10 @@ pgmoneta_deque_poll_last(struct deque* deque, char** tag)
    {
       *tag = tail->tag;
    }
+   else
+   {
+      free(tail->tag);
+   }
    free(tail);
 
    data = pgmoneta_value_data(val);
@@ -234,6 +250,11 @@ pgmoneta_deque_peek(struct deque* deque, char** tag)
 {
    struct deque_node* head = NULL;
    struct value* val = NULL;
+   uintptr_t data = 0;
+   if (tag != NULL)
+   {
+      *tag = NULL;
+   }
    if (deque == NULL || pgmoneta_deque_size(deque) == 0)
    {
       return 0;
@@ -251,8 +272,9 @@ pgmoneta_deque_peek(struct deque* deque, char** tag)
    {
       *tag = head->tag;
    }
+   data = pgmoneta_value_data(val);
    deque_unlock(deque);
-   return pgmoneta_value_data(val);
+   return data;
 }
 
 uintptr_t
@@ -260,6 +282,11 @@ pgmoneta_deque_peek_last(struct deque* deque, char** tag)
 {
    struct deque_node* tail = NULL;
    struct value* val = NULL;
+   uintptr_t data = 0;
+   if (tag != NULL)
+   {
+      *tag = NULL;
+   }
    if (deque == NULL || pgmoneta_deque_size(deque) == 0)
    {
       return 0;
@@ -277,8 +304,9 @@ pgmoneta_deque_peek_last(struct deque* deque, char** tag)
    {
       *tag = tail->tag;
    }
+   data = pgmoneta_value_data(val);
    deque_unlock(deque);
-   return pgmoneta_value_data(val);
+   return data;
 }
 
 uintptr_t
