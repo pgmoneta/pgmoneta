@@ -1415,7 +1415,7 @@ json_stream_parse_item(struct json_reader* reader, struct json** item)
                   }
                   free(str);
                   str = NULL;
-                  pgmoneta_json_put(i, key, (uintptr_t)num, ValueFloat);
+                  pgmoneta_json_put(i, key, pgmoneta_value_from_float(num), ValueFloat);
                }
                else
                {
