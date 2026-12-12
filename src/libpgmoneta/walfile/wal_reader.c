@@ -571,6 +571,7 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
             goto error;
          }
          decoded->partial = true;
+         decoded->lsn = wal_file->long_phd->std.xlp_pageaddr;
          if (pgmoneta_deque_add(wal_file->records, NULL, (uintptr_t)decoded, ValueRef))
          {
             free(decoded);
@@ -622,6 +623,7 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
                goto error;
             }
             decoded->partial = true;
+            decoded->lsn = base + next_record;
             if (pgmoneta_deque_add(wal_file->records, NULL, (uintptr_t)decoded, ValueRef))
             {
                free(decoded);

@@ -41,6 +41,7 @@
 #include <stddef.h>
 #include <utils.h>
 #include <wal.h>
+#include <wal_interactive.h>
 #include <walfile.h>
 #include <walfile/rmgr.h>
 #include <walfile/wal_reader.h>
@@ -73,8 +74,6 @@
 #define COL_WIDTH_COMBINED_SIZE 14
 #define COL_WIDTH_COMBINED_PCT  10
 
-#define WAL_FILTER_MAX_TOKENS   32
-
 static int describe_walfile(char* path, enum value_type type, FILE* output, bool quiet, bool color, struct deque* rms, uint64_t start_lsn, uint64_t end_lsn, struct deque* xids, uint32_t limit, bool summary, char** included_objects);
 static int describe_walfile_internal(char* path, enum value_type type, FILE* out, bool quiet, bool color, struct deque* rms, uint64_t start_lsn, uint64_t end_lsn, struct deque* xids, uint32_t limit, bool summary, char** included_objects, struct column_widths* provided_widths);
 static int describe_walfiles_in_directory(char* dir_path, enum value_type type, FILE* output, bool quiet, bool color, struct deque* rms, uint64_t start_lsn, uint64_t end_lsn, struct deque* xids, uint32_t limit, bool summary, char** included_objects);
@@ -102,25 +101,6 @@ enum column_index {
    COL_XID,
    COL_DESCRIPTION,
    COL_COUNT
-};
-
-/* WAL record wrapper for UI display */
-struct wal_record_ui
-{
-   char filename[512];
-   char rmgr[32];
-   uint64_t start_lsn;
-   uint64_t end_lsn;
-   uint32_t rec_len;
-   uint32_t tot_len;
-   uint32_t xid;
-   char timestamp[64];
-   char description[512];
-   char hex_data[512];
-   bool verified;
-   char verification_status[64];
-   struct decoded_xlog_record* record; /* Pointer to actual record */
-   bool marked;                        /* For YAML file generation */
 };
 
 /* Field types for search queries */
@@ -155,21 +135,6 @@ struct wal_search_criteria
    bool has_end_lsn;
    bool has_xid;
    bool has_description;
-};
-
-/* Filter criteria for interactive mode */
-struct wal_filter_criteria
-{
-   char rmgr[256];
-   uint64_t start_lsn;
-   uint64_t end_lsn;
-   char xid_csv[256];
-   char relation[256];
-   bool has_rmgr;
-   bool has_start_lsn;
-   bool has_end_lsn;
-   bool has_xid;
-   bool has_relation;
 };
 
 static const char* wal_search_rmgr_values[] = {
@@ -218,15 +183,10 @@ struct wal_file_entry
 /* UI state */
 struct ui_state
 {
+   struct wal_interactive_model model;
    char* wal_filename;
-   struct wal_record_ui* records;
-   size_t record_count;
-   size_t record_count_unfiltered;
-   size_t record_capacity;
-   struct walfile* wf;
 
    /* Filter state */
-   struct wal_filter_criteria filters;
 
    /* Navigation */
    size_t current_row;
@@ -267,7 +227,6 @@ struct ui_state
    size_t total_matches_in_field;
    enum wal_search_field current_search_field;
 
-   struct art* lsn_art;
    char current_search_query[256];
 };
 
@@ -285,7 +244,6 @@ static void wal_interactive_cleanup(struct ui_state* state);
 static char* wal_interactive_get_browse_directory(const char* path);
 static int wal_interactive_get_first_wal_path(const char* dir, char** first_wal_path);
 static int wal_interactive_load_file(struct ui_state* state, const char* path);
-static int wal_interactive_load_records(struct ui_state* state, char* wal_filename);
 static void wal_set_window_theme(WINDOW* win, int color_pair, bool border);
 static void wal_reset_completion_cycle(bool* active, int* cycle_index, char cycle_seed[][128], int fields);
 static bool wal_input_has_content(const char* input);
@@ -415,7 +373,7 @@ wal_get_known_values_for_field(struct ui_state* state, int field, const char* pa
       case 1:
       case 2:
       {
-         if (state != NULL && state->lsn_art != NULL && dynamic_array_out != NULL)
+         if (state != NULL && state->model.lsn_art != NULL && dynamic_array_out != NULL)
          {
             char upper_prefix[256] = {0};
             if (partial != NULL && strlen(partial) > 0)
@@ -425,7 +383,7 @@ wal_get_known_values_for_field(struct ui_state* state, int field, const char* pa
                   upper_prefix[j] = toupper((unsigned char)partial[j]);
                }
             }
-            pgmoneta_art_prefix_search(state->lsn_art, upper_prefix, dynamic_array_out, 64);
+            pgmoneta_art_prefix_search(state->model.lsn_art, upper_prefix, dynamic_array_out, 64);
 
             // Apply bound filtering for End LSN (field 2)
             if (field == 2 && field_inputs != NULL && wal_input_has_content(field_inputs[1]))
@@ -708,8 +666,8 @@ wal_interactive_init(struct ui_state* state, const char* wal_filename)
    memset(state, 0, sizeof(struct ui_state));
 
    state->wal_filename = strdup(wal_filename);
-   state->record_capacity = 1000;
-   state->records = calloc(state->record_capacity, sizeof(struct wal_record_ui));
+   state->model.record_capacity = 1000;
+   state->model.records = calloc(state->model.record_capacity, sizeof(struct wal_record_ui));
    state->mode = DISPLAY_MODE_TEXT;
    state->show_verification = true;
 
@@ -892,16 +850,16 @@ wal_interactive_load_file(struct ui_state* state, const char* path)
       return -1;
    }
 
-   if (state->wf != NULL)
+   if (state->model.wf != NULL)
    {
-      pgmoneta_destroy_walfile(state->wf);
-      state->wf = NULL;
+      pgmoneta_destroy_walfile(state->model.wf);
+      state->model.wf = NULL;
    }
 
-   if (state->records != NULL)
+   if (state->model.records != NULL)
    {
-      free(state->records);
-      state->records = NULL;
+      free(state->model.records);
+      state->model.records = NULL;
    }
 
    if (state->wal_filename != NULL)
@@ -910,13 +868,13 @@ wal_interactive_load_file(struct ui_state* state, const char* path)
       state->wal_filename = NULL;
    }
 
-   state->record_count = 0;
-   state->record_capacity = 1000;
+   state->model.record_count = 0;
+   state->model.record_capacity = 1000;
    state->current_row = 0;
    state->scroll_offset = 0;
 
-   state->records = calloc(state->record_capacity, sizeof(struct wal_record_ui));
-   if (state->records == NULL)
+   state->model.records = calloc(state->model.record_capacity, sizeof(struct wal_record_ui));
+   if (state->model.records == NULL)
    {
       return -1;
    }
@@ -927,7 +885,7 @@ wal_interactive_load_file(struct ui_state* state, const char* path)
       return -1;
    }
 
-   if (wal_interactive_load_records(state, state->wal_filename) != 0)
+   if (pgmoneta_wal_interactive_load_records(&state->model, state->wal_filename) != 0)
    {
       return -1;
    }
@@ -943,464 +901,6 @@ wal_interactive_load_file(struct ui_state* state, const char* path)
  * @param magic_value WAL file magic number
  * @return Allocated string with description 
  */
-static char*
-get_simple_record_description(struct decoded_xlog_record* record, uint16_t magic_value)
-{
-   char* rm_desc = NULL;
-   char* backup_str = NULL;
-   char* enhanced_desc = NULL;
-   char* final_desc = NULL;
-   uint32_t fpi_len = 0; // Initialize to 0
-
-   if (record == NULL || record->partial)
-   {
-      return strdup("Partial record or NULL");
-   }
-
-   rm_desc = malloc(1);
-   if (rm_desc)
-   {
-      rm_desc[0] = '\0';
-   }
-
-   backup_str = malloc(1);
-   if (backup_str)
-   {
-      backup_str[0] = '\0';
-   }
-
-   if (rmgr_table[record->header.xl_rmid].rm_desc != NULL)
-   {
-      rm_desc = rmgr_table[record->header.xl_rmid].rm_desc(rm_desc, record);
-   }
-
-   backup_str = get_record_block_ref_info(backup_str, record, false, true, &fpi_len, magic_value);
-
-   char* record_desc = pgmoneta_format_and_append(NULL, "%s %s",
-                                                  rm_desc ? rm_desc : "",
-                                                  backup_str ? backup_str : "");
-
-   if (rm_desc == NULL || strlen(rm_desc) == 0)
-   {
-      enhanced_desc = enhance_description(backup_str, record->header.xl_rmid, record->header.xl_info);
-   }
-   else
-   {
-      enhanced_desc = enhance_description(record_desc, record->header.xl_rmid, record->header.xl_info);
-   }
-
-   bool has_enhanced = enhanced_desc && strlen(enhanced_desc) > 0;
-   bool has_backup = backup_str && strlen(backup_str) > 0;
-   bool both_empty = !has_enhanced && !has_backup;
-
-   if (both_empty)
-   {
-      final_desc = strdup("<empty>");
-   }
-   else if (has_enhanced)
-   {
-      final_desc = strdup(enhanced_desc);
-   }
-   else
-   {
-      final_desc = strdup(backup_str);
-   }
-
-   free(rm_desc);
-   free(backup_str);
-   free(enhanced_desc);
-   free(record_desc);
-
-   return final_desc;
-}
-
-/**
- * Load WAL records from file and prepare for UI display
- * 
- * @param state UI state structure
- * @param wal_filename Path to WAL file
- * @return 0 on success, -1 on error
- */
-static int
-wal_interactive_load_records(struct ui_state* state, char* wal_filename)
-{
-   struct walfile* wf = NULL;
-   char* from = NULL;
-   char* to = NULL;
-   struct deque_iterator* iter = NULL;
-   int ret = 0;
-   char secure_temp_dir[MAX_PATH];
-   bool secure_temp_dir_created = false;
-
-   if (state->wf != NULL)
-   {
-      pgmoneta_destroy_walfile(state->wf);
-      state->wf = NULL;
-   }
-
-   /* Extract compressed WAL file if needed */
-   pgmoneta_snprintf(secure_temp_dir, sizeof(secure_temp_dir), "%s/pgmoneta-walinfo-XXXXXX", pgmoneta_get_tmpdir());
-   if (mkdtemp(secure_temp_dir) == NULL)
-   {
-      fprintf(stderr, "Failed to create temporary directory '%s': %s\n", secure_temp_dir, strerror(errno));
-      goto error;
-   }
-   secure_temp_dir_created = true;
-
-   from = pgmoneta_append(from, wal_filename);
-   to = pgmoneta_format_and_append(to, "%s/%s", secure_temp_dir, basename((char*)wal_filename));
-
-   if (pgmoneta_extract_file(from, PGMONETA_FILE_TYPE_UNKNOWN, true, NULL, &to))
-   {
-      goto error;
-   }
-
-   /* Read the WAL file using pgmoneta's function */
-   if (pgmoneta_read_walfile(-1, to, &wf) != 0)
-   {
-      goto error;
-   }
-
-   if (wf == NULL || wf->records == NULL)
-   {
-      goto error;
-   }
-
-   state->record_count = 0;
-   size_t deque_size = pgmoneta_deque_size(wf->records);
-
-   /* Allocate memory for records if needed */
-   if (deque_size > state->record_capacity)
-   {
-      state->record_capacity = deque_size;
-      struct wal_record_ui* new_records =
-         realloc(state->records,
-                 state->record_capacity * sizeof(struct wal_record_ui));
-
-      if (new_records == NULL)
-      {
-         goto error;
-      }
-
-      state->records = new_records;
-   }
-
-   /* Create iterator to walk through records */
-   if (pgmoneta_deque_iterator_create(wf->records, &iter) != 0)
-   {
-      goto error;
-   }
-
-   /* Process each record */
-   while (pgmoneta_deque_iterator_next(iter))
-   {
-      struct decoded_xlog_record* record =
-         (struct decoded_xlog_record*)iter->value->data;
-
-      if (record == NULL || record->partial)
-      {
-         continue;
-      }
-
-      /* Grow array if needed */
-      if (state->record_count >= state->record_capacity)
-      {
-         state->record_capacity *= 2;
-         struct wal_record_ui* new_records =
-            realloc(state->records,
-                    state->record_capacity * sizeof(struct wal_record_ui));
-
-         if (new_records == NULL)
-         {
-            goto error;
-         }
-
-         state->records = new_records;
-      }
-
-      struct wal_record_ui* rec_ui = &state->records[state->record_count];
-
-      /* Get resource manager name */
-      const char* rmgr_name = pgmoneta_rmgr_get_name(record->header.xl_rmid);
-      if (rmgr_name != NULL)
-      {
-         pgmoneta_snprintf(rec_ui->rmgr, sizeof(rec_ui->rmgr), "%s", rmgr_name);
-      }
-      else
-      {
-         pgmoneta_snprintf(rec_ui->rmgr, sizeof(rec_ui->rmgr), "UNKNOWN");
-      }
-
-      /* LSN values */
-      rec_ui->start_lsn = record->header.xl_prev;
-      rec_ui->end_lsn = record->lsn;
-
-      /* Total length */
-      rec_ui->tot_len = record->header.xl_tot_len;
-
-      /* Calculate rec_len by subtracting FPI length */
-      uint32_t fpi_len = 0;
-      for (int block_id = 0; block_id <= record->max_block_id; block_id++)
-      {
-         if (record->blocks[block_id].has_image)
-         {
-            fpi_len += record->blocks[block_id].bimg_len;
-         }
-      }
-
-      rec_ui->rec_len = (rec_ui->tot_len >= fpi_len) ? (rec_ui->tot_len - fpi_len) : rec_ui->tot_len;
-
-      /* Transaction ID */
-      rec_ui->xid = record->header.xl_xid;
-
-      /* get timestamp - either from record or lookup in XID timestamp map */
-      char* timestamp_str = NULL;
-      if (record->has_xact_timestamp)
-      {
-         timestamp_str = pgmoneta_wal_timestamptz_to_str(record->xact_timestamp);
-      }
-      else if (wf->xid_ts_map != NULL && rec_ui->xid != INVALID_TRANSACTION_ID)
-      {
-         timestamp_tz ts = 0;
-         if (pgmoneta_xid_timestamp_map_get(wf->xid_ts_map, rec_ui->xid, &ts) == 0)
-         {
-            timestamp_str = pgmoneta_wal_timestamptz_to_str(ts);
-         }
-      }
-
-      if (timestamp_str != NULL)
-      {
-         pgmoneta_snprintf(rec_ui->timestamp, sizeof(rec_ui->timestamp), "%s", timestamp_str);
-         /* No free needed - pgmoneta_wal_timestamptz_to_str returns static buffer */
-      }
-      else
-      {
-         rec_ui->timestamp[0] = '\0';
-      }
-
-      /* Get human-readable description */
-      char* desc = get_simple_record_description(record, wf->magic_number);
-      if (desc != NULL)
-      {
-         pgmoneta_snprintf(rec_ui->description, sizeof(rec_ui->description), "%s", desc);
-         free(desc);
-      }
-      else
-      {
-         pgmoneta_snprintf(rec_ui->description, sizeof(rec_ui->description),
-                           "XID: %u", rec_ui->xid);
-      }
-
-      /* Generate hex dump for binary mode */
-      rec_ui->hex_data[0] = '\0';
-      int hex_pos = 0;
-      if (record->main_data != NULL && record->main_data_len > 0)
-      {
-         uint32_t max_bytes =
-            (record->main_data_len < 170) ? record->main_data_len : 170;
-
-         size_t hex_data_size = sizeof(rec_ui->hex_data);
-
-         for (uint32_t j = 0;
-              j < max_bytes && (size_t)hex_pos < hex_data_size - 3;
-              j++)
-         {
-            hex_pos += pgmoneta_snprintf(rec_ui->hex_data + hex_pos,
-                                         hex_data_size - (size_t)hex_pos,
-                                         "%02X ",
-                                         (uint8_t)record->main_data[j]);
-         }
-      }
-
-      rec_ui->verified = false;
-      pgmoneta_snprintf(rec_ui->verification_status, sizeof(rec_ui->verification_status), "Unchecked");
-
-      rec_ui->record = record;
-      rec_ui->marked = false;
-
-      state->record_count++;
-   }
-
-   state->wf = wf;
-   ret = 0;
-
-   /* Rebuild the LSN index, only on success since state->wf is destroyed on error */
-   state->record_count_unfiltered = state->record_count;
-
-   if (state->lsn_art != NULL)
-   {
-      pgmoneta_art_destroy(state->lsn_art);
-      state->lsn_art = NULL;
-   }
-   pgmoneta_art_create(&state->lsn_art);
-
-   for (size_t i = 0; i < state->record_count; i++)
-   {
-      char* sl = pgmoneta_lsn_to_string(state->records[i].start_lsn);
-      char* el = pgmoneta_lsn_to_string(state->records[i].end_lsn);
-      if (sl != NULL)
-      {
-         pgmoneta_art_insert(state->lsn_art, sl, 0, ValueInt32);
-         free(sl);
-      }
-      if (el != NULL)
-      {
-         pgmoneta_art_insert(state->lsn_art, el, 0, ValueInt32);
-         free(el);
-      }
-   }
-
-   goto cleanup;
-
-error:
-   ret = -1;
-   pgmoneta_destroy_walfile(wf);
-
-cleanup:
-   if (iter != NULL)
-   {
-      pgmoneta_deque_iterator_destroy(iter);
-   }
-   if (to != NULL)
-   {
-      free(to);
-   }
-   if (secure_temp_dir_created)
-   {
-      pgmoneta_delete_directory(secure_temp_dir);
-   }
-   free(from);
-
-   return ret;
-}
-
-/**
- * Split comma-separated values, trim spaces; tokens up to 256 chars each.
- *
- * @param csv The string
- * @param tokens Output rows
- * @param max_tokens Maximum tokens
- * @return Number of tokens
- */
-static int
-wal_split_csv_trim(const char* csv, char (*tokens)[256], int max_tokens)
-{
-   char buf[1024];
-   int n = 0;
-
-   if (csv == NULL || *csv == '\0' || max_tokens <= 0)
-   {
-      return 0;
-   }
-
-   pgmoneta_snprintf(buf, sizeof(buf), "%s", csv);
-
-   char* p = buf;
-   while (*p != '\0' && n < max_tokens)
-   {
-      while (*p != '\0' && isspace((unsigned char)*p))
-      {
-         p++;
-      }
-      if (*p == '\0')
-      {
-         break;
-      }
-
-      char* start = p;
-      while (*p != '\0' && *p != ',')
-      {
-         p++;
-      }
-      char saved = *p;
-      *p = '\0';
-
-      char* t = start + strlen(start);
-      while (t > start && isspace((unsigned char)*(t - 1)))
-      {
-         t--;
-      }
-      *t = '\0';
-
-      if (start[0] != '\0')
-      {
-         pgmoneta_snprintf(tokens[n], 256, "%s", start);
-         n++;
-      }
-
-      if (saved == '\0')
-      {
-         break;
-      }
-      p++;
-   }
-
-   return n;
-}
-
-static bool
-wal_relation_token_matches(struct wal_record_ui* rec, const char* token)
-{
-   uint32_t oid_val = 0;
-   char token_buf[256];
-
-   if (rec == NULL || token == NULL || strlen(token) == 0)
-   {
-      return false;
-   }
-
-   pgmoneta_snprintf(token_buf, sizeof(token_buf), "%s", token);
-
-   char* resolved_oid = NULL;
-   if (pgmoneta_get_relation_oid(token_buf, &resolved_oid) == 0 && resolved_oid != NULL)
-   {
-      char* endptr;
-      oid_val = (uint32_t)strtoul(resolved_oid, &endptr, 10);
-      free(resolved_oid);
-      if (*endptr != '\0' || oid_val == 0)
-      {
-         oid_val = 0;
-      }
-   }
-   else
-   {
-      char* endptr;
-      oid_val = (uint32_t)strtoul(token, &endptr, 10);
-      if (*endptr != '\0' || oid_val == 0)
-      {
-         oid_val = 0;
-      }
-   }
-
-   if (oid_val > 0 && rec->record != NULL)
-   {
-      for (int block_id = 0; block_id <= rec->record->max_block_id; block_id++)
-      {
-         if (rec->record->blocks[block_id].in_use)
-         {
-            if (rec->record->blocks[block_id].rlocator.relNumber == oid_val)
-            {
-               return true;
-            }
-         }
-      }
-   }
-
-   if (strstr(rec->description, token) != NULL)
-   {
-      return true;
-   }
-
-   return false;
-}
-
-static bool
-wal_filters_active(struct ui_state* state)
-{
-   struct wal_filter_criteria* f = &state->filters;
-
-   return f->has_rmgr || f->has_start_lsn || f->has_end_lsn || f->has_xid || f->has_relation;
-}
 
 /**
  * Short human-readable summary of active filters (truncated for header line).
@@ -1408,7 +908,7 @@ wal_filters_active(struct ui_state* state)
 static void
 wal_format_filter_summary(struct ui_state* state, char* buf, size_t buf_size)
 {
-   struct wal_filter_criteria* f = &state->filters;
+   struct wal_filter_criteria* f = &state->model.filters;
    size_t pos = 0;
    bool need_sep = false;
 
@@ -1460,143 +960,6 @@ wal_format_filter_summary(struct ui_state* state, char* buf, size_t buf_size)
  * 
  * @param state UI state structure
  */
-static void
-wal_apply_filters(struct ui_state* state)
-{
-   if (!wal_filters_active(state))
-   {
-      return;
-   }
-
-   char rmgr_tok[WAL_FILTER_MAX_TOKENS][256];
-   char xid_tok[WAL_FILTER_MAX_TOKENS][256];
-   char rel_tok[WAL_FILTER_MAX_TOKENS][256];
-   int n_rmgr = 0;
-   int n_xid = 0;
-   int n_rel = 0;
-
-   if (state->filters.has_rmgr)
-   {
-      n_rmgr = wal_split_csv_trim(state->filters.rmgr, rmgr_tok, WAL_FILTER_MAX_TOKENS);
-   }
-   if (state->filters.has_xid)
-   {
-      n_xid = wal_split_csv_trim(state->filters.xid_csv, xid_tok, WAL_FILTER_MAX_TOKENS);
-   }
-   if (state->filters.has_relation)
-   {
-      n_rel = wal_split_csv_trim(state->filters.relation, rel_tok, WAL_FILTER_MAX_TOKENS);
-   }
-
-   size_t new_count = 0;
-   for (size_t i = 0; i < state->record_count; i++)
-   {
-      struct wal_record_ui* rec = &state->records[i];
-      bool matches = true;
-
-      if (state->filters.has_rmgr && n_rmgr > 0)
-      {
-         bool rmgr_ok = false;
-         for (int t = 0; t < n_rmgr; t++)
-         {
-            if (strcasecmp(rec->rmgr, rmgr_tok[t]) == 0)
-            {
-               rmgr_ok = true;
-               break;
-            }
-         }
-         if (!rmgr_ok)
-         {
-            matches = false;
-         }
-      }
-
-      if (matches && state->filters.has_start_lsn)
-      {
-         if (rec->start_lsn < state->filters.start_lsn)
-         {
-            matches = false;
-         }
-      }
-
-      if (matches && state->filters.has_end_lsn)
-      {
-         if (rec->end_lsn > state->filters.end_lsn)
-         {
-            matches = false;
-         }
-      }
-
-      if (matches && state->filters.has_xid && n_xid > 0)
-      {
-         bool xid_ok = false;
-         for (int t = 0; t < n_xid; t++)
-         {
-            uint32_t xv = (uint32_t)strtoul(xid_tok[t], NULL, 10);
-            if (rec->xid == xv)
-            {
-               xid_ok = true;
-               break;
-            }
-         }
-         if (!xid_ok)
-         {
-            matches = false;
-         }
-      }
-
-      if (matches && state->filters.has_relation && n_rel > 0)
-      {
-         bool relation_ok = false;
-         for (int t = 0; t < n_rel; t++)
-         {
-            if (wal_relation_token_matches(rec, rel_tok[t]))
-            {
-               relation_ok = true;
-               break;
-            }
-         }
-         if (!relation_ok)
-         {
-            matches = false;
-         }
-      }
-
-      if (matches)
-      {
-         if (new_count != i)
-         {
-            state->records[new_count] = state->records[i];
-         }
-         new_count++;
-      }
-   }
-
-   state->record_count = new_count;
-
-   if (state->lsn_art != NULL)
-   {
-      pgmoneta_art_destroy(state->lsn_art);
-      state->lsn_art = NULL;
-   }
-   pgmoneta_art_create(&state->lsn_art);
-
-   for (size_t i = 0; i < state->record_count; i++)
-   {
-      char* sl = pgmoneta_lsn_to_string(state->records[i].start_lsn);
-      char* el = pgmoneta_lsn_to_string(state->records[i].end_lsn);
-      if (sl != NULL)
-      {
-         pgmoneta_art_insert(state->lsn_art, sl, 0, ValueInt32);
-         free(sl);
-      }
-      if (el != NULL)
-      {
-         pgmoneta_art_insert(state->lsn_art, el, 0, ValueInt32);
-         free(el);
-      }
-   }
-}
 
 /**
  * Generate walfilter YAML from marked records
@@ -1618,9 +981,9 @@ generate_walfilter_yaml(struct ui_state* state)
       goto error;
    }
 
-   for (size_t i = 0; i < state->record_count; i++)
+   for (size_t i = 0; i < state->model.record_count; i++)
    {
-      struct wal_record_ui* record = &state->records[i];
+      struct wal_record_ui* record = &state->model.records[i];
       if (record->marked && record->xid > 0)
       {
          bool exists = false;
@@ -2006,7 +1369,7 @@ wal_search(struct ui_state* state, struct wal_search_criteria* criteria)
          /* Check Description */
          if (matches_all && criteria->has_description && criteria->description != NULL)
          {
-            char* desc = get_simple_record_description(record, wf->magic_number);
+            char* desc = pgmoneta_wal_record_description(record, wf->magic_number);
             if (desc != NULL)
             {
                size_t desc_len = strlen(desc);
@@ -2167,25 +1530,25 @@ cleanup_iteration:
       state->wal_filename = strdup(first_file);
 
       /* Reload current file with first result file */
-      if (state->wf != NULL)
+      if (state->model.wf != NULL)
       {
-         pgmoneta_destroy_walfile(state->wf);
-         state->wf = NULL;
+         pgmoneta_destroy_walfile(state->model.wf);
+         state->model.wf = NULL;
       }
 
-      if (state->records != NULL)
+      if (state->model.records != NULL)
       {
-         free(state->records);
-         state->records = NULL;
+         free(state->model.records);
+         state->model.records = NULL;
       }
 
-      state->record_count = 0;
-      state->record_capacity = 1000;
-      state->records = calloc(state->record_capacity, sizeof(struct wal_record_ui));
+      state->model.record_count = 0;
+      state->model.record_capacity = 1000;
+      state->model.records = calloc(state->model.record_capacity, sizeof(struct wal_record_ui));
 
-      if (state->records != NULL && wal_interactive_load_records(state, first_file) == 0)
+      if (state->model.records != NULL && pgmoneta_wal_interactive_load_records(&state->model, first_file) == 0)
       {
-         if (first_result->record_index < state->record_count)
+         if (first_result->record_index < state->model.record_count)
          {
             state->current_row = first_result->record_index;
             state->current_highlight_row = first_result->record_index;
@@ -2309,26 +1672,26 @@ wal_search_load_file_from_result(struct ui_state* state, const char* filename, c
    state->wal_filename = strdup(file_path);
 
    /* Clear old records */
-   if (state->records != NULL)
+   if (state->model.records != NULL)
    {
-      free(state->records);
-      state->records = NULL;
+      free(state->model.records);
+      state->model.records = NULL;
    }
 
-   state->record_count = 0;
-   state->record_capacity = 1000;
-   state->records = calloc(state->record_capacity, sizeof(struct wal_record_ui));
+   state->model.record_count = 0;
+   state->model.record_capacity = 1000;
+   state->model.records = calloc(state->model.record_capacity, sizeof(struct wal_record_ui));
 
    /* Load new records from file */
-   if (state->records != NULL && wal_interactive_load_records(state, file_path) == 0)
+   if (state->model.records != NULL && pgmoneta_wal_interactive_load_records(&state->model, file_path) == 0)
    {
       /* Count matches of the search query in the current field of the matched record */
       if (state->directory_result_count > 0 && state->current_search_index < state->directory_result_count)
       {
          struct search_result_ui* result = &state->directory_results[state->current_search_index];
-         if (result->record_index < state->record_count)
+         if (result->record_index < state->model.record_count)
          {
-            struct wal_record_ui* rec = &state->records[result->record_index];
+            struct wal_record_ui* rec = &state->model.records[result->record_index];
             const char* field_data = NULL;
             int match_count = 0;
 
@@ -2648,10 +2011,10 @@ draw_main_content(struct ui_state* state)
    wattroff(state->main_win, A_BOLD | A_UNDERLINE);
 
    /* Display records with exact pgmoneta formatting */
-   for (int i = 0; i < height - 2 && (i + (int)state->scroll_offset) < (int)state->record_count; i++)
+   for (int i = 0; i < height - 2 && (i + (int)state->scroll_offset) < (int)state->model.record_count; i++)
    {
       size_t idx = i + state->scroll_offset;
-      struct wal_record_ui* rec_ui = &state->records[idx];
+      struct wal_record_ui* rec_ui = &state->model.records[idx];
 
       /* Highlight current row */
       if (idx == state->current_row)
@@ -2659,7 +2022,13 @@ draw_main_content(struct ui_state* state)
          wattron(state->main_win, A_REVERSE);
       }
 
-      if (state->mode == DISPLAY_MODE_TEXT)
+      if (rec_ui->partial)
+      {
+         mvwprintw(state->main_win, i + 2, 2, "%-*s | %X/%X | %s",
+                   rm_width, rec_ui->rmgr, (uint32_t)(rec_ui->start_lsn >> 32), (uint32_t)rec_ui->start_lsn,
+                   state->mode == DISPLAY_MODE_BINARY ? rec_ui->hex_data : rec_ui->description);
+      }
+      else if (state->mode == DISPLAY_MODE_TEXT)
       {
          int col = 2;
 
@@ -2849,12 +2218,12 @@ draw_main_content(struct ui_state* state)
 static void
 show_detail_view(struct ui_state* state)
 {
-   if (state->current_row >= state->record_count)
+   if (state->current_row >= state->model.record_count)
    {
       return;
    }
 
-   struct wal_record_ui* rec_ui = &state->records[state->current_row];
+   struct wal_record_ui* rec_ui = &state->model.records[state->current_row];
 
    int height = 30;
    int width = 100;
@@ -2875,6 +2244,19 @@ show_detail_view(struct ui_state* state)
    wattron(detail_win, A_BOLD);
    mvwprintw(detail_win, 1, 2, "WAL Record Details");
    wattroff(detail_win, A_BOLD);
+
+   if (rec_ui->partial)
+   {
+      mvwprintw(detail_win, 3, 2, "%s", rec_ui->description);
+      mvwprintw(detail_win, 4, 2, "Segment start LSN: %X/%X",
+                (uint32_t)(rec_ui->start_lsn >> 32), (uint32_t)rec_ui->start_lsn);
+      mvwprintw(detail_win, 5, 2, "Record fields, binary data and verification are unavailable.");
+      mvwprintw(detail_win, height - 2, 2, "Press any key to return...");
+      wrefresh(detail_win);
+      getch();
+      delwin(detail_win);
+      return;
+   }
 
    int row = 3;
 
@@ -3070,7 +2452,7 @@ draw_status(struct ui_state* state)
                 filename_display);
       wattroff(state->status_win, A_BOLD | COLOR_PAIR(3));
    }
-   else if (wal_filters_active(state))
+   else if (pgmoneta_wal_filters_active(&state->model))
    {
       int width = getmaxx(state->status_win);
       char sum[512];
@@ -3079,7 +2461,7 @@ draw_status(struct ui_state* state)
       wal_format_filter_summary(state, sum, sizeof(sum));
       pgmoneta_snprintf(status, sizeof(status),
                         "Showing %zu of %zu records (filtered) | Row %zu | %s",
-                        state->record_count, state->record_count_unfiltered, state->current_row + 1, sum);
+                        state->model.record_count, state->model.record_count_unfiltered, state->current_row + 1, sum);
 
       wattron(state->status_win, A_BOLD | COLOR_PAIR(3));
       mvwprintw(state->status_win, 0, 2, "%.*s", width - 3, status);
@@ -3105,7 +2487,7 @@ draw_footer(struct ui_state* state)
       pgmoneta_snprintf(footer_text, sizeof(footer_text),
                         "Search: n=Next | p=Prev | s=New Search | Esc=Clear | q=Quit");
    }
-   else if (wal_filters_active(state))
+   else if (pgmoneta_wal_filters_active(&state->model))
    {
       pgmoneta_snprintf(footer_text, sizeof(footer_text),
                         "Filter: m=Mark | g=YAML from marks | u=Clear filters | q=Quit");
@@ -3119,7 +2501,7 @@ draw_footer(struct ui_state* state)
                         "Up/Down=Navigate | Enter=Detail | s=Search | f=Filter | v=Verify | l=Load | ?=Help | q=Quit");
       pgmoneta_snprintf(status_text, sizeof(status_text),
                         "Records: %zu | Current: %zu",
-                        state->record_count, state->current_row + 1);
+                        state->model.record_count, state->current_row + 1);
 
       status_col = width - (int)strlen(status_text) - 2;
       left_width = status_col - 3;
@@ -3805,10 +3187,10 @@ handle_search_input(struct ui_state* state)
 static void
 wal_clear_filters(struct ui_state* state)
 {
-   memset(&state->filters, 0, sizeof(state->filters));
+   memset(&state->model.filters, 0, sizeof(state->model.filters));
    if (state->wal_filename != NULL)
    {
-      wal_interactive_load_records(state, state->wal_filename);
+      pgmoneta_wal_interactive_load_records(&state->model, state->wal_filename);
    }
    state->current_row = 0;
    state->scroll_offset = 0;
@@ -3824,37 +3206,37 @@ handle_filter_input(struct ui_state* state)
    char relation_input[256] = {0};
 
    /* Pre-fill buffers with existing filter values */
-   if (wal_filters_active(state))
+   if (pgmoneta_wal_filters_active(&state->model))
    {
-      if (state->filters.has_rmgr)
+      if (state->model.filters.has_rmgr)
       {
-         pgmoneta_snprintf(rmgr_input, sizeof(rmgr_input), "%s", state->filters.rmgr);
+         pgmoneta_snprintf(rmgr_input, sizeof(rmgr_input), "%s", state->model.filters.rmgr);
       }
-      if (state->filters.has_start_lsn)
+      if (state->model.filters.has_start_lsn)
       {
-         char* s = pgmoneta_lsn_to_string(state->filters.start_lsn);
+         char* s = pgmoneta_lsn_to_string(state->model.filters.start_lsn);
          if (s != NULL)
          {
             pgmoneta_snprintf(start_lsn_input, sizeof(start_lsn_input), "%s", s);
             free(s);
          }
       }
-      if (state->filters.has_end_lsn)
+      if (state->model.filters.has_end_lsn)
       {
-         char* s = pgmoneta_lsn_to_string(state->filters.end_lsn);
+         char* s = pgmoneta_lsn_to_string(state->model.filters.end_lsn);
          if (s != NULL)
          {
             pgmoneta_snprintf(end_lsn_input, sizeof(end_lsn_input), "%s", s);
             free(s);
          }
       }
-      if (state->filters.has_xid)
+      if (state->model.filters.has_xid)
       {
-         pgmoneta_snprintf(xid_input, sizeof(xid_input), "%s", state->filters.xid_csv);
+         pgmoneta_snprintf(xid_input, sizeof(xid_input), "%s", state->model.filters.xid_csv);
       }
-      if (state->filters.has_relation)
+      if (state->model.filters.has_relation)
       {
-         pgmoneta_snprintf(relation_input, sizeof(relation_input), "%s", state->filters.relation);
+         pgmoneta_snprintf(relation_input, sizeof(relation_input), "%s", state->model.filters.relation);
       }
    }
 
@@ -3871,59 +3253,46 @@ handle_filter_input(struct ui_state* state)
    }
 
    /* Apply filter criteria */
-   memset(&state->filters, 0, sizeof(state->filters));
+   memset(&state->model.filters, 0, sizeof(state->model.filters));
 
    if (strlen(rmgr_input) > 0)
    {
-      pgmoneta_snprintf(state->filters.rmgr, sizeof(state->filters.rmgr), "%s", rmgr_input);
-      state->filters.has_rmgr = true;
+      pgmoneta_snprintf(state->model.filters.rmgr, sizeof(state->model.filters.rmgr), "%s", rmgr_input);
+      state->model.filters.has_rmgr = true;
    }
 
    if (strlen(start_lsn_input) > 0)
    {
-      if (!pgmoneta_string_to_lsn(start_lsn_input, &state->filters.start_lsn))
+      if (!pgmoneta_string_to_lsn(start_lsn_input, &state->model.filters.start_lsn))
       {
-         state->filters.has_start_lsn = true;
+         state->model.filters.has_start_lsn = true;
       }
    }
 
    if (strlen(end_lsn_input) > 0)
    {
-      if (!pgmoneta_string_to_lsn(end_lsn_input, &state->filters.end_lsn))
+      if (!pgmoneta_string_to_lsn(end_lsn_input, &state->model.filters.end_lsn))
       {
-         state->filters.has_end_lsn = true;
+         state->model.filters.has_end_lsn = true;
       }
    }
 
    if (strlen(xid_input) > 0)
    {
-      pgmoneta_snprintf(state->filters.xid_csv, sizeof(state->filters.xid_csv), "%s", xid_input);
-      state->filters.has_xid = true;
+      pgmoneta_snprintf(state->model.filters.xid_csv, sizeof(state->model.filters.xid_csv), "%s", xid_input);
+      state->model.filters.has_xid = true;
    }
 
    if (strlen(relation_input) > 0)
    {
-      pgmoneta_snprintf(state->filters.relation, sizeof(state->filters.relation), "%s", relation_input);
-      state->filters.has_relation = true;
+      pgmoneta_snprintf(state->model.filters.relation, sizeof(state->model.filters.relation), "%s", relation_input);
+      state->model.filters.has_relation = true;
    }
 
-   if (wal_interactive_load_records(state, state->wal_filename) == 0)
+   if (pgmoneta_wal_interactive_load_records(&state->model, state->wal_filename) == 0)
    {
-      wal_apply_filters(state);
+      pgmoneta_wal_apply_filters(&state->model);
    }
-}
-
-static int
-wal_interactive_verify(struct ui_state* state)
-{
-   /* Integrate with pg_waldump */
-   for (size_t i = 0; i < state->record_count; i++)
-   {
-      state->records[i].verified = true;
-      pgmoneta_snprintf(state->records[i].verification_status, sizeof(state->records[i].verification_status), "Verified");
-   }
-
-   return 0; // Success
 }
 
 static void
@@ -4361,13 +3730,13 @@ show_previous_wal_file(struct ui_state* state)
       return;
    }
 
-   if (state->record_count > 0)
+   if (state->model.record_count > 0)
    {
-      state->current_row = state->record_count - 1;
+      state->current_row = state->model.record_count - 1;
 
-      if (state->record_count > 20)
+      if (state->model.record_count > 20)
       {
-         state->scroll_offset = state->record_count - 20;
+         state->scroll_offset = state->model.record_count - 20;
       }
       else
       {
@@ -4507,16 +3876,16 @@ wal_interactive_run(struct ui_state* state)
             }
             else
             {
-               size_t old_record_count = state->record_count;
+               size_t old_record_count = state->model.record_count;
                show_previous_wal_file(state);
 
-               if (state->record_count != old_record_count && state->record_count > 0)
+               if (state->model.record_count != old_record_count && state->model.record_count > 0)
                {
-                  state->current_row = state->record_count - 1;
+                  state->current_row = state->model.record_count - 1;
 
-                  if (state->record_count > (size_t)(height - 4))
+                  if (state->model.record_count > (size_t)(height - 4))
                   {
-                     state->scroll_offset = state->record_count - (height - 4);
+                     state->scroll_offset = state->model.record_count - (height - 4);
                   }
                   else
                   {
@@ -4527,7 +3896,7 @@ wal_interactive_run(struct ui_state* state)
             break;
 
          case KEY_DOWN:
-            if (state->current_row < state->record_count - 1)
+            if (state->current_row < state->model.record_count - 1)
             {
                state->current_row++;
                if (state->current_row >= state->scroll_offset + (size_t)(height - 4))
@@ -4537,10 +3906,10 @@ wal_interactive_run(struct ui_state* state)
             }
             else
             {
-               size_t old_record_count = state->record_count;
+               size_t old_record_count = state->model.record_count;
                show_next_wal_file(state);
 
-               if (state->record_count != old_record_count && state->record_count > 0)
+               if (state->model.record_count != old_record_count && state->model.record_count > 0)
                {
                   state->current_row = 0;
                   state->scroll_offset = 0;
@@ -4563,9 +3932,9 @@ wal_interactive_run(struct ui_state* state)
 
          case KEY_NPAGE:
             state->current_row += (height - 4);
-            if (state->current_row >= state->record_count)
+            if (state->current_row >= state->model.record_count)
             {
-               state->current_row = state->record_count - 1;
+               state->current_row = state->model.record_count - 1;
             }
             state->scroll_offset = state->current_row;
             break;
@@ -4576,8 +3945,8 @@ wal_interactive_run(struct ui_state* state)
             break;
 
          case KEY_END:
-            state->current_row = state->record_count - 1;
-            state->scroll_offset = (state->record_count > (size_t)(height - 4)) ? state->record_count - (height - 4) : 0;
+            state->current_row = state->model.record_count - 1;
+            state->scroll_offset = (state->model.record_count > (size_t)(height - 4)) ? state->model.record_count - (height - 4) : 0;
             break;
 
          case 't':
@@ -4611,9 +3980,9 @@ wal_interactive_run(struct ui_state* state)
 
          case 'm':
          case 'M':
-            if (state->current_row < state->record_count)
+            if (state->current_row < state->model.record_count && !state->model.records[state->current_row].partial)
             {
-               state->records[state->current_row].marked = !state->records[state->current_row].marked;
+               state->model.records[state->current_row].marked = !state->model.records[state->current_row].marked;
             }
             break;
 
@@ -4702,7 +4071,7 @@ wal_interactive_run(struct ui_state* state)
 
          case 'v':
          case 'V':
-            wal_interactive_verify(state);
+            pgmoneta_wal_interactive_verify(&state->model);
             break;
 
          case 'l':
@@ -4730,9 +4099,9 @@ wal_interactive_run(struct ui_state* state)
 static void
 wal_interactive_cleanup(struct ui_state* state)
 {
-   if (state->wf)
+   if (state->model.wf)
    {
-      pgmoneta_destroy_walfile(state->wf);
+      pgmoneta_destroy_walfile(state->model.wf);
    }
 
    if (state->search_results)
@@ -4772,10 +4141,10 @@ wal_interactive_cleanup(struct ui_state* state)
       state->search_ui = NULL;
    }
 
-   if (state->records)
+   if (state->model.records)
    {
-      free(state->records);
-      state->records = NULL;
+      free(state->model.records);
+      state->model.records = NULL;
    }
 
    if (state->wal_filename)
@@ -4784,10 +4153,10 @@ wal_interactive_cleanup(struct ui_state* state)
       state->wal_filename = NULL;
    }
 
-   if (state->lsn_art)
+   if (state->model.lsn_art)
    {
-      pgmoneta_art_destroy(state->lsn_art);
-      state->lsn_art = NULL;
+      pgmoneta_art_destroy(state->model.lsn_art);
+      state->model.lsn_art = NULL;
    }
 
    if (state->main_win)
@@ -5723,7 +5092,7 @@ main(int argc, char** argv)
 
          show_wal_file_selector(&ui_state);
 
-         if (ui_state.record_count == 0)
+         if (ui_state.model.record_count == 0)
          {
             wal_interactive_cleanup(&ui_state);
             pgmoneta_destroy_shared_memory(shmem, size);
@@ -5771,7 +5140,7 @@ main(int argc, char** argv)
             {
                show_wal_file_selector(&ui_state);
 
-               if (ui_state.record_count == 0)
+               if (ui_state.model.record_count == 0)
                {
                   wal_interactive_cleanup(&ui_state);
                   pgmoneta_destroy_shared_memory(shmem, size);
@@ -5858,7 +5227,7 @@ main(int argc, char** argv)
                goto error;
             }
 
-            if (wal_interactive_load_records(&ui_state, interactive_path) != 0)
+            if (pgmoneta_wal_interactive_load_records(&ui_state.model, interactive_path) != 0)
             {
                fprintf(stderr, "Error: Failed to load WAL records\n");
                wal_interactive_cleanup(&ui_state);
