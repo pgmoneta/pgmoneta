@@ -40,6 +40,9 @@
 #include <utils.h>
 #include <value.h>
 #include <walfile.h>
+#include <walfile/pg_control.h>
+#include <walfile/rmgr.h>
+#include <walbridge/wal_store.h>
 #include <mctf.h>
 
 // system
@@ -487,4 +490,337 @@ destroy_walfile(struct walfile* wf)
    }
 
    free(wf);
+}
+
+static char*
+create_synthetic_wal_path(void)
+{
+   char* path = NULL;
+
+   path = pgmoneta_append(path, TEST_BASE_DIR);
+   if (path == NULL)
+   {
+      return NULL;
+   }
+   path = pgmoneta_append(path, "/walfiles");
+   if (path == NULL)
+   {
+      return NULL;
+   }
+
+   if (access(path, F_OK) != 0)
+   {
+      if (mkdir(path, 0700) != 0)
+      {
+         free(path);
+         return NULL;
+      }
+   }
+
+   path = pgmoneta_append(path, "/000000010000000000000001");
+   return path;
+}
+
+static int
+write_synthetic_wal_record(const char* path, const uint8_t* rec_buf, size_t rec_len)
+{
+   struct xlog_long_page_header_data lphd;
+   int fd = -1;
+   int rc = 1;
+
+   memset(&lphd, 0, sizeof(lphd));
+   lphd.std.xlp_magic = WAL_MAGIC_V17;
+   lphd.std.xlp_info = XLP_LONG_HEADER;
+   lphd.std.xlp_tli = 1;
+   lphd.std.xlp_pageaddr = 0;
+   lphd.xlp_seg_size = DEFAULT_WAL_SEGZ_BYTES;
+   lphd.xlp_xlog_blcksz = 8192;
+
+   fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+   if (fd < 0)
+   {
+      goto cleanup;
+   }
+   if (write(fd, &lphd, SIZE_OF_XLOG_LONG_PHD) != (ssize_t)SIZE_OF_XLOG_LONG_PHD)
+   {
+      goto cleanup;
+   }
+   if (write(fd, rec_buf, rec_len) != (ssize_t)rec_len)
+   {
+      goto cleanup;
+   }
+   rc = 0;
+
+cleanup:
+   if (fd >= 0)
+   {
+      close(fd);
+   }
+   return rc;
+}
+
+MCTF_TEST(test_wal_decode_valid_main_data)
+{
+   struct walfile* read_wf = NULL;
+   char* path = NULL;
+   struct partial_xlog_record* test_partial_record = NULL;
+   struct partial_xlog_record* saved_partial_record = partial_record;
+   uint8_t rec_buf[SIZE_OF_XLOG_RECORD + 9];
+   struct xlog_record* rec = NULL;
+   struct deque_iterator* iter = NULL;
+   struct decoded_xlog_record* decoded = NULL;
+   uint32_t len = 4u;
+   uint8_t* p = NULL;
+
+   pgmoneta_test_setup();
+
+   path = create_synthetic_wal_path();
+   MCTF_ASSERT_PTR_NONNULL(path, cleanup, "failed to create synthetic WAL path");
+
+   memset(rec_buf, 0, sizeof(rec_buf));
+   rec = (struct xlog_record*)rec_buf;
+   rec->xl_tot_len = sizeof(rec_buf);
+   rec->xl_rmid = RM_XLOG_ID;
+   rec->xl_info = XLOG_NOOP;
+   p = rec_buf + SIZE_OF_XLOG_RECORD;
+   *p++ = XLR_BLOCK_ID_DATA_LONG;
+   memcpy(p, &len, sizeof(len));
+   p += sizeof(len);
+   memcpy(p, "abcd", 4);
+   rec->xl_crc = pgmoneta_wal_store_compute_crc((const char*)rec_buf, rec->xl_tot_len);
+
+   MCTF_ASSERT_INT_EQ(write_synthetic_wal_record(path, rec_buf, sizeof(rec_buf)), 0, cleanup, "failed to write valid WAL record");
+
+   test_partial_record = calloc(1, sizeof(struct partial_xlog_record));
+   MCTF_ASSERT_PTR_NONNULL(test_partial_record, cleanup, "failed to allocate partial_record");
+   partial_record = test_partial_record;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_walfile(0, path, &read_wf), 0, cleanup, "valid single main-data WAL record must succeed");
+   MCTF_ASSERT_PTR_NONNULL(read_wf, cleanup, "read_wf must not be NULL");
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_iterator_create(read_wf->records, &iter), 0, cleanup, "failed to create record iterator");
+   MCTF_ASSERT(pgmoneta_deque_iterator_next(iter), cleanup, "expected one decoded WAL record");
+   decoded = (struct decoded_xlog_record*)iter->value->data;
+   MCTF_ASSERT_PTR_NONNULL(decoded, cleanup, "decoded record must not be NULL");
+   MCTF_ASSERT_INT_EQ(decoded->main_data_len, 4u, cleanup, "main_data_len mismatch");
+   MCTF_ASSERT_PTR_NONNULL(decoded->main_data, cleanup, "main_data must not be NULL");
+   MCTF_ASSERT(memcmp(decoded->main_data, "abcd", 4) == 0, cleanup, "main_data payload mismatch");
+   pgmoneta_deque_iterator_destroy(iter);
+   iter = NULL;
+
+cleanup:
+   pgmoneta_deque_iterator_destroy(iter);
+   destroy_walfile(read_wf);
+   if (test_partial_record != NULL)
+   {
+      free(test_partial_record->xlog_record);
+      free(test_partial_record->data_buffer);
+      free(test_partial_record);
+   }
+   partial_record = saved_partial_record;
+   if (path != NULL)
+   {
+      unlink(path);
+      free(path);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_wal_decode_duplicate_main_data)
+{
+   struct walfile* read_wf = NULL;
+   char* path = NULL;
+   struct partial_xlog_record* test_partial_record = NULL;
+   struct partial_xlog_record* saved_partial_record = partial_record;
+   uint8_t long_long[SIZE_OF_XLOG_RECORD + 22];
+   uint8_t short_short[SIZE_OF_XLOG_RECORD + 16];
+   uint8_t short_long[SIZE_OF_XLOG_RECORD + 19];
+   uint8_t long_short[SIZE_OF_XLOG_RECORD + 19];
+   struct xlog_record* rec = NULL;
+   uint32_t l4 = 4u;
+   uint32_t l8 = 8u;
+   uint8_t* p = NULL;
+
+   pgmoneta_test_setup();
+
+   path = create_synthetic_wal_path();
+   MCTF_ASSERT_PTR_NONNULL(path, cleanup, "failed to create synthetic WAL path");
+
+   test_partial_record = calloc(1, sizeof(struct partial_xlog_record));
+   MCTF_ASSERT_PTR_NONNULL(test_partial_record, cleanup, "failed to allocate partial_record");
+   partial_record = test_partial_record;
+
+   /* Case 1: duplicate XLR_BLOCK_ID_DATA_LONG (4 + 8, 22 bytes after header) */
+   memset(long_long, 0, sizeof(long_long));
+   rec = (struct xlog_record*)long_long;
+   rec->xl_tot_len = sizeof(long_long);
+   rec->xl_rmid = RM_XLOG_ID;
+   rec->xl_info = XLOG_NOOP;
+   p = long_long + SIZE_OF_XLOG_RECORD;
+   *p++ = XLR_BLOCK_ID_DATA_LONG;
+   memcpy(p, &l4, sizeof(l4));
+   p += sizeof(l4);
+   *p++ = XLR_BLOCK_ID_DATA_LONG;
+   memcpy(p, &l8, sizeof(l8));
+   rec->xl_crc = pgmoneta_wal_store_compute_crc((const char*)long_long, rec->xl_tot_len);
+
+   MCTF_ASSERT_INT_EQ(write_synthetic_wal_record(path, long_long, sizeof(long_long)), 0, cleanup, "failed to write long+long WAL");
+   MCTF_ASSERT(pgmoneta_read_walfile(0, path, &read_wf) != 0, cleanup, "duplicate DATA_LONG must be rejected");
+   destroy_walfile(read_wf);
+   read_wf = NULL;
+   free(test_partial_record->xlog_record);
+   free(test_partial_record->data_buffer);
+   memset(test_partial_record, 0, sizeof(struct partial_xlog_record));
+
+   /* Case 2: duplicate XLR_BLOCK_ID_DATA_SHORT (4 + 8, 16 bytes after header) */
+   memset(short_short, 0, sizeof(short_short));
+   rec = (struct xlog_record*)short_short;
+   rec->xl_tot_len = sizeof(short_short);
+   rec->xl_rmid = RM_XLOG_ID;
+   rec->xl_info = XLOG_NOOP;
+   p = short_short + SIZE_OF_XLOG_RECORD;
+   *p++ = XLR_BLOCK_ID_DATA_SHORT;
+   *p++ = 4;
+   *p++ = XLR_BLOCK_ID_DATA_SHORT;
+   *p++ = 8;
+   rec->xl_crc = pgmoneta_wal_store_compute_crc((const char*)short_short, rec->xl_tot_len);
+
+   MCTF_ASSERT_INT_EQ(write_synthetic_wal_record(path, short_short, sizeof(short_short)), 0, cleanup, "failed to write short+short WAL");
+   MCTF_ASSERT(pgmoneta_read_walfile(0, path, &read_wf) != 0, cleanup, "duplicate DATA_SHORT must be rejected");
+   destroy_walfile(read_wf);
+   read_wf = NULL;
+   free(test_partial_record->xlog_record);
+   free(test_partial_record->data_buffer);
+   memset(test_partial_record, 0, sizeof(struct partial_xlog_record));
+
+   /* Case 3: mixed DATA_SHORT (4) then DATA_LONG (8), 19 bytes after header */
+   memset(short_long, 0, sizeof(short_long));
+   rec = (struct xlog_record*)short_long;
+   rec->xl_tot_len = sizeof(short_long);
+   rec->xl_rmid = RM_XLOG_ID;
+   rec->xl_info = XLOG_NOOP;
+   p = short_long + SIZE_OF_XLOG_RECORD;
+   *p++ = XLR_BLOCK_ID_DATA_SHORT;
+   *p++ = 4;
+   *p++ = XLR_BLOCK_ID_DATA_LONG;
+   memcpy(p, &l8, sizeof(l8));
+   rec->xl_crc = pgmoneta_wal_store_compute_crc((const char*)short_long, rec->xl_tot_len);
+
+   MCTF_ASSERT_INT_EQ(write_synthetic_wal_record(path, short_long, sizeof(short_long)), 0, cleanup, "failed to write short+long WAL");
+   MCTF_ASSERT(pgmoneta_read_walfile(0, path, &read_wf) != 0, cleanup, "DATA_SHORT followed by DATA_LONG must be rejected");
+   destroy_walfile(read_wf);
+   read_wf = NULL;
+   free(test_partial_record->xlog_record);
+   free(test_partial_record->data_buffer);
+   memset(test_partial_record, 0, sizeof(struct partial_xlog_record));
+
+   /* Case 4: mixed DATA_LONG (4) then DATA_SHORT (8), 19 bytes after header */
+   memset(long_short, 0, sizeof(long_short));
+   rec = (struct xlog_record*)long_short;
+   rec->xl_tot_len = sizeof(long_short);
+   rec->xl_rmid = RM_XLOG_ID;
+   rec->xl_info = XLOG_NOOP;
+   p = long_short + SIZE_OF_XLOG_RECORD;
+   *p++ = XLR_BLOCK_ID_DATA_LONG;
+   memcpy(p, &l4, sizeof(l4));
+   p += sizeof(l4);
+   *p++ = XLR_BLOCK_ID_DATA_SHORT;
+   *p++ = 8;
+   rec->xl_crc = pgmoneta_wal_store_compute_crc((const char*)long_short, rec->xl_tot_len);
+
+   MCTF_ASSERT_INT_EQ(write_synthetic_wal_record(path, long_short, sizeof(long_short)), 0, cleanup, "failed to write long+short WAL");
+   MCTF_ASSERT(pgmoneta_read_walfile(0, path, &read_wf) != 0, cleanup, "DATA_LONG followed by DATA_SHORT must be rejected");
+
+cleanup:
+   destroy_walfile(read_wf);
+   if (test_partial_record != NULL)
+   {
+      free(test_partial_record->xlog_record);
+      free(test_partial_record->data_buffer);
+      free(test_partial_record);
+   }
+   partial_record = saved_partial_record;
+   if (path != NULL)
+   {
+      unlink(path);
+      free(path);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_wal_decode_datatotal_overflow)
+{
+   struct walfile* read_wf = NULL;
+   char* path = NULL;
+   struct partial_xlog_record* test_partial_record = NULL;
+   struct partial_xlog_record* saved_partial_record = partial_record;
+   uint8_t rec_buf[SIZE_OF_XLOG_RECORD + 14];
+   uint8_t single_buf[SIZE_OF_XLOG_RECORD + 14];
+   struct xlog_record* rec = NULL;
+   uint32_t len1 = 5u;
+   uint32_t len2 = 0xFFFFFFFFu;
+   uint8_t* p = NULL;
+
+   pgmoneta_test_setup();
+
+   path = create_synthetic_wal_path();
+   MCTF_ASSERT_PTR_NONNULL(path, cleanup, "failed to create synthetic WAL path");
+
+   test_partial_record = calloc(1, sizeof(struct partial_xlog_record));
+   MCTF_ASSERT_PTR_NONNULL(test_partial_record, cleanup, "failed to allocate partial_record");
+   partial_record = test_partial_record;
+
+   /* Case 1: uint32_t datatotal wraparound (5 + 0xFFFFFFFF == 4 mod 2^32) */
+   memset(rec_buf, 0, sizeof(rec_buf));
+   rec = (struct xlog_record*)rec_buf;
+   rec->xl_tot_len = sizeof(rec_buf);
+   rec->xl_rmid = RM_XLOG_ID;
+   rec->xl_info = XLOG_NOOP;
+   p = rec_buf + SIZE_OF_XLOG_RECORD;
+   *p++ = XLR_BLOCK_ID_DATA_LONG;
+   memcpy(p, &len1, sizeof(len1));
+   p += sizeof(len1);
+   *p++ = XLR_BLOCK_ID_DATA_LONG;
+   memcpy(p, &len2, sizeof(len2));
+   rec->xl_crc = pgmoneta_wal_store_compute_crc((const char*)rec_buf, rec->xl_tot_len);
+
+   MCTF_ASSERT_INT_EQ(write_synthetic_wal_record(path, rec_buf, sizeof(rec_buf)), 0, cleanup, "failed to write wrapped WAL");
+   MCTF_ASSERT(pgmoneta_read_walfile(0, path, &read_wf) != 0, cleanup, "wrapped datatotal record must be rejected");
+   destroy_walfile(read_wf);
+   read_wf = NULL;
+   free(test_partial_record->xlog_record);
+   free(test_partial_record->data_buffer);
+   memset(test_partial_record, 0, sizeof(struct partial_xlog_record));
+
+   /* Case 2: single oversized DATA_LONG (0xFFFFFFFF) */
+   memset(single_buf, 0, sizeof(single_buf));
+   rec = (struct xlog_record*)single_buf;
+   rec->xl_tot_len = sizeof(single_buf);
+   rec->xl_rmid = RM_XLOG_ID;
+   rec->xl_info = XLOG_NOOP;
+   p = single_buf + SIZE_OF_XLOG_RECORD;
+   *p++ = XLR_BLOCK_ID_DATA_LONG;
+   memcpy(p, &len2, sizeof(len2));
+   rec->xl_crc = pgmoneta_wal_store_compute_crc((const char*)single_buf, rec->xl_tot_len);
+
+   MCTF_ASSERT_INT_EQ(write_synthetic_wal_record(path, single_buf, sizeof(single_buf)), 0, cleanup, "failed to write oversized WAL");
+   MCTF_ASSERT(pgmoneta_read_walfile(0, path, &read_wf) != 0, cleanup, "oversized DATA_LONG record must be rejected");
+
+cleanup:
+   destroy_walfile(read_wf);
+   if (test_partial_record != NULL)
+   {
+      free(test_partial_record->xlog_record);
+      free(test_partial_record->data_buffer);
+      free(test_partial_record);
+   }
+   partial_record = saved_partial_record;
+   if (path != NULL)
+   {
+      unlink(path);
+      free(path);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
 }
