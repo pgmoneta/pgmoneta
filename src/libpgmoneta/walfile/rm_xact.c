@@ -221,6 +221,7 @@ pgmoneta_wal_parse_xact_commit_v14(struct xl_xact_parsed_commit* wrapper, void* 
    ptr += sizeof(union shared_invalidation_message*);
    memcpy(&wrapper->data.v14.twophase_xid, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
+   // cppcheck-suppress pointerSize
    memcpy(&wrapper->data.v14.twophase_gid, ptr, sizeof(char*));
    ptr += sizeof(char*);
    memcpy(&wrapper->data.v14.nabortrels, ptr, sizeof(int));
@@ -263,6 +264,7 @@ pgmoneta_wal_parse_xact_commit_v15(struct xl_xact_parsed_commit* wrapper, void* 
    ptr += sizeof(union shared_invalidation_message*);
    memcpy(&wrapper->data.v15.twophase_xid, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
+   // cppcheck-suppress pointerSize
    memcpy(&wrapper->data.v15.twophase_gid, ptr, sizeof(char*));
    ptr += sizeof(char*);
    memcpy(&wrapper->data.v15.nabortrels, ptr, sizeof(int));
@@ -333,6 +335,7 @@ pgmoneta_wal_parse_xl_xact_parsed_abort_v14(struct xl_xact_parsed_abort* wrapper
    ptr += sizeof(struct rel_file_node*);
    memcpy(&wrapper->data.v14.twophase_xid, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
+   // cppcheck-suppress pointerSize
    memcpy(&wrapper->data.v14.twophase_gid, ptr, sizeof(char*));
    ptr += sizeof(char*);
    memcpy(&wrapper->data.v14.origin_lsn, ptr, sizeof(xlog_rec_ptr));
@@ -366,6 +369,7 @@ pgmoneta_wal_parse_xl_xact_parsed_abort_v15(struct xl_xact_parsed_abort* wrapper
    ptr += sizeof(struct xl_xact_stats_item*);
    memcpy(&wrapper->data.v15.twophase_xid, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
+   // cppcheck-suppress pointerSize
    memcpy(&wrapper->data.v15.twophase_gid, ptr, sizeof(char*));
    ptr += sizeof(char*);
    memcpy(&wrapper->data.v15.origin_lsn, ptr, sizeof(xlog_rec_ptr));

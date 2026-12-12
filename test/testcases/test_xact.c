@@ -222,10 +222,11 @@ MCTF_TEST(test_xact_prepare_oversized_gid)
       record.main_data = truncated_buf;
       record.main_data_len = (uint32_t)(hdr_size + 16);
 
-      description = pgmoneta_wal_xact_desc(pgmoneta_append(NULL, ""), &record);
+      description = pgmoneta_wal_xact_desc(pgmoneta_append(NULL, "prepare: "), &record);
       server_config = saved;
 
       MCTF_ASSERT_PTR_NONNULL(description, cleanup, "truncated prepare should not return NULL");
+      MCTF_ASSERT(strcmp(description, "prepare: ") == 0, cleanup, "truncated prepare should leave description unchanged");
       MCTF_ASSERT(strstr(description, "AAAA") == NULL, cleanup, "out-of-bounds GID must not be read");
       free(description);
       description = NULL;
