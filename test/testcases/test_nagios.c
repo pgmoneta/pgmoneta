@@ -42,6 +42,9 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#define NAGIOS_BUF_SIZE   65536
+#define NAGIOS_MAX_TOKENS 512
+
 /*
  * Integration tests for issue #1899 — three bugs in the Nagios endpoint:
  *
@@ -105,6 +108,104 @@ MCTF_TEST(test_nagios_endpoint_reply)
                "expected response to start with 'PGMONETA OK', got: %.64s", buf);
 
 cleanup:
+   if (fd >= 0)
+   {
+      pgmoneta_disconnect(fd);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+/*
+ * Verify the perfdata section of the Nagios reply for issue #1891:
+ *   - Every space-separated token is in name=value format
+ *   - No two tokens share the same name (labels distinguish servers)
+ */
+MCTF_TEST(test_nagios_perfdata_tokens)
+{
+   struct main_configuration* config;
+   int fd = -1;
+   char* buf = NULL;
+   size_t total = 0;
+   ssize_t nbytes;
+   fd_set rfds;
+   struct timeval tv;
+   char* perf = NULL;
+   char* token = NULL;
+   char* saveptr = NULL;
+   char** seen = NULL;
+   int seen_count = 0;
+
+   pgmoneta_test_setup();
+
+   config = (struct main_configuration*)shmem;
+
+   MCTF_ASSERT(config->nagios > 0, cleanup,
+               "nagios port must be configured");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_connect("localhost", config->nagios, &fd), 0, cleanup,
+                      "could not connect to nagios port %d", config->nagios);
+
+   buf = malloc(NAGIOS_BUF_SIZE);
+   MCTF_ASSERT(buf != NULL, cleanup, "out of memory");
+
+   seen = calloc(NAGIOS_MAX_TOKENS, sizeof(char*));
+   MCTF_ASSERT(seen != NULL, cleanup, "out of memory");
+
+   while (total < NAGIOS_BUF_SIZE - 1)
+   {
+      FD_ZERO(&rfds);
+      FD_SET(fd, &rfds);
+      tv.tv_sec = 5;
+      tv.tv_usec = 0;
+      MCTF_ASSERT(select(fd + 1, &rfds, NULL, NULL, &tv) > 0, cleanup,
+                  "timed out waiting for nagios reply on port %d", config->nagios);
+
+      nbytes = read(fd, buf + total, NAGIOS_BUF_SIZE - 1 - total);
+      if (nbytes <= 0)
+      {
+         break;
+      }
+      total += (size_t)nbytes;
+      if (buf[total - 1] == '\n')
+      {
+         break;
+      }
+   }
+   buf[total] = '\0';
+
+   perf = strchr(buf, '|');
+   MCTF_ASSERT(perf != NULL, cleanup,
+               "no perfdata in nagios reply; got: %.64s", buf);
+   perf++;
+
+   token = strtok_r(perf, " \n", &saveptr);
+   while (token != NULL)
+   {
+      char* eq = strchr(token, '=');
+
+      MCTF_ASSERT(eq != NULL && eq != token, cleanup,
+                  "perfdata token is not name=value: '%s'", token);
+
+      *eq = '\0';
+
+      for (int i = 0; i < seen_count; i++)
+      {
+         MCTF_ASSERT(strcmp(seen[i], token) != 0, cleanup,
+                     "duplicate perfdata name: '%s'", token);
+      }
+
+      if (seen_count < NAGIOS_MAX_TOKENS)
+      {
+         seen[seen_count++] = token;
+      }
+
+      token = strtok_r(NULL, " \n", &saveptr);
+   }
+
+cleanup:
+   free(buf);
+   free(seen);
    if (fd >= 0)
    {
       pgmoneta_disconnect(fd);
