@@ -1514,6 +1514,57 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_utils_extract_error_truncated)
+{
+   struct message* msg = NULL;
+   char* p = NULL;
+   char* extracted = NULL;
+
+   msg = (struct message*)malloc(sizeof(struct message));
+   MCTF_ASSERT_PTR_NONNULL(msg, cleanup, "malloc message failed");
+   memset(msg, 0, sizeof(struct message));
+   msg->kind = 'E';
+
+   // Allocate a buffer with NUL bytes after msg->length to detect over-reads
+   msg->data = calloc(1, 32);
+   MCTF_ASSERT_PTR_NONNULL(msg->data, cleanup, "calloc msg->data failed");
+   p = (char*)msg->data;
+   pgmoneta_write_byte(p, 'E');
+   pgmoneta_write_int32(p + 1, 0);
+   p[5] = 'S';
+   memcpy(p + 6, "ERROR", 5);
+
+   // Truncated right after field type byte ('S')
+   msg->length = 6;
+   MCTF_ASSERT(pgmoneta_extract_error_fields('S', msg, &extracted) != 0, cleanup, "extract_error_fields truncated after field type should fail");
+   MCTF_ASSERT_PTR_NULL(extracted, cleanup, "extracted should remain NULL");
+
+   // Unterminated field value within msg->length (NUL exists only past msg->length)
+   msg->length = 11;
+   MCTF_ASSERT(pgmoneta_extract_error_fields('S', msg, &extracted) != 0, cleanup, "extract_error_fields unterminated matching field should fail");
+   MCTF_ASSERT_PTR_NULL(extracted, cleanup, "extracted should remain NULL");
+   MCTF_ASSERT(pgmoneta_extract_error_fields('C', msg, &extracted) != 0, cleanup, "extract_error_fields unterminated non-matching field should fail");
+   MCTF_ASSERT_PTR_NULL(extracted, cleanup, "extracted should remain NULL");
+
+cleanup:
+   if (extracted != NULL)
+   {
+      free(extracted);
+      extracted = NULL;
+   }
+   if (msg != NULL)
+   {
+      if (msg->data != NULL)
+      {
+         free(msg->data);
+         msg->data = NULL;
+      }
+      free(msg);
+      msg = NULL;
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_utils_wal_unit)
 {
    char* s = NULL;
