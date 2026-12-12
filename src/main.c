@@ -1028,6 +1028,34 @@ main(int argc, char** argv)
       ;
    }
 
+   for (int w = 0; w < 500; w++)
+   {
+      bool wal_active = false;
+
+      while (waitpid(-1, NULL, WNOHANG) > 0)
+      {
+         ;
+      }
+
+      for (int i = 0; i < config->common.number_of_servers; i++)
+      {
+         pid_t wal_pid = config->common.servers[i].wal_streaming;
+
+         if (wal_pid > 0 && kill(wal_pid, 0) == 0)
+         {
+            wal_active = true;
+            break;
+         }
+      }
+
+      if (!wal_active)
+      {
+         break;
+      }
+
+      SLEEP(10000000L);
+   }
+
    pgmoneta_log_info("Shutdown");
 #ifdef HAVE_SYSTEMD
    sd_notify(0, "STOPPING=1");

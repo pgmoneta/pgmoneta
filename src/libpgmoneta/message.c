@@ -2224,6 +2224,10 @@ pgmoneta_consume_copy_stream_start(int srv, SSL* ssl, int socket, struct stream_
             goto error;
          }
       }
+      if (!config->running || !pgmoneta_server_is_online(srv))
+      {
+         return 0;
+      }
       message->kind = buffer->buffer[buffer->cursor];
       // try to get message length
       while (buffer->cursor + 1 + 4 > buffer->end)

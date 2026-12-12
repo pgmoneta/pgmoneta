@@ -1071,3 +1071,74 @@ mctf_se_cli_bg(const char* args, const char* outfile)
 
    return mctf_sh(NULL, "( %s -c %s %s > %s 2>&1 & )", cli_bin, cli_conf_path, args, outfile);
 }
+
+static int
+se_psql_query(const char* sql, char** output)
+{
+   const char* ver = getenv("TEST_PG_VERSION");
+   char engine[64] = {0};
+   char container[128];
+   char bin[128];
+
+   if (ver == NULL || ver[0] == '\0')
+   {
+      ver = "17";
+   }
+
+   pgmoneta_snprintf(bin, sizeof(bin), "/usr/pgsql-%s/bin", ver);
+   pgmoneta_snprintf(container, sizeof(container), "pgmoneta-test-postgresql%s", ver);
+
+   if (mctf_container_engine(engine, sizeof(engine)) == MCTF_OK &&
+       mctf_sh(NULL, "%s inspect %s >/dev/null 2>&1", engine, container) == 0)
+   {
+      return mctf_sh(output, "%s exec -u postgres %s %s/psql -p 5432 -qtAc \"%s\"",
+                     engine, container, bin, sql);
+   }
+
+   return mctf_sh(output, "psql -h /tmp -p 5432 -U postgres -qtAc \"%s\"", sql);
+}
+
+int
+mctf_se_emit_wal_name(char* segment, size_t size)
+{
+   char* out = NULL;
+   size_t len = 0;
+
+   if (segment == NULL || size < 25)
+   {
+      return MCTF_FAIL;
+   }
+
+   if (se_psql_query("CREATE TEMP TABLE IF NOT EXISTS mctf_wal_probe(x int); INSERT INTO mctf_wal_probe VALUES (1);", NULL) != 0)
+   {
+      return MCTF_FAIL;
+   }
+
+   if (se_psql_query("SELECT pg_walfile_name(pg_current_wal_lsn());", &out) != 0 || out == NULL)
+   {
+      free(out);
+      return MCTF_FAIL;
+   }
+
+   len = strlen(out);
+   while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r' || out[len - 1] == ' ' || out[len - 1] == '\t'))
+   {
+      out[--len] = '\0';
+   }
+
+   if (len != 24)
+   {
+      free(out);
+      return MCTF_FAIL;
+   }
+
+   pgmoneta_snprintf(segment, size, "%s", out);
+   free(out);
+   return MCTF_OK;
+}
+
+int
+mctf_se_switch_wal(void)
+{
+   return se_psql_query("SELECT pg_switch_wal();", NULL) == 0 ? MCTF_OK : MCTF_FAIL;
+}

@@ -70,9 +70,12 @@ enum wal_start_source {
    WAL_START_CURRENT = 3
 };
 
-static int wal_fetch_history(char* basedir, int timeline, SSL* ssl, int socket);
+static int wal_fetch_history(int srv, char* basedir, int timeline, SSL* ssl, int socket);
 static FILE* wal_open(char* root, char* filename, int segsize);
 static int wal_close(char* root, char* filename, bool partial, FILE* file);
+static int append_wal_workflow(struct workflow** head, struct workflow** tail, struct workflow* wf);
+static bool wal_partial_exists(char* dir, char* filename);
+static int wal_ship_and_finalize_remote(int srv, char* dir, char* filename, bool partial, bool* remote_partial_pending);
 static int wal_prepare(FILE* file, int segsize);
 static int wal_send_status_report(SSL* ssl, int socket, int64_t received, int64_t flushed, int64_t applied);
 static int wal_xlog_offset(size_t xlogptr, int segsize);
@@ -134,6 +137,7 @@ pgmoneta_wal(int srv, char** argv)
    enum wal_start_source start_source = 0;
    bool retried = false;
    bool restart_stream = false;
+   bool remote_partial_pending = false;
 
    config = (struct main_configuration*)shmem;
 
@@ -210,8 +214,26 @@ pgmoneta_wal(int srv, char** argv)
 
    if (config->storage_engine & STORAGE_ENGINE_SSH)
    {
-      head = pgmoneta_storage_create_ssh(WORKFLOW_TYPE_WAL_SHIPPING);
-      current = head;
+      if (append_wal_workflow(&head, &current, pgmoneta_storage_create_ssh(WORKFLOW_TYPE_WAL_SHIPPING)))
+      {
+         goto error;
+      }
+   }
+
+   if (config->storage_engine & STORAGE_ENGINE_S3)
+   {
+      if (append_wal_workflow(&head, &current, pgmoneta_storage_create_s3(WORKFLOW_TYPE_WAL_SHIPPING)))
+      {
+         goto error;
+      }
+   }
+
+   if (config->storage_engine & STORAGE_ENGINE_AZURE)
+   {
+      if (append_wal_workflow(&head, &current, pgmoneta_storage_create_azure(WORKFLOW_TYPE_WAL_SHIPPING)))
+      {
+         goto error;
+      }
    }
 
    current = head;
@@ -347,7 +369,7 @@ pgmoneta_wal(int srv, char** argv)
 
    while (config->running && pgmoneta_server_is_online(srv))
    {
-      if (wal_fetch_history(d, timeline, ssl, socket))
+      if (wal_fetch_history(srv, d, timeline, ssl, socket))
       {
          pgmoneta_log_error("Error occurred when fetching .history file");
          goto error;
@@ -536,6 +558,7 @@ pgmoneta_wal(int srv, char** argv)
                      segno = xlogptr / segsize;
                      curr_xlogoff = 0;
                      filename = pgmoneta_wal_file_name(timeline, segno, segsize);
+                     remote_partial_pending = wal_partial_exists(d, filename);
                      if ((wal_file = wal_open(d, filename, segsize)) == NULL)
                      {
                         pgmoneta_log_error("Could not create or open WAL segment file at %s", d);
@@ -620,19 +643,22 @@ pgmoneta_wal(int srv, char** argv)
                            wal_file = NULL;
                            goto error;
                         }
+                        wal_file = NULL;
                         durable_lsn = xlogptr;
                         if (sftp_wal_file != NULL)
                         {
                            pgmoneta_sftp_wal_close(srv, filename, false, &sftp_wal_file);
                            sftp_wal_file = NULL;
                         }
-
-                        wal_file = NULL;
                         if (wal_shipping_file != NULL)
                         {
                            fflush(wal_shipping_file);
                            wal_close(wal_shipping, filename, false, wal_shipping_file);
                            wal_shipping_file = NULL;
+                        }
+                        if (wal_ship_and_finalize_remote(srv, d, filename, false, &remote_partial_pending))
+                        {
+                           pgmoneta_log_warn("WAL: Could not ship %s to remote storage engine", filename);
                         }
                         free(filename);
                         filename = NULL;
@@ -646,6 +672,7 @@ pgmoneta_wal(int srv, char** argv)
                            segno = xlogptr / segsize;
                            curr_xlogoff = 0;
                            filename = pgmoneta_wal_file_name(timeline, segno, segsize);
+                           remote_partial_pending = wal_partial_exists(d, filename);
                            if ((wal_file = wal_open(d, filename, segsize)) == NULL)
                            {
                               pgmoneta_log_error("Could not create or open WAL segment file at %s", d);
@@ -734,6 +761,10 @@ pgmoneta_wal(int srv, char** argv)
                   pgmoneta_sftp_wal_close(srv, filename, false, &sftp_wal_file);
                   sftp_wal_file = NULL;
                }
+               if (wal_ship_and_finalize_remote(srv, d, filename, false, &remote_partial_pending))
+               {
+                  pgmoneta_log_warn("WAL: Could not ship %s to remote storage engine", filename);
+               }
             }
             pgmoneta_consume_copy_stream_end(buffer, msg);
             break;
@@ -785,7 +816,6 @@ pgmoneta_wal(int srv, char** argv)
 
    pgmoneta_wal_server_compress_encrypt(srv, argv, NULL);
 
-   config->common.servers[srv].wal_streaming = -1;
    pgmoneta_close_ssl(ssl);
    if (socket != -1)
    {
@@ -801,6 +831,11 @@ pgmoneta_wal(int srv, char** argv)
          pgmoneta_sftp_wal_close(srv, filename, partial, &sftp_wal_file);
          sftp_wal_file = NULL;
       }
+      if (wal_ship_and_finalize_remote(srv, d, filename, partial, &remote_partial_pending))
+      {
+         pgmoneta_log_warn("WAL: Could not ship %s%s to remote storage engine",
+                           filename, partial ? ".partial" : "");
+      }
    }
 
    current = head;
@@ -810,7 +845,9 @@ pgmoneta_wal(int srv, char** argv)
 
       current = current->next;
    }
+   pgmoneta_workflow_destroy(head);
 
+   config->common.servers[srv].wal_streaming = -1;
    pgmoneta_server_set_online(srv, false);
 
    pgmoneta_memory_destroy();
@@ -873,6 +910,7 @@ error:
 
       current = current->next;
    }
+   pgmoneta_workflow_destroy(head);
 
    pgmoneta_memory_destroy();
    pgmoneta_stop_logging();
@@ -1114,7 +1152,7 @@ pgmoneta_wal_is_history_start_error(const char* message)
 }
 
 static int
-wal_fetch_history(char* basedir, int timeline, SSL* ssl, int socket)
+wal_fetch_history(int srv, char* basedir, int timeline, SSL* ssl, int socket)
 {
    struct message* timeline_history_msg = NULL;
    struct query_response* timeline_history_response = NULL;
@@ -1122,6 +1160,7 @@ wal_fetch_history(char* basedir, int timeline, SSL* ssl, int socket)
    char* history_content = NULL;
    bool history_flushed = true;
    char path[MAX_PATH];
+   char hist_name[MISC_LENGTH];
 
    if (basedir == NULL || strlen(basedir) == 0 || !pgmoneta_exists(basedir))
    {
@@ -1168,6 +1207,12 @@ wal_fetch_history(char* basedir, int timeline, SSL* ssl, int socket)
       goto error;
    }
    history_flushed = true;
+
+   pgmoneta_snprintf(hist_name, sizeof(hist_name), "%08x.history", timeline);
+   if (pgmoneta_storage_remote_wal_ship(srv, basedir, hist_name, false))
+   {
+      pgmoneta_log_warn("WAL: Could not ship history file %s to remote storage engine", hist_name);
+   }
 
    pgmoneta_free_message(timeline_history_msg);
    pgmoneta_free_query_response(timeline_history_response);
@@ -1612,6 +1657,67 @@ error:
       closedir(dir);
    }
    return 1;
+}
+
+static int
+append_wal_workflow(struct workflow** head, struct workflow** tail, struct workflow* wf)
+{
+   if (wf == NULL)
+   {
+      return 1;
+   }
+
+   if (*head == NULL)
+   {
+      *head = wf;
+      *tail = wf;
+   }
+   else
+   {
+      (*tail)->next = wf;
+      *tail = wf;
+   }
+
+   return 0;
+}
+
+static bool
+wal_partial_exists(char* dir, char* filename)
+{
+   char path[MAX_PATH];
+
+   if (dir == NULL || filename == NULL)
+   {
+      return false;
+   }
+
+   if (pgmoneta_ends_with(dir, "/"))
+   {
+      pgmoneta_snprintf(path, sizeof(path), "%s%s.partial", dir, filename);
+   }
+   else
+   {
+      pgmoneta_snprintf(path, sizeof(path), "%s/%s.partial", dir, filename);
+   }
+
+   return pgmoneta_exists(path);
+}
+
+static int
+wal_ship_and_finalize_remote(int srv, char* dir, char* filename, bool partial, bool* remote_partial_pending)
+{
+   if (pgmoneta_storage_remote_wal_ship(srv, dir, filename, partial))
+   {
+      return 1;
+   }
+
+   if (!partial && remote_partial_pending != NULL && *remote_partial_pending)
+   {
+      pgmoneta_storage_remote_wal_delete_partial(srv, filename);
+      *remote_partial_pending = false;
+   }
+
+   return 0;
 }
 
 static int

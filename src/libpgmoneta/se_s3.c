@@ -58,11 +58,15 @@
 
 static char* s3_backup_name(void);
 static char* s3_info_name(void);
+static char* s3_wal_shipping_name(void);
 static int s3_storage_setup(char*, struct art*);
 static int s3_storage_execute(char*, struct art*);
 static int s3_storage_list(char*, struct art*);
 static int s3_storage_teardown(char*, struct art*);
 static int s3_storage_noop_teardown(char*, struct art*);
+static int s3_wal_shipping_setup(char*, struct art*);
+static int s3_wal_shipping_execute(char*, struct art*);
+static int s3_wal_shipping_teardown(char*, struct art*);
 static int s3_upload_files(char* local_root, char* s3_root, int server, int compression, int encryption);
 static int s3_send_upload_request(char* local_root, char* s3_root, char* relative_path, char* file_sha512, int server);
 static int s3_list_objects(char* relative_path, char* s3_list, int server, bool common_prefixes, struct deque** objects);
@@ -85,6 +89,9 @@ static int s3_apply_signed_headers(struct http_request* request, struct deque* h
 
 static char* s3_get_host(int server);
 static char* s3_get_effective_endpoint(int server);
+static char* s3_get_effective_access_key_id(int server);
+static char* s3_get_effective_secret_access_key(int server);
+static char* s3_get_effective_bucket(int server);
 
 static int
 s3_get_object(int server, char* root, char* relative_path, struct http_response** response)
@@ -96,7 +103,10 @@ static const struct object_storage_ops s3_ops = {
    .name = "S3",
    .get_object = &s3_get_object,
 };
+static char* s3_get_server_subpath(int server, const char* subdir, char* identifier);
 static char* s3_get_basepath(int server, char* identifier);
+static char* s3_get_wal_basepath(int server);
+static char* s3_get_wal_object_key(int server, char* filename);
 static char* s3_url_encode(char* str);
 static char* s3_label_from_common_prefix(char* prefix);
 static int xml_parse_s3_delete_result(char* xml, bool* has_fatal_error);
@@ -137,23 +147,34 @@ pgmoneta_storage_create_s3(int workflow_type)
    struct workflow* wf = NULL;
 
    wf = (struct workflow*)malloc(sizeof(struct workflow));
-
-   wf->setup = &s3_storage_setup;
+   if (wf == NULL)
+   {
+      return NULL;
+   }
 
    switch (workflow_type)
    {
       case WORKFLOW_TYPE_BACKUP:
          wf->name = &s3_backup_name;
+         wf->setup = &s3_storage_setup;
          wf->execute = &s3_storage_execute;
          wf->teardown = &s3_storage_teardown;
          break;
       case WORKFLOW_TYPE_S3_LIST:
          wf->name = &s3_info_name;
+         wf->setup = &s3_storage_setup;
          wf->execute = &s3_storage_list;
          wf->teardown = &s3_storage_noop_teardown;
          break;
-      default:
+      case WORKFLOW_TYPE_WAL_SHIPPING:
+         wf->name = &s3_wal_shipping_name;
+         wf->setup = &s3_wal_shipping_setup;
+         wf->execute = &s3_wal_shipping_execute;
+         wf->teardown = &s3_wal_shipping_teardown;
          break;
+      default:
+         free(wf);
+         return NULL;
    }
 
    wf->next = NULL;
@@ -213,6 +234,123 @@ static char*
 s3_info_name(void)
 {
    return PHASE_NAME_INFO;
+}
+
+static char*
+s3_wal_shipping_name(void)
+{
+   return "S3";
+}
+
+static int
+s3_wal_shipping_setup(char* name __attribute__((unused)), struct art* nodes)
+{
+   int server = -1;
+   char* bucket = NULL;
+   char* access_key = NULL;
+   char* secret_key = NULL;
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+#ifdef DEBUG
+   pgmoneta_dump_art(nodes);
+
+   assert(pgmoneta_art_contains_key(nodes, NODE_SERVER_ID));
+#endif
+
+   server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
+
+   bucket = s3_get_effective_bucket(server);
+   access_key = s3_get_effective_access_key_id(server);
+   secret_key = s3_get_effective_secret_access_key(server);
+
+   if (bucket == NULL || strlen(bucket) == 0 ||
+       access_key == NULL || strlen(access_key) == 0 ||
+       secret_key == NULL || strlen(secret_key) == 0)
+   {
+      pgmoneta_log_error("S3 storage engine (WAL shipping/setup): incomplete S3 configuration for %s",
+                         config->common.servers[server].name);
+      return 1;
+   }
+
+   pgmoneta_log_debug("S3 storage engine (WAL shipping/setup): %s/(wal)",
+                      config->common.servers[server].name);
+
+   return 0;
+}
+
+static int
+s3_wal_shipping_execute(char* name __attribute__((unused)), struct art* nodes)
+{
+   int server = -1;
+   char* s3_root = NULL;
+   char* prefix = NULL;
+   struct http_response* response = NULL;
+   struct main_configuration* config;
+   int rc = 1;
+
+   config = (struct main_configuration*)shmem;
+
+#ifdef DEBUG
+   pgmoneta_dump_art(nodes);
+
+   assert(pgmoneta_art_contains_key(nodes, NODE_SERVER_ID));
+#endif
+
+   server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
+
+   pgmoneta_log_debug("S3 storage engine (WAL shipping/execute): %s/(wal)",
+                      config->common.servers[server].name);
+
+   s3_root = s3_get_wal_basepath(server);
+   if (s3_root == NULL)
+   {
+      goto done;
+   }
+
+   prefix = pgmoneta_format_and_append(NULL, "%s/", s3_root);
+   if (prefix == NULL)
+   {
+      goto done;
+   }
+
+   if (s3_send_list_request("", prefix, server, NULL, false, &response))
+   {
+      pgmoneta_log_error("S3 WAL shipping: failed to access S3 bucket for %s",
+                         config->common.servers[server].name);
+      goto done;
+   }
+
+   rc = 0;
+
+done:
+   pgmoneta_http_response_destroy(response);
+   free(s3_root);
+   free(prefix);
+   return rc;
+}
+
+static int
+s3_wal_shipping_teardown(char* name __attribute__((unused)), struct art* nodes)
+{
+   int server = -1;
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+#ifdef DEBUG
+   pgmoneta_dump_art(nodes);
+
+   assert(pgmoneta_art_contains_key(nodes, NODE_SERVER_ID));
+#endif
+
+   server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
+
+   pgmoneta_log_debug("S3 storage engine (WAL shipping/teardown): %s/(wal)",
+                      config->common.servers[server].name);
+
+   return 0;
 }
 
 static int
@@ -2238,7 +2376,7 @@ s3_get_host(int server)
 }
 
 static char*
-s3_get_basepath(int server, char* identifier)
+s3_get_server_subpath(int server, const char* subdir, char* identifier)
 {
    char* d = NULL;
    struct main_configuration* config;
@@ -2268,12 +2406,50 @@ s3_get_basepath(int server, char* identifier)
    }
 
    d = pgmoneta_append(d, config->common.servers[server].name);
-   d = pgmoneta_append(d, "/backup/");
+   d = pgmoneta_append(d, subdir);
    if (identifier != NULL)
    {
       d = pgmoneta_append(d, identifier);
    }
    return d;
+}
+
+static char*
+s3_get_basepath(int server, char* identifier)
+{
+   return s3_get_server_subpath(server, "/backup/", identifier);
+}
+
+static char*
+s3_get_wal_basepath(int server)
+{
+   return s3_get_server_subpath(server, "/wal", NULL);
+}
+
+static char*
+s3_get_wal_object_key(int server, char* filename)
+{
+   char* key = NULL;
+   char* effective_base_dir;
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+   effective_base_dir = s3_get_effective_base_dir(server);
+
+   if (effective_base_dir != NULL && strlen(effective_base_dir) > 0)
+   {
+      key = pgmoneta_append(key, effective_base_dir);
+      if (!pgmoneta_ends_with(effective_base_dir, "/"))
+      {
+         key = pgmoneta_append(key, "/");
+      }
+   }
+
+   key = pgmoneta_append(key, config->common.servers[server].name);
+   key = pgmoneta_append(key, "/wal/");
+   key = pgmoneta_append(key, filename);
+
+   return key;
 }
 
 static char*
@@ -2690,4 +2866,192 @@ s3_content_md5(char* body, size_t length, char** md5)
    }
 
    return pgmoneta_base64_encode(digest, digest_length, md5, &encoded_length);
+}
+
+int
+pgmoneta_s3_wal_ship(int server, char* wal_dir, char* filename, bool partial)
+{
+   char* s3_root = NULL;
+   char* remote_name = NULL;
+   int rc = 1;
+
+   if (wal_dir == NULL || filename == NULL || strlen(filename) == 0)
+   {
+      return 1;
+   }
+
+   s3_root = s3_get_wal_basepath(server);
+   if (s3_root == NULL)
+   {
+      goto done;
+   }
+
+   remote_name = pgmoneta_append(remote_name, filename);
+   if (partial && !pgmoneta_ends_with(remote_name, ".partial"))
+   {
+      remote_name = pgmoneta_append(remote_name, ".partial");
+   }
+   if (remote_name == NULL)
+   {
+      goto done;
+   }
+
+   rc = s3_send_upload_request(wal_dir, s3_root, remote_name, NULL, server);
+
+done:
+   free(s3_root);
+   free(remote_name);
+   return rc;
+}
+
+int
+pgmoneta_s3_wal_delete_partial(int server, char* filename)
+{
+   char* s3_root = NULL;
+   char* partial_name = NULL;
+   char* key = NULL;
+   char* delete_xml = NULL;
+   struct deque* keys = NULL;
+   struct http_response* delete_response = NULL;
+   int rc = 1;
+
+   if (filename == NULL || strlen(filename) == 0)
+   {
+      return 1;
+   }
+
+   s3_root = s3_get_wal_basepath(server);
+   partial_name = pgmoneta_format_and_append(NULL, "%s.partial", filename);
+   if (s3_root == NULL || partial_name == NULL)
+   {
+      goto done;
+   }
+
+   key = s3_get_wal_object_key(server, partial_name);
+   if (key == NULL || pgmoneta_deque_create(false, &keys))
+   {
+      goto done;
+   }
+
+   if (pgmoneta_deque_add(keys, NULL, (uintptr_t)key, ValueString))
+   {
+      goto done;
+   }
+
+   if (xml_s3_build_delete_list(&delete_xml, keys, 1))
+   {
+      goto done;
+   }
+
+   if (s3_send_delete_request("", s3_root, server, delete_xml, &delete_response))
+   {
+      goto done;
+   }
+
+   rc = 0;
+
+done:
+   pgmoneta_http_response_destroy(delete_response);
+   pgmoneta_deque_destroy(keys);
+   free(delete_xml);
+   free(key);
+   free(partial_name);
+   free(s3_root);
+   return rc;
+}
+
+int
+pgmoneta_s3_wal_delete_older_than(int server, char* srv_wal)
+{
+   char* s3_root = NULL;
+   char* prefix = NULL;
+   char* delete_xml = NULL;
+   struct deque* objects = NULL;
+   struct deque* to_delete = NULL;
+   struct deque_iterator* iter = NULL;
+   struct http_response* delete_response = NULL;
+   int rc = 1;
+
+   s3_root = s3_get_wal_basepath(server);
+   if (s3_root == NULL)
+   {
+      goto done;
+   }
+
+   prefix = pgmoneta_format_and_append(NULL, "%s/", s3_root);
+   if (prefix == NULL)
+   {
+      goto done;
+   }
+
+   if (s3_list_objects("", prefix, server, false, &objects))
+   {
+      goto done;
+   }
+
+   if (objects == NULL || pgmoneta_deque_size(objects) == 0)
+   {
+      rc = 0;
+      goto done;
+   }
+
+   if (pgmoneta_deque_create(false, &to_delete) || pgmoneta_deque_iterator_create(objects, &iter))
+   {
+      goto done;
+   }
+
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      char* key = (char*)pgmoneta_value_data(iter->value);
+
+      if (pgmoneta_wal_segment_is_older(key, srv_wal))
+      {
+         if (pgmoneta_deque_add(to_delete, NULL, (uintptr_t)key, ValueString))
+         {
+            goto done;
+         }
+      }
+   }
+
+   pgmoneta_deque_iterator_destroy(iter);
+   iter = NULL;
+   pgmoneta_deque_destroy(objects);
+   objects = NULL;
+
+   while (pgmoneta_deque_size(to_delete) > 0)
+   {
+      size_t batch = pgmoneta_deque_size(to_delete);
+
+      if (batch > 1000)
+      {
+         batch = 1000;
+      }
+
+      if (xml_s3_build_delete_list(&delete_xml, to_delete, batch))
+      {
+         goto done;
+      }
+
+      if (s3_send_delete_request("", s3_root, server, delete_xml, &delete_response))
+      {
+         goto done;
+      }
+
+      pgmoneta_http_response_destroy(delete_response);
+      delete_response = NULL;
+      free(delete_xml);
+      delete_xml = NULL;
+   }
+
+   rc = 0;
+
+done:
+   pgmoneta_http_response_destroy(delete_response);
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(objects);
+   pgmoneta_deque_destroy(to_delete);
+   free(delete_xml);
+   free(prefix);
+   free(s3_root);
+   return rc;
 }

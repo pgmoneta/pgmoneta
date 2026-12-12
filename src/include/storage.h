@@ -101,10 +101,11 @@ pgmoneta_storage_verify_backup(int server, struct backup* backup_info);
 
 /**
  * Create a workflow for the Azure storage engine
+ * @param workflow_type The workflow type
  * @return The workflow
  */
 struct workflow*
-pgmoneta_storage_create_azure(void);
+pgmoneta_storage_create_azure(int workflow_type);
 
 /**
  * Verify a backup against the Azure storage engine.
@@ -205,6 +206,102 @@ pgmoneta_sftp_write(sftp_file file, char* data, size_t length);
  */
 int
 pgmoneta_sftp_wal_close(int server, char* filename, bool partial, sftp_file* file);
+
+/**
+ * Ship a WAL file to the S3 storage engine
+ * @param server The server index
+ * @param wal_dir Local directory holding the WAL file
+ * @param filename The WAL file name (without .partial)
+ * @param partial True to ship <filename>.partial, false to ship <filename>
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_s3_wal_ship(int server, char* wal_dir, char* filename, bool partial);
+
+/**
+ * Remove a stale .partial WAL object from the S3 storage engine
+ * @param server The server index
+ * @param filename The WAL file name (without .partial)
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_s3_wal_delete_partial(int server, char* filename);
+
+/**
+ * Delete WAL objects older than srv_wal from the S3 storage engine
+ * @param server The server index
+ * @param srv_wal Oldest WAL segment to keep, or NULL to delete all non-.partial segments
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_s3_wal_delete_older_than(int server, char* srv_wal);
+
+/**
+ * Ship a WAL file to the Azure storage engine
+ * @param server The server index
+ * @param wal_dir Local directory holding the WAL file
+ * @param filename The WAL file name (without .partial)
+ * @param partial True to ship <filename>.partial, false to ship <filename>
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_azure_wal_ship(int server, char* wal_dir, char* filename, bool partial);
+
+/**
+ * Remove a stale .partial WAL blob from the Azure storage engine
+ * @param server The server index
+ * @param filename The WAL file name (without .partial)
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_azure_wal_delete_partial(int server, char* filename);
+
+/**
+ * Delete WAL blobs older than srv_wal from the Azure storage engine
+ * @param server The server index
+ * @param srv_wal Oldest WAL segment to keep, or NULL to delete all non-.partial segments
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_azure_wal_delete_older_than(int server, char* srv_wal);
+
+/**
+ * Ship a WAL file to all enabled remote object storage engines (S3, Azure)
+ * @param server The server index
+ * @param wal_dir Local directory holding the WAL file
+ * @param filename The WAL file name (without .partial)
+ * @param partial True to ship <filename>.partial, false to ship <filename>
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_wal_ship(int server, char* wal_dir, char* filename, bool partial);
+
+/**
+ * Remove a stale .partial WAL file from all enabled remote object storage engines
+ * @param server The server index
+ * @param filename The WAL file name (without .partial)
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_wal_delete_partial(int server, char* filename);
+
+/**
+ * Delete WAL files older than srv_wal from enabled remote object storage engines
+ * @param server The server index
+ * @param srv_wal Oldest WAL segment to keep, or NULL to delete all non-.partial segments
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_storage_remote_wal_delete_older_than(int server, char* srv_wal);
+
+/**
+ * Decide whether a remote WAL object/blob name is older than srv_wal
+ * @param name Full remote object key/blob name or basename
+ * @param srv_wal Oldest WAL segment to retain, or NULL
+ * @return true if the WAL segment should be deleted, otherwise false
+ */
+bool
+pgmoneta_wal_segment_is_older(const char* name, const char* srv_wal);
 
 /**
  * Check if a storage engine is enabled in the current configuration

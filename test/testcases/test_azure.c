@@ -829,3 +829,80 @@ MCTF_INTEGRATION_TEST(test_azure_delete_removes_remote_blobs)
 cleanup:
    MCTF_FINISH();
 }
+
+MCTF_INTEGRATION_TEST(test_azure_wal_shipping)
+{
+   char wal_before[64] = {0};
+   char wal_next[64] = {0};
+   char blob_name[MAX_PATH];
+   char partial_blob[MAX_PATH];
+   bool found = false;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   MCTF_ASSERT(mctf_se_emit_wal_name(wal_before, sizeof(wal_before)) == MCTF_OK,
+               cleanup, "failed to emit WAL record and query filename");
+   MCTF_ASSERT(mctf_se_switch_wal() == MCTF_OK, cleanup, "pg_switch_wal failed");
+
+   snprintf(blob_name, sizeof(blob_name), "pgmoneta/primary/wal/%s", wal_before);
+   for (int i = 0; i < 30; i++)
+   {
+      if (mctf_se_azure_blob_exists(blob_name))
+      {
+         found = true;
+         break;
+      }
+      sleep(1);
+   }
+   MCTF_ASSERT(found, cleanup, "completed WAL segment %s was not shipped to Azure", wal_before);
+
+   MCTF_ASSERT(mctf_se_emit_wal_name(wal_next, sizeof(wal_next)) == MCTF_OK,
+               cleanup, "failed to emit partial WAL record and query filename");
+   snprintf(partial_blob, sizeof(partial_blob), "%s/backup/primary/wal/%s.partial", mctf_se_run_dir(), wal_next);
+   for (int i = 0; i < 15 && access(partial_blob, F_OK) != 0; i++)
+   {
+      sleep(1);
+   }
+   MCTF_ASSERT(access(partial_blob, F_OK) == 0, cleanup, "local partial WAL segment %s.partial not created before restart", wal_next);
+   MCTF_ASSERT(mctf_se_restart() == MCTF_OK, cleanup, "restart failed during Azure WAL partial test");
+
+   snprintf(partial_blob, sizeof(partial_blob), "pgmoneta/primary/wal/%s.partial", wal_next);
+   snprintf(blob_name, sizeof(blob_name), "pgmoneta/primary/wal/%s", wal_next);
+
+   found = false;
+   for (int i = 0; i < 15; i++)
+   {
+      if (mctf_se_azure_blob_exists(partial_blob))
+      {
+         found = true;
+         break;
+      }
+      sleep(1);
+   }
+   MCTF_ASSERT(found, cleanup, "partial WAL blob %s was not shipped to Azure on shutdown", partial_blob);
+
+   MCTF_ASSERT(mctf_se_emit_wal_name(wal_next, sizeof(wal_next)) == MCTF_OK,
+               cleanup, "failed to emit completion WAL record");
+   MCTF_ASSERT(mctf_se_switch_wal() == MCTF_OK, cleanup, "second pg_switch_wal failed");
+
+   found = false;
+   for (int i = 0; i < 90; i++)
+   {
+      if (mctf_se_azure_blob_exists(blob_name))
+      {
+         found = true;
+         break;
+      }
+      sleep(1);
+   }
+   MCTF_ASSERT(found, cleanup, "resumed WAL segment %s did not complete on Azure", wal_next);
+   MCTF_ASSERT(!mctf_se_azure_blob_exists(partial_blob), cleanup,
+               "stale .partial blob %s was not cleaned up on Azure", partial_blob);
+
+cleanup:
+   MCTF_FINISH();
+}

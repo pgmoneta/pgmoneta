@@ -322,6 +322,25 @@ mctf_se_gcs_object_count_prefix(const char* prefix);
 int
 mctf_se_cli_bg(const char* args, const char* outfile);
 
+/**
+ * Emit a WAL record on the active primary PostgreSQL instance and return the
+ * current WAL segment filename.
+ *
+ * @param segment Output buffer receiving the 24-character WAL segment name
+ * @param size Size of @p segment
+ * @return MCTF_OK on success, otherwise MCTF_FAIL
+ */
+int
+mctf_se_emit_wal_name(char* segment, size_t size);
+
+/**
+ * Force PostgreSQL to switch to the next WAL segment.
+ *
+ * @return MCTF_OK on success, otherwise MCTF_FAIL
+ */
+int
+mctf_se_switch_wal(void);
+
 #ifdef __cplusplus
 }
 #endif

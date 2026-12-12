@@ -1502,3 +1502,93 @@ cleanup:
    free(listing);
    MCTF_FINISH();
 }
+
+MCTF_INTEGRATION_TEST(test_s3_wal_shipping)
+{
+   const struct mctf_se* ctx = NULL;
+   char wal_before[64] = {0};
+   char wal_next[64] = {0};
+   char cmd[2 * MAX_PATH];
+   bool found = false;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   ctx = mctf_se_context_for(MCTF_BACKEND_VERSITYGW);
+   MCTF_ASSERT_PTR_NONNULL(ctx, cleanup, "no active S3 backend context");
+
+   MCTF_ASSERT(mctf_se_emit_wal_name(wal_before, sizeof(wal_before)) == MCTF_OK,
+               cleanup, "failed to emit WAL record and query filename");
+   MCTF_ASSERT(mctf_se_switch_wal() == MCTF_OK, cleanup, "pg_switch_wal failed");
+
+   pgmoneta_snprintf(cmd, sizeof(cmd),
+                     "test -s /tmp/versitygw/data/%s/primary/wal/%s",
+                     ctx->bucket, wal_before);
+   for (int i = 0; i < 30; i++)
+   {
+      if (mctf_container_exec((struct mctf_container*)&ctx->container, cmd, NULL) == 0)
+      {
+         found = true;
+         break;
+      }
+      sleep(1);
+   }
+   MCTF_ASSERT(found, cleanup, "completed WAL segment %s was not shipped to S3", wal_before);
+
+   /* Emit into the next segment, wait for local .partial, restart so .partial ships on shutdown, then complete it. */
+   MCTF_ASSERT(mctf_se_emit_wal_name(wal_next, sizeof(wal_next)) == MCTF_OK,
+               cleanup, "failed to emit partial WAL record and query filename");
+   pgmoneta_snprintf(cmd, sizeof(cmd), "%s/backup/primary/wal/%s.partial", mctf_se_run_dir(), wal_next);
+   for (int i = 0; i < 15 && access(cmd, F_OK) != 0; i++)
+   {
+      sleep(1);
+   }
+   MCTF_ASSERT(access(cmd, F_OK) == 0, cleanup, "local partial WAL segment %s.partial not created before restart", wal_next);
+   MCTF_ASSERT(mctf_se_restart() == MCTF_OK, cleanup, "restart failed during S3 WAL partial test");
+
+   pgmoneta_snprintf(cmd, sizeof(cmd),
+                     "test -s /tmp/versitygw/data/%s/primary/wal/%s.partial",
+                     ctx->bucket, wal_next);
+   found = false;
+   for (int i = 0; i < 15; i++)
+   {
+      if (mctf_container_exec((struct mctf_container*)&ctx->container, cmd, NULL) == 0)
+      {
+         found = true;
+         break;
+      }
+      sleep(1);
+   }
+   MCTF_ASSERT(found, cleanup, "partial WAL segment %s.partial was not shipped to S3 on shutdown", wal_next);
+
+   MCTF_ASSERT(mctf_se_emit_wal_name(wal_next, sizeof(wal_next)) == MCTF_OK,
+               cleanup, "failed to emit completion WAL record");
+   MCTF_ASSERT(mctf_se_switch_wal() == MCTF_OK, cleanup, "second pg_switch_wal failed");
+
+   pgmoneta_snprintf(cmd, sizeof(cmd),
+                     "test -s /tmp/versitygw/data/%s/primary/wal/%s",
+                     ctx->bucket, wal_next);
+   found = false;
+   for (int i = 0; i < 90; i++)
+   {
+      if (mctf_container_exec((struct mctf_container*)&ctx->container, cmd, NULL) == 0)
+      {
+         found = true;
+         break;
+      }
+      sleep(1);
+   }
+   MCTF_ASSERT(found, cleanup, "resumed WAL segment %s did not complete on S3", wal_next);
+
+   pgmoneta_snprintf(cmd, sizeof(cmd),
+                     "test ! -e /tmp/versitygw/data/%s/primary/wal/%s.partial",
+                     ctx->bucket, wal_next);
+   MCTF_ASSERT(mctf_container_exec((struct mctf_container*)&ctx->container, cmd, NULL) == 0,
+               cleanup, "stale .partial object for %s was not cleaned up on S3", wal_next);
+
+cleanup:
+   MCTF_FINISH();
+}
