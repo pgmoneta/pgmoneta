@@ -38,6 +38,13 @@
 
 #define MUSE_BACKUP_ID "20260101-000000F"
 
+#define MUSE_FULL_1    "20260101-000000F"
+#define MUSE_FULL_2    "20260102-000000F"
+#define MUSE_CHILD_1   "20260101-000000F_20260101-010000I"
+#define MUSE_CHILD_2   "20260102-000000F_20260102-010000I"
+#define MUSE_DIFF_1    "20260101-000000F_20260101-010000D"
+#define MUSE_DIFF_2    "20260101-000000F_20260101-020000D"
+
 static char muse_dir[MAX_PATH];
 
 static int
@@ -61,7 +68,7 @@ write_file(char* path, char* content)
  * backup.info, so pgmoneta-muse gets past its argument checks and then fails
  */
 static int
-prepare_muse(char* conf, size_t size)
+prepare_muse(char* conf, size_t size, char* password)
 {
    char path[MAX_PATH];
    char content[4 * MAX_PATH];
@@ -98,17 +105,89 @@ prepare_muse(char* conf, size_t size)
                      "encryption = none\n"
                      "\n"
                      "[muse]\n"
-                     "source_password = wrong\n"
+                     "%s%s%s"
                      "source_tool = pgbackrest\n"
                      "source_data_dir = %s/source/repo\n"
                      "source_wal_dir = %s/source/wal\n",
-                     muse_dir, muse_dir, muse_dir, muse_dir);
+                     muse_dir, muse_dir,
+                     password != NULL ? "source_password = " : "",
+                     password != NULL ? password : "",
+                     password != NULL ? "\n" : "",
+                     muse_dir, muse_dir);
 
    return write_file(conf, content);
 }
 
 static int
-run_muse(char* conf, int* exit_code)
+add_backup(char* info, size_t size, char* id, char* type, char* prior, int start)
+{
+   char path[MAX_PATH];
+   char line[2 * MAX_PATH];
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s", muse_dir, id);
+   if (pgmoneta_mkdir(path))
+   {
+      return 1;
+   }
+
+   pgmoneta_snprintf(line, sizeof(line),
+                     "%s={\"backup-archive-start\":\"000000010000000000000002\","
+                     "\"backup-archive-stop\":\"000000010000000000000002\","
+                     "\"backup-info-size\":1000,"
+                     "\"backup-lsn-start\":\"0/2000028\",\"backup-lsn-stop\":\"0/2000100\","
+                     "%s%s%s%s%s"
+                     "\"backup-timestamp-start\":%d,\"backup-type\":\"%s\"}\n",
+                     id,
+                     prior != NULL ? "\"backup-prior\":\"" : "",
+                     prior != NULL ? prior : "",
+                     prior != NULL ? "\",\"backup-reference\":[\"" : "",
+                     prior != NULL ? prior : "",
+                     prior != NULL ? "\"]," : "",
+                     1767225600 + start, type);
+
+   if (strlen(info) + strlen(line) >= size)
+   {
+      return 1;
+   }
+   strcat(info, line);
+
+   return 0;
+}
+
+static int
+write_backup_info(char* info)
+{
+   char path[MAX_PATH];
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/backup.info", muse_dir);
+   return write_file(path, info);
+}
+
+static bool
+log_contains(char* text)
+{
+   char path[MAX_PATH];
+   char line[4 * MAX_PATH];
+   bool found = false;
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/pgmoneta_muse.log", muse_dir);
+   if ((f = fopen(path, "r")) == NULL)
+   {
+      return false;
+   }
+
+   while (!found && fgets(line, sizeof(line), f) != NULL)
+   {
+      found = strstr(line, text) != NULL;
+   }
+   fclose(f);
+
+   return found;
+}
+
+static int
+run_muse_with(char* conf, char* backup_ids, bool dry_run, int* exit_code)
 {
    char muse[MAX_PATH];
    char command[3 * MAX_PATH];
@@ -120,11 +199,17 @@ run_muse(char* conf, int* exit_code)
       return 1;
    }
 
-   pgmoneta_snprintf(command, sizeof(command), "%s -c %s -s primary -b %s", muse, conf, MUSE_BACKUP_ID);
+   pgmoneta_snprintf(command, sizeof(command), "%s -c %s -s primary -b %s%s", muse, conf, backup_ids, dry_run ? " -d" : "");
    ret = pgmoneta_test_exec_command(command, &output, exit_code);
    free(output);
 
    return ret;
+}
+
+static int
+run_muse(char* conf, int* exit_code)
+{
+   return run_muse_with(conf, MUSE_BACKUP_ID, false, exit_code);
 }
 
 MCTF_TEST(test_muse_failed_migration_keeps_existing_data)
@@ -137,7 +222,7 @@ MCTF_TEST(test_muse_failed_migration_keeps_existing_data)
 
    pgmoneta_test_setup();
 
-   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf)), cleanup, "could not prepare the migration");
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), "wrong"), cleanup, "could not prepare the migration");
 
    pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/backup/20200101000000", muse_dir);
    MCTF_ASSERT(!pgmoneta_mkdir(path), cleanup, "could not create the existing backup");
@@ -169,13 +254,69 @@ MCTF_TEST(test_muse_failed_check_writes_nothing)
 
    pgmoneta_test_setup();
 
-   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf)), cleanup, "could not prepare the migration");
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), "wrong"), cleanup, "could not prepare the migration");
 
    MCTF_ASSERT(!run_muse(conf, &exit_code), cleanup, "could not run pgmoneta-muse");
 
    pgmoneta_snprintf(path, sizeof(path), "%s/target/primary", muse_dir);
    MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "a migration that failed its checks wrote into the target");
    MCTF_ASSERT(exit_code != 0, cleanup, "a failed migration exited with 0");
+
+cleanup:
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_intersecting_chains_refused)
+{
+   char conf[MAX_PATH];
+   char path[MAX_PATH];
+   char info[8192] = "[backup:current]\n";
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), NULL), cleanup, "could not prepare the migration");
+   MCTF_ASSERT(!add_backup(info, sizeof(info), MUSE_FULL_1, "full", NULL, 0), cleanup, "could not add the full backup");
+   MCTF_ASSERT(!add_backup(info, sizeof(info), MUSE_DIFF_1, "diff", MUSE_FULL_1, 3600), cleanup, "could not add the first diff backup");
+   MCTF_ASSERT(!add_backup(info, sizeof(info), MUSE_DIFF_2, "diff", MUSE_FULL_1, 7200), cleanup, "could not add the second diff backup");
+   MCTF_ASSERT(!write_backup_info(info), cleanup, "could not write backup.info");
+
+   MCTF_ASSERT(!run_muse_with(conf, MUSE_DIFF_1 "," MUSE_DIFF_2, false, &exit_code), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code != 0, cleanup, "intersecting chains were migrated");
+   MCTF_ASSERT(log_contains("share " MUSE_FULL_1), cleanup, "the intersection was not reported");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary", muse_dir);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "intersecting chains wrote into the target");
+
+cleanup:
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_disjoint_chains_check)
+{
+   char conf[MAX_PATH];
+   char path[MAX_PATH];
+   char info[8192] = "[backup:current]\n";
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), NULL), cleanup, "could not prepare the migration");
+   MCTF_ASSERT(!add_backup(info, sizeof(info), MUSE_FULL_1, "full", NULL, 0), cleanup, "could not add the first full backup");
+   MCTF_ASSERT(!add_backup(info, sizeof(info), MUSE_CHILD_1, "incr", MUSE_FULL_1, 3600), cleanup, "could not add the first incremental backup");
+   MCTF_ASSERT(!add_backup(info, sizeof(info), MUSE_FULL_2, "full", NULL, 86400), cleanup, "could not add the second full backup");
+   MCTF_ASSERT(!add_backup(info, sizeof(info), MUSE_CHILD_2, "incr", MUSE_FULL_2, 90000), cleanup, "could not add the second incremental backup");
+   MCTF_ASSERT(!write_backup_info(info), cleanup, "could not write backup.info");
+
+   MCTF_ASSERT(!run_muse_with(conf, MUSE_CHILD_1 "," MUSE_CHILD_2, true, &exit_code), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code == 0, cleanup, "disjoint chains were refused");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary", muse_dir);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "a dry run wrote into the target");
 
 cleanup:
    pgmoneta_delete_directory(muse_dir);

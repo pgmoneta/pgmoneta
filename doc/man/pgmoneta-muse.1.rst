@@ -11,7 +11,7 @@ Backup migrator for pgmoneta
 SYNOPSIS
 ========
 
-pgmoneta-muse {-s SERVER} {-b BACKUP_ID} [ -c CONFIG_FILE ]
+pgmoneta-muse {-s SERVER} {-b BACKUP_ID[,BACKUP_ID...]} [ -c CONFIG_FILE ]
 
 DESCRIPTION
 ===========
@@ -25,7 +25,7 @@ OPTIONS
   Set the path to the pgmoneta_cli.conf file
 
 -b, --backup-id BACKUP_ID
-  Set the final backup in the backup chain, all backups in the chain will be migrated
+  Set the final backup of each backup chain, separated by commas, all backups in the chains will be migrated. The chains must not share a backup
 
 -d, --dry-run
   Check that the backup can be migrated, without writing anything
