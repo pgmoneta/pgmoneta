@@ -331,7 +331,7 @@ static int
 master_key(char* password, bool generate_pwd, int pwd_length, int32_t output_format)
 {
    FILE* file = NULL;
-   char buf[MISC_LENGTH];
+   char buf[2 * MAX_PATH];
    char* home_dir = NULL;
    char* encoded = NULL;
    size_t encoded_length;
@@ -378,7 +378,11 @@ master_key(char* password, bool generate_pwd, int pwd_length, int32_t output_for
    }
 
    memset(&buf, 0, sizeof(buf));
-   pgmoneta_snprintf(&buf[0], sizeof(buf), "%s/.pgmoneta", home_dir);
+   if (pgmoneta_snprintf(&buf[0], sizeof(buf), "%s/.pgmoneta", home_dir) >= (int)sizeof(buf))
+   {
+      warnx("Home directory path is too long");
+      goto error;
+   }
 
    if (stat(&buf[0], &st) == -1)
    {
@@ -398,7 +402,11 @@ master_key(char* password, bool generate_pwd, int pwd_length, int32_t output_for
    }
 
    memset(&buf, 0, sizeof(buf));
-   pgmoneta_snprintf(&buf[0], sizeof(buf), "%s/.pgmoneta/master.key", home_dir);
+   if (pgmoneta_snprintf(&buf[0], sizeof(buf), "%s/.pgmoneta/master.key", home_dir) >= (int)sizeof(buf))
+   {
+      warnx("Home directory path is too long");
+      goto error;
+   }
 
    if (pgmoneta_exists(&buf[0]))
    {
