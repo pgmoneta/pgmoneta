@@ -177,6 +177,12 @@ pgmoneta_storage_list_backup_labels(int server, struct deque** labels)
    {
       return s3_list_backup_prefixes(server, labels);
    }
+
+   if (config->storage_engine & STORAGE_ENGINE_AZURE)
+   {
+      return pgmoneta_azure_list_backup_prefixes(server, labels);
+   }
+
    return 0;
 }
 

@@ -49,9 +49,12 @@
 #include <string.h>
 
 static char* azure_storage_name(void);
+static char* azure_info_name(void);
 static int azure_storage_setup(char* name, struct art*);
 static int azure_storage_execute(char* name, struct art*);
+static int azure_storage_list(char* name, struct art*);
 static int azure_storage_teardown(char* name, struct art*);
+static int azure_storage_noop_teardown(char* name, struct art*);
 
 struct azure_transfer_task
 {
@@ -74,7 +77,11 @@ static int azure_create_transfer_task(int server, char* azure_root, char* remote
 static int azure_upload_one_file(struct azure_transfer_task* task);
 
 static int azure_send_request(int method, char* azure_root, char* relative_path, struct http_response** response);
+static int azure_send_container_request(int method, char* azure_path, char* query, char* canonical_query,
+                                        struct http_response** response);
+static int azure_list_blobs_ex(char* prefix, bool common_prefixes, int server, struct deque** names);
 static int azure_list_blobs(char* prefix, struct deque** names);
+static char* azure_label_from_prefix(char* prefix);
 static int azure_delete_blob(char* name);
 static int azure_object_exists(char* azure_root, char* relative_path, int server);
 static char* azure_build_object_path(char* azure_root, char* relative_path);
@@ -95,16 +102,35 @@ struct azure_upload_file_context
 static size_t azure_upload_read_cb(void* buffer, size_t size, void* userdata);
 
 struct workflow*
-pgmoneta_storage_create_azure(void)
+pgmoneta_storage_create_azure(int workflow_type)
 {
    struct workflow* wf = NULL;
 
    wf = (struct workflow*)malloc(sizeof(struct workflow));
+   if (wf == NULL)
+   {
+      return NULL;
+   }
 
-   wf->name = &azure_storage_name;
    wf->setup = &azure_storage_setup;
-   wf->execute = &azure_storage_execute;
-   wf->teardown = &azure_storage_teardown;
+
+   switch (workflow_type)
+   {
+      case WORKFLOW_TYPE_BACKUP:
+         wf->name = &azure_storage_name;
+         wf->execute = &azure_storage_execute;
+         wf->teardown = &azure_storage_teardown;
+         break;
+      case WORKFLOW_TYPE_AZURE_LIST:
+         wf->name = &azure_info_name;
+         wf->execute = &azure_storage_list;
+         wf->teardown = &azure_storage_noop_teardown;
+         break;
+      default:
+         free(wf);
+         return NULL;
+   }
+
    wf->next = NULL;
 
    return wf;
@@ -114,6 +140,12 @@ static char*
 azure_storage_name(void)
 {
    return "Azure";
+}
+
+static char*
+azure_info_name(void)
+{
+   return PHASE_NAME_INFO;
 }
 
 static int
@@ -245,6 +277,60 @@ azure_storage_teardown(char* name __attribute__((unused)), struct art* nodes)
 }
 
 static int
+azure_storage_noop_teardown(char* name __attribute__((unused)), struct art* nodes __attribute__((unused)))
+{
+   return 0;
+}
+
+static int
+azure_storage_list(char* name __attribute__((unused)), struct art* nodes)
+{
+   int server = -1;
+   char* label = NULL;
+   char* azure_root = NULL;
+   struct deque* objects = NULL;
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+#ifdef DEBUG
+   pgmoneta_dump_art(nodes);
+
+   assert(pgmoneta_art_contains_key(nodes, NODE_SERVER_ID));
+   assert(pgmoneta_art_contains_key(nodes, NODE_LABEL));
+#endif
+
+   server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
+   label = (char*)pgmoneta_art_search(nodes, NODE_LABEL);
+
+   pgmoneta_log_debug("Azure storage engine (list): %s/%s",
+                      config->common.servers[server].name, label != NULL ? label : "");
+
+   azure_root = azure_get_basepath(server, label);
+   if (azure_root == NULL)
+   {
+      goto error;
+   }
+
+   if (azure_list_blobs_ex(azure_root, false, server, &objects))
+   {
+      goto error;
+   }
+
+   pgmoneta_art_insert(nodes, NODE_AZURE_OBJECTS, (uintptr_t)objects, ValueDeque);
+
+   free(azure_root);
+
+   return 0;
+
+error:
+
+   free(azure_root);
+   pgmoneta_deque_destroy(objects);
+   return 1;
+}
+
+static int
 azure_create_transfer_task(int server, char* azure_root, char* remote_path,
                            char* local_root, char* local_path,
                            struct workers* workers, struct azure_transfer_task** task)
@@ -334,6 +420,20 @@ static int azure_upload_metadata_files(char* local_root, char* azure_root);
 static int
 azure_upload_metadata_files(char* local_root, char* azure_root)
 {
+   char* pg_manifest = NULL;
+
+   pg_manifest = pgmoneta_format_and_append(NULL, "%sdata/backup_manifest", local_root);
+   if (pg_manifest != NULL && pgmoneta_exists(pg_manifest))
+   {
+      if (azure_send_upload_request(local_root, azure_root, "data/backup_manifest"))
+      {
+         pgmoneta_log_error("Azure upload: failed to upload data/backup_manifest");
+         free(pg_manifest);
+         return 1;
+      }
+   }
+   free(pg_manifest);
+
    if (azure_send_upload_request(local_root, azure_root, "backup.manifest"))
    {
       pgmoneta_log_error("Azure upload: failed to upload backup.manifest");
@@ -1013,7 +1113,14 @@ azure_url_encode(char* str)
    char* encoded = NULL;
    char hex[4];
 
-   for (int i = 0; str != NULL && str[i] != '\0'; i++)
+   if (str == NULL)
+   {
+      return NULL;
+   }
+
+   encoded = pgmoneta_append(encoded, "");
+
+   for (int i = 0; str[i] != '\0'; i++)
    {
       unsigned char c = (unsigned char)str[i];
 
@@ -1119,12 +1226,59 @@ azure_xml_collect(char* xml, char* tag, struct deque* values)
 }
 
 /*
- * List the names of all blobs starting with prefix, following NextMarker
- * until the listing is complete.
+ * Extract <Name> from every <BlobPrefix><Name>...</Name></BlobPrefix> block
+ * in a delimiter-grouped List Blobs response.
  */
 static int
-azure_list_blobs(char* prefix, struct deque** names)
+azure_xml_collect_blob_prefixes(char* xml, struct deque* names)
 {
+   char* p = xml;
+
+   while ((p = strstr(p, "<BlobPrefix>")) != NULL)
+   {
+      char* block_end = strstr(p, "</BlobPrefix>");
+      char* name_start = NULL;
+      char* name_end = NULL;
+      char* value = NULL;
+
+      if (block_end == NULL)
+      {
+         return 1;
+      }
+
+      name_start = strstr(p, "<Name>");
+      if (name_start != NULL && name_start < block_end)
+      {
+         name_start += strlen("<Name>");
+         name_end = strstr(name_start, "</Name>");
+         if (name_end == NULL || name_end > block_end)
+         {
+            return 1;
+         }
+
+         value = azure_xml_unescape(name_start, name_end);
+         if (value == NULL || pgmoneta_deque_add(names, NULL, (uintptr_t)value, ValueString))
+         {
+            free(value);
+            return 1;
+         }
+         free(value);
+      }
+
+      p = block_end + strlen("</BlobPrefix>");
+   }
+
+   return 0;
+}
+
+/*
+ * List the names of blobs (or common prefixes when common_prefixes is true)
+ * starting with prefix, following NextMarker until the listing is complete.
+ */
+static int
+azure_list_blobs_ex(char* prefix, bool common_prefixes, int server, struct deque** names)
+{
+   const char* pfx = prefix != NULL ? prefix : "";
    char* marker = NULL;
    char* encoded_prefix = NULL;
    char* encoded_marker = NULL;
@@ -1132,6 +1286,7 @@ azure_list_blobs(char* prefix, struct deque** names)
    char* canonical_query = NULL;
    struct deque* markers = NULL;
    struct http_response* response = NULL;
+   int64_t pages_processed = 0;
 
    *names = NULL;
 
@@ -1140,7 +1295,7 @@ azure_list_blobs(char* prefix, struct deque** names)
       goto error;
    }
 
-   encoded_prefix = azure_url_encode(prefix);
+   encoded_prefix = azure_url_encode((char*)pfx);
    if (encoded_prefix == NULL)
    {
       goto error;
@@ -1148,16 +1303,25 @@ azure_list_blobs(char* prefix, struct deque** names)
 
    do
    {
-      /* Canonicalized parameters are sorted by name and not URL-encoded */
+      /* Canonicalized parameters are sorted by name (comp, delimiter, marker, prefix, restype) and not URL-encoded */
       query = pgmoneta_format_and_append(NULL, "?restype=container&comp=list&prefix=%s", encoded_prefix);
       canonical_query = pgmoneta_append(NULL, "\ncomp:list");
+      if (common_prefixes)
+      {
+         query = pgmoneta_append(query, "&delimiter=%2F");
+         canonical_query = pgmoneta_append(canonical_query, "\ndelimiter:/");
+      }
       if (marker != NULL)
       {
          encoded_marker = azure_url_encode(marker);
+         if (encoded_marker == NULL)
+         {
+            goto error;
+         }
          query = pgmoneta_format_and_append(query, "&marker=%s", encoded_marker);
          canonical_query = pgmoneta_format_and_append(canonical_query, "\nmarker:%s", marker);
       }
-      canonical_query = pgmoneta_format_and_append(canonical_query, "\nprefix:%s\nrestype:container", prefix);
+      canonical_query = pgmoneta_format_and_append(canonical_query, "\nprefix:%s\nrestype:container", pfx);
 
       if (query == NULL || canonical_query == NULL)
       {
@@ -1171,14 +1335,25 @@ azure_list_blobs(char* prefix, struct deque** names)
 
       if (response->status_code != 200 || response->payload.data == NULL)
       {
-         pgmoneta_log_error("Azure list: unexpected status %d for prefix %s", response->status_code, prefix);
+         pgmoneta_log_error("Azure list: unexpected status %d for prefix %s", response->status_code, pfx);
          goto error;
       }
 
-      if (azure_xml_collect(response->payload.data, "Name", *names))
+      if (common_prefixes)
       {
-         pgmoneta_log_error("Azure list: malformed response for prefix %s", prefix);
-         goto error;
+         if (azure_xml_collect_blob_prefixes(response->payload.data, *names))
+         {
+            pgmoneta_log_error("Azure list: malformed prefix response for prefix %s", pfx);
+            goto error;
+         }
+      }
+      else
+      {
+         if (azure_xml_collect(response->payload.data, "Name", *names))
+         {
+            pgmoneta_log_error("Azure list: malformed response for prefix %s", pfx);
+            goto error;
+         }
       }
 
       free(marker);
@@ -1198,6 +1373,13 @@ azure_list_blobs(char* prefix, struct deque** names)
          {
             marker = pgmoneta_append(NULL, next);
          }
+      }
+
+      pages_processed++;
+      if (server >= 0 && pgmoneta_is_progress_enabled(server))
+      {
+         pgmoneta_progress_set_total(server, pages_processed + (marker != NULL ? 1 : 0));
+         pgmoneta_progress_update_done(server, pages_processed);
       }
 
       pgmoneta_deque_destroy(markers);
@@ -1229,6 +1411,135 @@ error:
    pgmoneta_deque_destroy(*names);
    *names = NULL;
 
+   return 1;
+}
+
+static int
+azure_list_blobs(char* prefix, struct deque** names)
+{
+   return azure_list_blobs_ex(prefix, false, -1, names);
+}
+
+static char*
+azure_label_from_prefix(char* prefix)
+{
+   char* copy = NULL;
+   char* slash = NULL;
+   size_t len = 0;
+
+   if (prefix == NULL || strlen(prefix) == 0)
+   {
+      return NULL;
+   }
+
+   copy = pgmoneta_append(copy, prefix);
+   if (copy == NULL)
+   {
+      return NULL;
+   }
+
+   len = strlen(copy);
+   while (len > 0 && copy[len - 1] == '/')
+   {
+      copy[len - 1] = '\0';
+      len--;
+   }
+
+   if (len == 0)
+   {
+      free(copy);
+      return NULL;
+   }
+
+   slash = strrchr(copy, '/');
+   if (slash != NULL)
+   {
+      char* label = NULL;
+
+      if (*(slash + 1) != '\0')
+      {
+         label = pgmoneta_append(label, slash + 1);
+      }
+
+      free(copy);
+      return label;
+   }
+
+   return copy;
+}
+
+int
+pgmoneta_azure_list_backup_prefixes(int server, struct deque** labels)
+{
+   char* root = NULL;
+   struct deque* prefixes = NULL;
+   struct deque_iterator* iter = NULL;
+
+   if (labels == NULL)
+   {
+      return 1;
+   }
+
+   *labels = NULL;
+
+   root = azure_get_basepath(server, NULL);
+   if (root == NULL)
+   {
+      goto error;
+   }
+
+   if (azure_list_blobs_ex(root, true, server, &prefixes))
+   {
+      goto error;
+   }
+
+   if (prefixes == NULL || pgmoneta_deque_size(prefixes) == 0)
+   {
+      free(root);
+      pgmoneta_deque_destroy(prefixes);
+      return 0;
+   }
+
+   if (pgmoneta_deque_iterator_create(prefixes, &iter))
+   {
+      goto error;
+   }
+
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      char* prefix = (char*)pgmoneta_value_data(iter->value);
+      char* label = azure_label_from_prefix(prefix);
+
+      if (label != NULL && strlen(label) > 0)
+      {
+         if (*labels == NULL && pgmoneta_deque_create(false, labels))
+         {
+            free(label);
+            goto error;
+         }
+
+         if (pgmoneta_deque_add(*labels, NULL, (uintptr_t)label, ValueString))
+         {
+            free(label);
+            goto error;
+         }
+      }
+
+      free(label);
+   }
+
+   free(root);
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(prefixes);
+   return 0;
+
+error:
+
+   free(root);
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(prefixes);
+   pgmoneta_deque_destroy(*labels);
+   *labels = NULL;
    return 1;
 }
 
@@ -1342,14 +1653,20 @@ azure_get_basepath(int server, char* identifier)
 
    config = (struct main_configuration*)shmem;
 
-   d = pgmoneta_append(d, config->azure_base_dir);
-   if (!pgmoneta_ends_with(config->azure_base_dir, "/"))
+   if (strlen(config->azure_base_dir) > 0)
    {
-      d = pgmoneta_append(d, "/");
+      d = pgmoneta_append(d, config->azure_base_dir);
+      if (!pgmoneta_ends_with(config->azure_base_dir, "/"))
+      {
+         d = pgmoneta_append(d, "/");
+      }
    }
    d = pgmoneta_append(d, config->common.servers[server].name);
    d = pgmoneta_append(d, "/backup/");
-   d = pgmoneta_append(d, identifier);
+   if (identifier != NULL && strlen(identifier) > 0)
+   {
+      d = pgmoneta_append(d, identifier);
+   }
 
    return d;
 }
