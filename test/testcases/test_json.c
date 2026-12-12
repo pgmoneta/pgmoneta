@@ -430,3 +430,41 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_json_invalid_put_append_preserves_unknown)
+{
+   struct json* obj = NULL;
+   struct json* obj_null = NULL;
+   struct json* arr = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&obj), 0, cleanup, "json_create obj failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_put(obj, "", (uintptr_t)1, ValueInt32), 1, cleanup,
+                      "empty key must fail");
+   MCTF_ASSERT_INT_EQ(obj->type, JSONUnknown, cleanup, "obj type must remain JSONUnknown");
+   MCTF_ASSERT_PTR_NULL(obj->elements, cleanup, "obj elements must remain NULL");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_append(obj, (uintptr_t)42, ValueInt32), 0, cleanup,
+                      "append after failed put must succeed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&obj_null), 0, cleanup, "json_create obj_null failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_put(obj_null, NULL, (uintptr_t)1, ValueInt32), 1, cleanup,
+                      "NULL key must fail");
+   MCTF_ASSERT_INT_EQ(obj_null->type, JSONUnknown, cleanup, "obj_null type must remain JSONUnknown");
+   MCTF_ASSERT_PTR_NULL(obj_null->elements, cleanup, "obj_null elements must remain NULL");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&arr), 0, cleanup, "json_create arr failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_append(arr, (uintptr_t)0, ValueMem), 1, cleanup,
+                      "disallowed type must fail");
+   MCTF_ASSERT_INT_EQ(arr->type, JSONUnknown, cleanup, "arr type must remain JSONUnknown");
+   MCTF_ASSERT_PTR_NULL(arr->elements, cleanup, "arr elements must remain NULL");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_put(arr, "k", (uintptr_t)1, ValueInt32), 0, cleanup,
+                      "put after failed append must succeed");
+
+cleanup:
+   pgmoneta_json_destroy(obj);
+   pgmoneta_json_destroy(obj_null);
+   pgmoneta_json_destroy(arr);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
