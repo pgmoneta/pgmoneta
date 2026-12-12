@@ -473,6 +473,7 @@ EOF
 [pgmoneta]
 host = localhost
 metrics = 5001
+nagios = 5002
 
 base_dir = $BACKUP_DIRECTORY
 
