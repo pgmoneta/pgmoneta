@@ -11,7 +11,6 @@ pgmoneta-muse currently supports migrating file level incremental backups and fu
 - Bundled files
 - Multipe backup chains
 - zstd and lz4 compressed backups
-- Tablespaces
 
 ### Limits
 - PgBackRest manages backups at stanza level, while pgmoneta is at server level. As a result, backups under one stanza will be migrated under one designated server.

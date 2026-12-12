@@ -56,6 +56,7 @@
 #define CBC_DIGEST_DEFAULT          "sha1"
 #define BACKUP_ID_SIZE              15
 #define PG_DATA_PREFIX_LEN          strlen("pg_data/")
+#define PG_TBLSPC_PREFIX            "pg_tblspc/"
 #define PGBACKREST_FILE_REFERENCE   "reference"
 #define PGBACKREST_PASSWORD_KEY     "cipher-pass"
 #define PGBACKREST_WAL_CHECKSUM_LEN 40
@@ -78,6 +79,13 @@ struct pgbackrest_backup_info
    int type;
 };
 
+struct pgbackrest_tablespace
+{
+   char oid[MISC_LENGTH];
+   char name[MISC_LENGTH];
+   char path[MAX_PATH];
+};
+
 struct pgbackrest_manifest
 {
    int compression;
@@ -86,6 +94,8 @@ struct pgbackrest_manifest
    uint64_t db_version;
    struct art* files;
    struct art* directories;
+   int number_of_tablespaces;
+   struct pgbackrest_tablespace tablespaces[MAX_NUMBER_OF_TABLESPACES];
 };
 
 struct manifest_files
@@ -125,6 +135,9 @@ static int load_pgbackrest_manifest(char* password, char* source_backup_path, ch
 static int parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest);
 static int migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* backup_info, struct pgbackrest_manifest* manifest, struct json* pg_manifest, char* target_data_dir, char* relative_path, char* source_root_dir, char* target_root_dir, char* workspace_root_dir, struct csv_writer* writer);
 static int create_target_directory(char* target_backup_data_path, char* relative_dir);
+static char* manifest_relative_path(char* key);
+static int parse_tablespace(char* key, char* value, struct pgbackrest_manifest* manifest);
+static int create_tablespaces(char* target_backup_path, struct pgbackrest_manifest* manifest);
 static int create_file_directory(char* target_root_dir, char* workspace_root_dir, char* relative_path);
 static int create_file_placeholder(char* target_path);
 static int migrate_wal_segments(char* workspace, char* source_dir, char* target_dir);
@@ -1247,6 +1260,12 @@ migrate_pgbackrest_backup(struct art* manifests, struct pgbackrest_backup_info* 
       goto error;
    }
 
+   if (create_tablespaces(target_backup_path, manifest))
+   {
+      pgmoneta_log_error("Failed to create tablespaces in %s", target_backup_path);
+      goto error;
+   }
+
    pgmoneta_art_iterator_create(manifest->directories, &dir_iter);
    while (pgmoneta_art_iterator_next(dir_iter))
    {
@@ -1265,7 +1284,8 @@ migrate_pgbackrest_backup(struct art* manifests, struct pgbackrest_backup_info* 
       }
       if (migrate_pgbackrest_file(manifests, backup_info, manifest,
                                   pg_manifest, target_data_dir, file_iter->key,
-                                  source_backup_data_path, target_backup_data_path,
+                                  pgmoneta_starts_with(file_iter->key, PG_TBLSPC_PREFIX) ? source_backup_path : source_backup_data_path,
+                                  target_backup_data_path,
                                   data_workspace, writer))
       {
          pgmoneta_log_error("Failed to migrate pgbackrest file: %s from %s to %s", file_iter->key, source_backup_data_path, target_backup_data_path);
@@ -1317,6 +1337,17 @@ migrate_pgbackrest_backup(struct art* manifests, struct pgbackrest_backup_info* 
          pgmoneta_log_error("Failed to compress data directory %s", target_backup_data_path);
          goto error;
       }
+      for (int i = 0; i < manifest->number_of_tablespaces; i++)
+      {
+         char tblspc_dir[MAX_PATH];
+
+         pgmoneta_snprintf(tblspc_dir, sizeof(tblspc_dir), "%stblspc_%s/", target_backup_path, manifest->tablespaces[i].name);
+         if (pgmoneta_compress_directory(-1, tblspc_dir, conf->compression_type, NULL, NULL))
+         {
+            pgmoneta_log_error("Failed to compress tablespace directory %s", tblspc_dir);
+            goto error;
+         }
+      }
    }
    if (conf->common.encryption != ENCRYPTION_NONE)
    {
@@ -1324,6 +1355,17 @@ migrate_pgbackrest_backup(struct art* manifests, struct pgbackrest_backup_info* 
       {
          pgmoneta_log_error("Failed to encrypt data directory %s", target_backup_data_path);
          goto error;
+      }
+      for (int i = 0; i < manifest->number_of_tablespaces; i++)
+      {
+         char tblspc_dir[MAX_PATH];
+
+         pgmoneta_snprintf(tblspc_dir, sizeof(tblspc_dir), "%stblspc_%s/", target_backup_path, manifest->tablespaces[i].name);
+         if (pgmoneta_encrypt_directory(-1, tblspc_dir, NULL, NULL))
+         {
+            pgmoneta_log_error("Failed to encrypt tablespace directory %s", tblspc_dir);
+            goto error;
+         }
       }
    }
    if (prev_backup_info != NULL)
@@ -1520,20 +1562,29 @@ parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest)
 
       memcpy(&value[0], ptr, strlen(ptr) - 1);
 
-      if (pgmoneta_compare_string(section, "[target:file]"))
+      if (pgmoneta_compare_string(section, "[backup:target]"))
       {
-         if (pgmoneta_json_parse_string(value, &file_info))
+         if (pgmoneta_starts_with(key, PG_TBLSPC_PREFIX) && parse_tablespace(key, value, m))
          {
-            pgmoneta_log_error("unable to parse backup info %s", value);
             goto error;
          }
-         // strip the pg_data/ entry
-         pgmoneta_art_insert(m->files, &key[PG_DATA_PREFIX_LEN], (uintptr_t)file_info, ValueJSON);
-         file_info = NULL;
+      }
+      else if (pgmoneta_compare_string(section, "[target:file]"))
+      {
+         if (manifest_relative_path(key) != NULL)
+         {
+            if (pgmoneta_json_parse_string(value, &file_info))
+            {
+               pgmoneta_log_error("unable to parse backup info %s", value);
+               goto error;
+            }
+            pgmoneta_art_insert(m->files, manifest_relative_path(key), (uintptr_t)file_info, ValueJSON);
+            file_info = NULL;
+         }
       }
       else if (pgmoneta_compare_string(section, "[target:path]"))
       {
-         if (!pgmoneta_compare_string(key, "pg_data"))
+         if (manifest_relative_path(key) != NULL)
          {
             // group info for now is not used because pgmoneta currently doesn't change directory owner during restore
             if (pgmoneta_json_parse_string(value, &group_info))
@@ -1541,7 +1592,7 @@ parse_pgbackrest_manifest(char* path, struct pgbackrest_manifest** manifest)
                pgmoneta_log_error("unable to parse backup info %s", value);
                goto error;
             }
-            pgmoneta_art_insert(m->directories, &key[PG_DATA_PREFIX_LEN], (uintptr_t)group_info, ValueJSON);
+            pgmoneta_art_insert(m->directories, manifest_relative_path(key), (uintptr_t)group_info, ValueJSON);
             group_info = NULL;
          }
       }
@@ -1736,6 +1787,105 @@ create_target_directory(char* target_backup_data_path, char* relative_dir)
    return 0;
 error:
    free(path);
+   return 1;
+}
+
+static char*
+manifest_relative_path(char* key)
+{
+   if (pgmoneta_starts_with(key, "pg_data/"))
+   {
+      return &key[PG_DATA_PREFIX_LEN];
+   }
+
+   // tablespace content lives under data/pg_tblspc/<oid>/, the oid entry itself is the link
+   if (pgmoneta_starts_with(key, PG_TBLSPC_PREFIX) && strchr(&key[strlen(PG_TBLSPC_PREFIX)], '/') != NULL)
+   {
+      return key;
+   }
+
+   return NULL;
+}
+
+static int
+parse_tablespace(char* key, char* value, struct pgbackrest_manifest* manifest)
+{
+   struct json* info = NULL;
+   struct pgbackrest_tablespace* tblspc = NULL;
+   char* name = NULL;
+   char* path = NULL;
+
+   if (manifest->number_of_tablespaces >= MAX_NUMBER_OF_TABLESPACES)
+   {
+      pgmoneta_log_error("Too many tablespaces in manifest");
+      goto error;
+   }
+
+   if (pgmoneta_json_parse_string(value, &info))
+   {
+      pgmoneta_log_error("Unable to parse tablespace info %s", value);
+      goto error;
+   }
+
+   name = (char*)pgmoneta_json_get(info, "tablespace-name");
+   path = (char*)pgmoneta_json_get(info, "path");
+   if (name == NULL || path == NULL)
+   {
+      pgmoneta_log_error("Incomplete tablespace info for %s", key);
+      goto error;
+   }
+
+   tblspc = &manifest->tablespaces[manifest->number_of_tablespaces];
+   pgmoneta_snprintf(tblspc->oid, sizeof(tblspc->oid), "%s", &key[strlen(PG_TBLSPC_PREFIX)]);
+   pgmoneta_snprintf(tblspc->name, sizeof(tblspc->name), "%s", name);
+   pgmoneta_snprintf(tblspc->path, sizeof(tblspc->path), "%s", path);
+   manifest->number_of_tablespaces++;
+
+   pgmoneta_json_destroy(info);
+   return 0;
+error:
+   pgmoneta_json_destroy(info);
+   return 1;
+}
+
+static int
+create_tablespaces(char* target_backup_path, struct pgbackrest_manifest* manifest)
+{
+   char link_path[MAX_PATH];
+   char directory[MAX_PATH];
+
+   if (manifest->number_of_tablespaces == 0)
+   {
+      return 0;
+   }
+
+   pgmoneta_snprintf(directory, sizeof(directory), "%sdata/pg_tblspc/", target_backup_path);
+   if (pgmoneta_mkdir(directory))
+   {
+      pgmoneta_log_error("Failed to create directory %s", directory);
+      goto error;
+   }
+
+   for (int i = 0; i < manifest->number_of_tablespaces; i++)
+   {
+      pgmoneta_snprintf(link_path, sizeof(link_path), "%sdata/pg_tblspc/%s", target_backup_path, manifest->tablespaces[i].oid);
+      pgmoneta_snprintf(directory, sizeof(directory), "%stblspc_%s/", target_backup_path, manifest->tablespaces[i].name);
+
+      if (pgmoneta_mkdir(directory))
+      {
+         pgmoneta_log_error("Failed to create tablespace directory %s", directory);
+         goto error;
+      }
+
+      if (pgmoneta_symlink_file(link_path, directory))
+      {
+         pgmoneta_log_error("Failed to link %s to %s", link_path, directory);
+         goto error;
+      }
+   }
+
+   return 0;
+error:
    return 1;
 }
 
@@ -2341,8 +2491,13 @@ set_backup_info(char* target_backup_data_path, struct pgbackrest_backup_info* ba
    }
 
    bck->valid = VALID_TRUE;
-   //TODO: handle tablespaces
-   bck->number_of_tablespaces = 0;
+   bck->number_of_tablespaces = manifest->number_of_tablespaces;
+   for (int i = 0; i < manifest->number_of_tablespaces; i++)
+   {
+      pgmoneta_snprintf(bck->tablespaces[i], sizeof(bck->tablespaces[i]), "tblspc_%s", manifest->tablespaces[i].name);
+      pgmoneta_snprintf(bck->tablespaces_oids[i], sizeof(bck->tablespaces_oids[i]), "%s", manifest->tablespaces[i].oid);
+      pgmoneta_snprintf(bck->tablespaces_paths[i], sizeof(bck->tablespaces_paths[i]), "%s", manifest->tablespaces[i].path);
+   }
    bck->compression = conf->compression_type;
    bck->encryption = conf->common.encryption;
    memcpy(bck->label, backup_info->target_backup_id, strlen(backup_info->target_backup_id));
@@ -2702,7 +2857,6 @@ get_and_set_file_manifest(struct art* manifests, struct pgbackrest_backup_info* 
 
       file_path = pgmoneta_format_and_append(file_path, "%s%s/data/%s", target_data_dir, backup->target_backup_id, relative_path);
 
-      //TODO: relative path might not be the manifest path for table spaces, need to handle differently
       if (pgmoneta_get_file_manifest(file_path, relative_path, timestamp, &pg_file))
       {
          pgmoneta_log_error("Failed to get manifest of file %s", file_path);
@@ -2715,7 +2869,6 @@ get_and_set_file_manifest(struct art* manifests, struct pgbackrest_backup_info* 
       }
    }
 
-   //TODO: relative path might not be the manifest path for table spaces, need to handle differently
    info[MANIFEST_PATH_INDEX] = relative_path;
    info[MANIFEST_CHECKSUM_INDEX] = (char*)pgmoneta_json_get(pg_file, MANIFEST_FILE_KEY_CHECKSUM);
    pgmoneta_csv_write(writer, MANIFEST_COLUMN_COUNT, info);
