@@ -42,6 +42,7 @@ static char* sha256_name(void);
 static int sha256_execute(char*, struct art*);
 
 static void do_sha256(struct worker_common* wc);
+static int sha256_file_task(struct worker_input* wi);
 static int dispatch_sha256_tasks(int server, char* root, char* relative_path,
                                  struct workers* workers, struct deque* all_deque);
 
@@ -115,7 +116,11 @@ sha256_execute(char* name __attribute__((unused)), struct art* nodes)
    number_of_workers = pgmoneta_get_number_of_workers(server);
    if (number_of_workers > 0)
    {
-      pgmoneta_workers_initialize(number_of_workers, &workers);
+      if (pgmoneta_workers_initialize(number_of_workers, &workers))
+      {
+         pgmoneta_log_warn("SHA256: failed to initialize %d workers, running sequentially", number_of_workers);
+         workers = NULL;
+      }
    }
 
    if (pgmoneta_is_progress_enabled(server))
@@ -204,22 +209,26 @@ error:
    return 1;
 }
 
-static void
-do_sha256(struct worker_common* wc)
+static int
+sha256_file_task(struct worker_input* wi)
 {
-   struct worker_input* wi = (struct worker_input*)wc;
    char* sha256 = NULL;
    struct json* result = NULL;
+   int ret = 0;
 
    if (pgmoneta_create_sha256_file(wi->from, &sha256))
    {
-      pgmoneta_record_failure(wi->common.workers->outcome, "SHA256 failed: %s", wi->from);
+      pgmoneta_log_error("SHA256 failed for file: %s", wi->from);
+      pgmoneta_record_failure(wi->common.workers != NULL ? wi->common.workers->outcome : NULL, "SHA256 failed: %s", wi->from);
+      ret = 1;
       goto done;
    }
 
    if (pgmoneta_json_create(&result))
    {
-      pgmoneta_record_failure(wi->common.workers->outcome, "SHA256 allocation failed: %s", wi->from);
+      pgmoneta_log_error("SHA256 allocation failed for file: %s", wi->from);
+      pgmoneta_record_failure(wi->common.workers != NULL ? wi->common.workers->outcome : NULL, "SHA256 allocation failed: %s", wi->from);
+      ret = 1;
       goto done;
    }
 
@@ -239,6 +248,14 @@ done:
    free(sha256);
    wi->all = NULL;
    free(wi);
+
+   return ret;
+}
+
+static void
+do_sha256(struct worker_common* wc)
+{
+   sha256_file_task((struct worker_input*)wc);
 }
 
 static int
@@ -316,7 +333,10 @@ dispatch_sha256_tasks(int server, char* root, char* relative_path,
          }
          else
          {
-            do_sha256((struct worker_common*)payload);
+            if (sha256_file_task(payload))
+            {
+               goto error;
+            }
          }
       }
    }

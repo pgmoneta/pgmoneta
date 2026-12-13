@@ -346,7 +346,7 @@ do_compression_operation(struct worker_common* wc)
 
    if (compression_operation(task))
    {
-      pgmoneta_record_failure(task->common.workers->outcome,
+      pgmoneta_record_failure(task->common.workers != NULL ? task->common.workers->outcome : NULL,
                               "%s failed: %s", task->decompress ? "Decompress" : "Compress", task->from);
    }
 

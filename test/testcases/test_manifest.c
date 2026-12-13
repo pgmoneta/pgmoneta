@@ -32,6 +32,7 @@
 #include <backup.h>
 #include <configuration.h>
 #include <http.h>
+#include <json.h>
 #include <link.h>
 #include <manifest.h>
 #include <shmem.h>
@@ -725,6 +726,195 @@ cleanup:
    if (dir_created)
    {
       pgmoneta_delete_directory(base_dir);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_manifest_sequential_error_propagates)
+{
+   char base_dir[MAX_PATH] = {0};
+   char good_file[MAX_PATH] = {0};
+   char bad_file[MAX_PATH] = {0};
+   FILE* fp = NULL;
+   struct main_configuration* config = NULL;
+   struct json* files = NULL;
+   bool shmem_locally_allocated = false;
+
+   if (geteuid() == 0)
+   {
+      MCTF_SKIP("chmod 0000 remains readable by root");
+   }
+
+   pgmoneta_test_setup();
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem), 0, cleanup, "Failed to allocate shmem");
+      shmem_locally_allocated = true;
+   }
+   else
+   {
+      pgmoneta_test_config_save();
+   }
+   MCTF_ASSERT_INT_EQ(pgmoneta_test_load_conf(TEST_CONF_DIR "/progress/02.conf"), 0, cleanup, "Failed to load test conf");
+   config = (struct main_configuration*)shmem;
+   config->workers = 0;
+   config->common.servers[0].workers = 0;
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s/manifest_seq_err_%d", pgmoneta_get_tmpdir(), getpid());
+   pgmoneta_delete_directory(base_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(base_dir), 0, cleanup, "Failed to create temp dir");
+
+   pgmoneta_snprintf(good_file, sizeof(good_file), "%s/good.bin", base_dir);
+   fp = fopen(good_file, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create good file");
+   fprintf(fp, "GOOD");
+   fclose(fp);
+   fp = NULL;
+
+   pgmoneta_snprintf(bad_file, sizeof(bad_file), "%s/bad.bin", base_dir);
+   fp = fopen(bad_file, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create bad file");
+   fprintf(fp, "BAD");
+   fclose(fp);
+   fp = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&files), 0, cleanup, "Failed to create files json");
+   MCTF_ASSERT_INT_EQ(pgmoneta_generate_files_manifest(base_dir, files, 0, NULL), 0,
+                      cleanup, "Sequential manifest should succeed when all files are readable");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_array_length(files), 2, cleanup, "Expected 2 entries in sequential manifest");
+   pgmoneta_json_destroy(files);
+   files = NULL;
+
+   MCTF_ASSERT_INT_EQ(chmod(bad_file, 0000), 0, cleanup, "chmod 0000 failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&files), 0, cleanup, "Failed to create files json");
+   MCTF_ASSERT_INT_EQ(pgmoneta_generate_files_manifest(base_dir, files, 0, NULL), 1,
+                      cleanup, "Sequential manifest must fail cleanly on unreadable file");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_array_length(files), 0, cleanup, "Failed sequential manifest must stay empty");
+
+cleanup:
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   if (bad_file[0] != '\0')
+   {
+      chmod(bad_file, 0644);
+   }
+   pgmoneta_json_destroy(files);
+   if (base_dir[0] != '\0')
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   if (shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   else if (!shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_test_config_restore();
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_wf_hash_sequential_error_propagates)
+{
+   char base_dir[MAX_PATH] = {0};
+   char server_dir[MAX_PATH] = {0};
+   char backup_dir[MAX_PATH] = {0};
+   char b_dir[MAX_PATH] = {0};
+   char b_data[MAX_PATH] = {0};
+   char good_file[MAX_PATH] = {0};
+   char bad_link[MAX_PATH] = {0};
+   char sha512_path[MAX_PATH] = {0};
+   char sha256_path[MAX_PATH] = {0};
+   FILE* fp = NULL;
+   struct main_configuration* config = NULL;
+   struct workflow* wf512 = NULL;
+   struct workflow* wf256 = NULL;
+   struct art* nodes = NULL;
+   bool shmem_locally_allocated = false;
+
+   pgmoneta_test_setup();
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem), 0, cleanup, "Failed to allocate shmem");
+      shmem_locally_allocated = true;
+   }
+   else
+   {
+      pgmoneta_test_config_save();
+   }
+   MCTF_ASSERT_INT_EQ(pgmoneta_test_load_conf(TEST_CONF_DIR "/progress/02.conf"), 0, cleanup, "Failed to load test conf");
+   config = (struct main_configuration*)shmem;
+   config->workers = 0;
+   config->common.servers[0].workers = 0;
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s/wf_hash_seq_err_%d", pgmoneta_get_tmpdir(), getpid());
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", base_dir);
+
+   pgmoneta_snprintf(server_dir, sizeof(server_dir), "%s/%s/", base_dir, config->common.servers[0].name);
+   pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%sbackup/", server_dir);
+   pgmoneta_snprintf(b_dir, sizeof(b_dir), "%s20260101000000", backup_dir);
+   pgmoneta_snprintf(b_data, sizeof(b_data), "%s/data", b_dir);
+   pgmoneta_snprintf(good_file, sizeof(good_file), "%s/good.bin", b_data);
+   pgmoneta_snprintf(bad_link, sizeof(bad_link), "%s/broken_link", b_data);
+   pgmoneta_snprintf(sha512_path, sizeof(sha512_path), "%s/backup.sha512", b_dir);
+   pgmoneta_snprintf(sha256_path, sizeof(sha256_path), "%s/backup.sha256", b_dir);
+
+   pgmoneta_delete_directory(base_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(base_dir), 0, cleanup, "Failed to create base_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(server_dir), 0, cleanup, "Failed to create server_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(backup_dir), 0, cleanup, "Failed to create backup_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b_dir), 0, cleanup, "Failed to create b_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b_data), 0, cleanup, "Failed to create b_data");
+
+   fp = fopen(good_file, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create good file");
+   fprintf(fp, "GOOD");
+   fclose(fp);
+   fp = NULL;
+
+   MCTF_ASSERT_INT_EQ(symlink("/nonexistent/pgmoneta_missing_target", bad_link), 0, cleanup, "Failed to create dangling symlink");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "Failed to create nodes ART");
+   pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32);
+   pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)"20260101000000", ValueString);
+
+   wf512 = pgmoneta_create_sha512();
+   MCTF_ASSERT_PTR_NONNULL(wf512, cleanup, "Failed to create sha512 workflow");
+   MCTF_ASSERT_INT_EQ(wf512->execute(wf512->name(), nodes), 1, cleanup,
+                      "SHA512 workflow must fail without crashing when workers == 0 and a file fails");
+   MCTF_ASSERT(!pgmoneta_exists(sha512_path), cleanup, "backup.sha512 must not be written on sequential hash failure");
+
+   wf256 = pgmoneta_create_sha256();
+   MCTF_ASSERT_PTR_NONNULL(wf256, cleanup, "Failed to create sha256 workflow");
+   MCTF_ASSERT_INT_EQ(wf256->execute(wf256->name(), nodes), 1, cleanup,
+                      "SHA256 workflow must fail without crashing when workers == 0 and a file fails");
+   MCTF_ASSERT(!pgmoneta_exists(sha256_path), cleanup, "backup.sha256 must not be written on sequential hash failure");
+
+cleanup:
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   free(wf512);
+   free(wf256);
+   pgmoneta_art_destroy(nodes);
+   if (base_dir[0] != '\0')
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   if (shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   else if (!shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_test_config_restore();
    }
    pgmoneta_test_teardown();
    MCTF_FINISH();

@@ -2734,7 +2734,7 @@ do_copy_file(struct worker_common* wc)
 
    if (copy_file(fi))
    {
-      pgmoneta_record_failure(fi->common.workers->outcome, "File copy failed: %s", fi->from);
+      pgmoneta_record_failure(fi->common.workers != NULL ? fi->common.workers->outcome : NULL, "File copy failed: %s", fi->from);
    }
 
    free(fi);
