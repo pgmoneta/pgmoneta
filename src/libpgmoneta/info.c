@@ -81,279 +81,205 @@ migrate_compression_value(int compression);
 static void
 create_info(char* directory, char* label, int status);
 
+static int
+append_annotation_kv(char** comments, const char* key, const char* value);
+
+static int
+append_annotation_kv(char** comments, const char* key, const char* value)
+{
+   char* tmp = *comments;
+   size_t cur_len = tmp != NULL ? strlen(tmp) : 0;
+   size_t val_len = value != NULL ? strlen(value) : 0;
+   size_t needed = (cur_len > 0 ? 1 : 0) + strlen(key) + 1 + val_len;
+
+   if (cur_len + needed >= MAX_COMMENT)
+   {
+      return 1;
+   }
+
+   if (cur_len > 0)
+   {
+      tmp = pgmoneta_append(tmp, ",");
+   }
+
+   tmp = pgmoneta_append(tmp, key);
+   tmp = pgmoneta_append(tmp, "|");
+   if (val_len > 0)
+   {
+      tmp = pgmoneta_append(tmp, value);
+   }
+
+   if (tmp == NULL)
+   {
+      return 1;
+   }
+
+   *comments = tmp;
+   return 0;
+}
+
 int
 pgmoneta_update_info_annotate(int server, struct backup* backup, char* action, char* key, char* comment)
 {
-   char* d = NULL;
    char* dir = NULL;
-   char* old_comments = NULL;
+   char* tokens = NULL;
    char* new_comments = NULL;
+   char* saveptr = NULL;
+   char* ptr = NULL;
+   bool is_add = false;
+   bool is_update = false;
+   bool is_remove = false;
    bool found = false;
-   bool fail = false;
    struct backup* temp_backup = NULL;
 
-   old_comments = pgmoneta_append(old_comments, backup->comments);
-
-   if (pgmoneta_compare_string("add", action))
+   if (backup == NULL || action == NULL || key == NULL || strlen(key) == 0)
    {
-      if (old_comments == NULL || strlen(old_comments) == 0)
+      pgmoneta_log_error("Annotate: Invalid parameters");
+      goto error;
+   }
+
+   is_add = pgmoneta_compare_string("add", action);
+   is_update = pgmoneta_compare_string("update", action);
+   is_remove = pgmoneta_compare_string("remove", action);
+
+   if (!is_add && !is_update && !is_remove)
+   {
+      pgmoneta_log_error("Annotate: Unknown action (%s)", action);
+      goto error;
+   }
+
+   if (strchr(key, ',') != NULL || strchr(key, '|') != NULL)
+   {
+      pgmoneta_log_error("Annotate: Invalid key (%s)", key);
+      goto error;
+   }
+
+   if ((is_add || is_update) && (comment == NULL || strchr(comment, ',') != NULL))
+   {
+      pgmoneta_log_error("Annotate: Invalid comment for key (%s)", key);
+      goto error;
+   }
+
+   if (strlen(backup->comments) > 0)
+   {
+      tokens = pgmoneta_append(tokens, backup->comments);
+      if (tokens == NULL)
       {
-         new_comments = pgmoneta_append(new_comments, key);
-         new_comments = pgmoneta_append(new_comments, "|");
-         new_comments = pgmoneta_append(new_comments, comment);
+         goto error;
       }
-      else
+
+      ptr = strtok_r(tokens, ",", &saveptr);
+      while (ptr != NULL)
       {
-         char* tokens = NULL;
-         char* ptr = NULL;
+         char* equal = strchr(ptr, '|');
+         char* tk = NULL;
+         char* tv = NULL;
 
-         tokens = pgmoneta_append(tokens, old_comments);
-         ptr = strtok(tokens, ",");
-
-         while (ptr != NULL && !fail)
+         if (equal == NULL)
          {
-            char tk[INFO_BUFFER_SIZE];
-            char tv[INFO_BUFFER_SIZE];
-            char* equal = NULL;
-
-            memset(&tk[0], 0, sizeof(tk));
-            memset(&tv[0], 0, sizeof(tv));
-
-            equal = strchr(ptr, '|');
-
-            memcpy(&tk[0], ptr, strlen(ptr) - strlen(equal));
-            memcpy(&tv[0], equal + 1, strlen(equal) - 1);
-
-            if (strcmp(key, tk))
-            {
-               new_comments = pgmoneta_append(new_comments, tk);
-               new_comments = pgmoneta_append(new_comments, "|");
-               new_comments = pgmoneta_append(new_comments, tv);
-               found = true;
-            }
-            else
-            {
-               fail = true;
-            }
-
-            ptr = strtok(NULL, ",");
-            if (ptr != NULL)
-            {
-               new_comments = pgmoneta_append(new_comments, ",");
-            }
+            pgmoneta_log_error("Annotate: Malformed comment entry in %s", backup->label);
+            goto error;
          }
 
-         if (!fail)
+         *equal = '\0';
+         tk = ptr;
+         tv = equal + 1;
+
+         if (pgmoneta_compare_string(key, tk))
          {
-            new_comments = pgmoneta_append(new_comments, ",");
-            new_comments = pgmoneta_append(new_comments, key);
-            new_comments = pgmoneta_append(new_comments, "|");
-            new_comments = pgmoneta_append(new_comments, comment);
+            if (is_add)
+            {
+               pgmoneta_log_warn("Annotate: Key '%s' already exists for %s", key, backup->label);
+               goto error;
+            }
+
             found = true;
+            if (is_update)
+            {
+               if (append_annotation_kv(&new_comments, key, comment))
+               {
+                  pgmoneta_log_error("Annotate: Comments exceed maximum length (%d)", MAX_COMMENT);
+                  goto error;
+               }
+            }
+         }
+         else
+         {
+            if (append_annotation_kv(&new_comments, tk, tv))
+            {
+               pgmoneta_log_error("Annotate: Comments exceed maximum length (%d)", MAX_COMMENT);
+               goto error;
+            }
          }
 
-         free(tokens);
+         ptr = strtok_r(NULL, ",", &saveptr);
       }
    }
-   else if (pgmoneta_compare_string("update", action))
+
+   if (is_add)
    {
-      if (old_comments == NULL || strlen(old_comments) == 0)
+      if (append_annotation_kv(&new_comments, key, comment))
       {
-         fail = true;
-      }
-      else
-      {
-         char tokens[INFO_BUFFER_SIZE];
-         char* ptr = NULL;
-
-         memset(&tokens[0], 0, sizeof(tokens));
-         memcpy(&tokens[0], old_comments, strlen(old_comments));
-
-         ptr = strtok(&tokens[0], ",");
-
-         while (ptr != NULL)
-         {
-            char tk[INFO_BUFFER_SIZE];
-            char tv[INFO_BUFFER_SIZE];
-            char* equal = NULL;
-
-            memset(&tk[0], 0, sizeof(tk));
-            memset(&tv[0], 0, sizeof(tv));
-
-            equal = strchr(ptr, '|');
-
-            memcpy(&tk[0], ptr, strlen(ptr) - strlen(equal));
-            memcpy(&tv[0], equal + 1, strlen(equal) - 1);
-
-            if (strcmp(key, tk))
-            {
-               new_comments = pgmoneta_append(new_comments, tk);
-               new_comments = pgmoneta_append(new_comments, "|");
-               new_comments = pgmoneta_append(new_comments, tv);
-            }
-            else
-            {
-               new_comments = pgmoneta_append(new_comments, ",");
-               new_comments = pgmoneta_append(new_comments, key);
-               new_comments = pgmoneta_append(new_comments, "|");
-               new_comments = pgmoneta_append(new_comments, comment);
-               found = true;
-            }
-
-            ptr = strtok(NULL, ",");
-            if (ptr != NULL)
-            {
-               new_comments = pgmoneta_append(new_comments, ",");
-            }
-         }
-
-         if (!found)
-         {
-            fail = true;
-         }
+         pgmoneta_log_error("Annotate: Comments exceed maximum length (%d)", MAX_COMMENT);
+         goto error;
       }
    }
-   else if (pgmoneta_compare_string("remove", action))
+   else if (!found)
    {
-      if (old_comments == NULL || strlen(old_comments) == 0)
-      {
-         fail = true;
-      }
-      else
-      {
-         char tokens[INFO_BUFFER_SIZE];
-         char* ptr = NULL;
-
-         memset(&tokens[0], 0, sizeof(tokens));
-         memcpy(&tokens[0], old_comments, strlen(old_comments));
-
-         ptr = strtok(&tokens[0], ",");
-
-         while (ptr != NULL)
-         {
-            char tk[INFO_BUFFER_SIZE];
-            char tv[INFO_BUFFER_SIZE];
-            char* equal = NULL;
-
-            memset(&tk[0], 0, sizeof(tk));
-            memset(&tv[0], 0, sizeof(tv));
-
-            equal = strchr(ptr, '|');
-
-            memcpy(&tk[0], ptr, strlen(ptr) - strlen(equal));
-            memcpy(&tv[0], equal + 1, strlen(equal) - 1);
-
-            if (strcmp(key, tk))
-            {
-               new_comments = pgmoneta_append(new_comments, tk);
-               new_comments = pgmoneta_append(new_comments, "|");
-               new_comments = pgmoneta_append(new_comments, tv);
-            }
-            else
-            {
-               found = true;
-            }
-
-            ptr = strtok(NULL, ",");
-            if (ptr != NULL)
-            {
-               new_comments = pgmoneta_append(new_comments, ",");
-            }
-         }
-
-         if (!found)
-         {
-            fail = true;
-         }
-      }
+      pgmoneta_log_warn("Annotate: Key '%s' not found for %s", key, backup->label);
+      goto error;
    }
-   else
+
+   if (new_comments != NULL && strlen(new_comments) >= sizeof(backup->comments))
    {
-      fail = true;
+      pgmoneta_log_error("Annotate: Comments exceed maximum length (%zu >= %zu)", strlen(new_comments), sizeof(backup->comments));
+      goto error;
    }
 
+   dir = pgmoneta_get_server_backup(server);
+   if (dir == NULL)
+   {
+      goto error;
+   }
+
+   if (pgmoneta_load_info(dir, backup->label, &temp_backup))
+   {
+      pgmoneta_log_error("Unable to find backup in directory %s", dir);
+      goto error;
+   }
+
+   memset(temp_backup->comments, 0, sizeof(temp_backup->comments));
    if (new_comments != NULL)
    {
-      if (pgmoneta_compare_string(new_comments, ",") || pgmoneta_starts_with(new_comments, ","))
-      {
-         new_comments = pgmoneta_remove_first(new_comments);
-
-         if (new_comments == NULL)
-         {
-            fail = true;
-         }
-      }
-
-      if (pgmoneta_ends_with(new_comments, ","))
-      {
-         new_comments = pgmoneta_remove_last(new_comments);
-
-         if (new_comments == NULL)
-         {
-            fail = true;
-         }
-      }
+      pgmoneta_snprintf(temp_backup->comments, sizeof(temp_backup->comments), "%s", new_comments);
    }
-   else
+
+   if (pgmoneta_save_info(dir, temp_backup))
    {
-      new_comments = pgmoneta_append(new_comments, "");
+      pgmoneta_log_error("Unable to save backup info for directory %s", dir);
+      goto error;
    }
 
-   if (fail)
+   memset(backup->comments, 0, sizeof(backup->comments));
+   if (new_comments != NULL)
    {
-      free(new_comments);
-      new_comments = NULL;
-
-      new_comments = pgmoneta_append(new_comments, backup->comments);
+      pgmoneta_snprintf(backup->comments, sizeof(backup->comments), "%s", new_comments);
    }
-   else
-   {
-      d = pgmoneta_get_server(server);
-      d = pgmoneta_append(d, "backup/");
 
-      dir = pgmoneta_append(dir, d);
-      if (!pgmoneta_ends_with(dir, "/"))
-      {
-         dir = pgmoneta_append(dir, "/");
-      }
-
-      if (pgmoneta_load_info(dir, backup->label, &temp_backup))
-      {
-         pgmoneta_log_error("Unable to find backup in directory %s", dir);
-         goto error;
-      }
-
-      memset(backup->comments, 0, sizeof(backup->comments));
-      if (new_comments != NULL)
-      {
-         pgmoneta_snprintf(temp_backup->comments, sizeof(temp_backup->comments), "%s", new_comments);
-         memcpy(backup->comments, new_comments, strlen(new_comments));
-      }
-      else
-      {
-         pgmoneta_snprintf(temp_backup->comments, sizeof(temp_backup->comments), "%s", "");
-         memcpy(backup->comments, "", strlen(""));
-      }
-
-      if (pgmoneta_save_info(dir, temp_backup))
-      {
-         pgmoneta_log_error("Unable to save backup info for directory %s", dir);
-         goto error;
-      }
-   }
    free(temp_backup);
-   free(d);
    free(dir);
-   free(old_comments);
+   free(tokens);
    free(new_comments);
 
    return 0;
+
 error:
+
    free(temp_backup);
-   free(d);
    free(dir);
-   free(old_comments);
+   free(tokens);
    free(new_comments);
+
    return 1;
 }
 
