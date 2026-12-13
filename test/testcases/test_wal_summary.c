@@ -49,10 +49,12 @@
 #include <walfile/wal_summary.h>
 #include <mctf.h>
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 /* Forward declarations for helper functions */
@@ -84,6 +86,7 @@ MCTF_MODULE_TEARDOWN(wal_summary)
 MCTF_TEST(test_pgmoneta_wal_summary)
 {
    char* summary_dir = NULL;
+   const char* base_dir = NULL;
    struct main_configuration* config = NULL;
    SSL* srv_ssl = NULL;
    int srv_socket = -1;
@@ -310,6 +313,7 @@ write_synthetic_wal_segment(const char* dir, const char* name, uint16_t magic, u
 
 MCTF_TEST_NEGATIVE(test_pgmoneta_wal_summary_error_cleans_partial_record)
 {
+   const char* base_dir = NULL;
    struct main_configuration* config = NULL;
    char* wal_dir = NULL;
    block_ref_table* brt = NULL;
@@ -368,6 +372,7 @@ cleanup:
 
 MCTF_TEST(test_pgmoneta_wal_summary_preserves_other_server_version)
 {
+   const char* base_dir = NULL;
    struct main_configuration* config = NULL;
    struct walfile* wf = NULL;
    char* wal_dir = NULL;
@@ -424,6 +429,185 @@ cleanup:
       pgmoneta_delete_directory(wal_dir);
       free(wal_dir);
       wal_dir = NULL;
+   }
+   pgmoneta_test_config_restore();
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pgmoneta_wal_summary_waits_for_delayed_receiver)
+{
+   const char* base_dir = NULL;
+   struct main_configuration* config = NULL;
+   struct walfile* wf = NULL;
+   char* wal_dir = NULL;
+   char* wal_path = NULL;
+   block_ref_table* brt = NULL;
+   FILE* prealloc = NULL;
+   char* zeros = NULL;
+   pid_t pid = -1;
+   int status = 0;
+   uint64_t s_lsn = (uint64_t)0x1D * RANDOM_SEG_SIZE + SIZE_OF_XLOG_LONG_PHD;
+   uint64_t e_lsn = s_lsn + 64;
+
+   pgmoneta_test_setup();
+   pgmoneta_test_config_save();
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration is null");
+
+   config->running = true;
+   config->compression_type = COMPRESSION_NONE;
+   config->common.encryption = ENCRYPTION_NONE;
+   pgmoneta_snprintf(config->common.servers[0].name, sizeof(config->common.servers[0].name), "primary");
+   config->common.servers[0].version = 17;
+   config->common.servers[0].wal_size = RANDOM_SEG_SIZE;
+   config->common.servers[0].online = true;
+   atomic_store(&config->common.servers[0].wal_lsn, 0);
+
+   base_dir = (TEST_BASE_DIR[0] != '\0') ? TEST_BASE_DIR : "/tmp";
+   wal_dir = pgmoneta_append(wal_dir, (char*)base_dir);
+   wal_dir = pgmoneta_append(wal_dir, "/wal_summary_delayed_rx_test");
+   pgmoneta_delete_directory(wal_dir);
+   MCTF_ASSERT(pgmoneta_mkdir(wal_dir) == 0, cleanup, "failed to create test wal directory");
+
+   wal_path = pgmoneta_append(wal_path, wal_dir);
+   wal_path = pgmoneta_append(wal_path, RANDOM_WALFILE_NAME);
+   wal_path = pgmoneta_append(wal_path, ".partial");
+
+   /* Preallocate an all-zero .partial file so file existence alone cannot satisfy summarization */
+   zeros = calloc(1, RANDOM_SEG_SIZE);
+   MCTF_ASSERT_PTR_NONNULL(zeros, cleanup, "failed to allocate preallocated segment buffer");
+   prealloc = fopen(wal_path, "wb");
+   MCTF_ASSERT_PTR_NONNULL(prealloc, cleanup, "failed to create preallocated .partial file");
+   MCTF_ASSERT(fwrite(zeros, RANDOM_SEG_SIZE, 1, prealloc) == 1, cleanup, "failed to zero-fill preallocated .partial file");
+   fclose(prealloc);
+   prealloc = NULL;
+   free(zeros);
+   zeros = NULL;
+
+   wf = pgmoneta_test_generate_check_point_shutdown_v17();
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "failed to generate walfile");
+
+   pid = fork();
+   MCTF_ASSERT(pid >= 0, cleanup, "failed to fork delayed receiver");
+   if (pid == 0)
+   {
+      SLEEP(150000000L);
+      if (pgmoneta_write_walfile(wf, 0, wal_path) != 0)
+      {
+         _exit(1);
+      }
+      atomic_store(&config->common.servers[0].wal_lsn, (unsigned long long)e_lsn);
+      SLEEP(200000000L);
+      _exit(0);
+   }
+
+   config->common.servers[0].wal_streaming = pid;
+
+   MCTF_ASSERT(pgmoneta_summarize_wal(0, wal_dir, s_lsn, e_lsn, &brt) == 0,
+               cleanup, "pgmoneta_summarize_wal failed to wait for delayed WAL receiver");
+   MCTF_ASSERT_PTR_NONNULL(brt, cleanup, "brt should not be null after delayed WAL summarization");
+
+   waitpid(pid, &status, 0);
+   pid = -1;
+   MCTF_ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0, cleanup, "delayed receiver child failed");
+
+cleanup:
+   if (pid > 0)
+   {
+      kill(pid, SIGTERM);
+      waitpid(pid, NULL, 0);
+   }
+   if (prealloc != NULL)
+   {
+      fclose(prealloc);
+   }
+   free(zeros);
+   if (brt != NULL)
+   {
+      pgmoneta_brt_destroy(brt);
+      brt = NULL;
+   }
+   if (wf != NULL)
+   {
+      pgmoneta_destroy_walfile(wf);
+      wf = NULL;
+   }
+   free(wal_path);
+   if (wal_dir != NULL)
+   {
+      pgmoneta_delete_directory(wal_dir);
+      free(wal_dir);
+      wal_dir = NULL;
+   }
+   pgmoneta_test_config_restore();
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_pgmoneta_wal_summary_wait_handles_abort_and_timeout)
+{
+   struct main_configuration* config = NULL;
+   pid_t pid = -1;
+   pid_t stop_pid = -1;
+   uint64_t target_lsn = (uint64_t)0x1D * RANDOM_SEG_SIZE + SIZE_OF_XLOG_LONG_PHD + 64;
+
+   pgmoneta_test_setup();
+   pgmoneta_test_config_save();
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration is null");
+
+   pid = fork();
+   MCTF_ASSERT(pid >= 0, cleanup, "failed to fork stalled receiver");
+   if (pid == 0)
+   {
+      SLEEP(500000000L);
+      _exit(0);
+   }
+
+   /* Timeout while receiver stalls below target_lsn */
+   config->running = true;
+   pgmoneta_snprintf(config->common.servers[0].name, sizeof(config->common.servers[0].name), "primary");
+   config->common.servers[0].online = true;
+   config->common.servers[0].wal_streaming = pid;
+   atomic_store(&config->common.servers[0].wal_lsn, 0);
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_summary_wait(0, target_lsn, 100), 1,
+                      cleanup, "expected wait to fail on timeout");
+
+   /* Server shutdown requested */
+   config->common.servers[0].wal_streaming = pid;
+   config->running = false;
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_summary_wait(0, target_lsn, 5000), 1,
+                      cleanup, "expected wait to fail on shutdown");
+
+   /* Receiver stops cleanly mid-wait (wal_streaming reset) */
+   config->running = true;
+   stop_pid = fork();
+   MCTF_ASSERT(stop_pid >= 0, cleanup, "failed to fork stopping receiver");
+   if (stop_pid == 0)
+   {
+      SLEEP(50000000L);
+      config->common.servers[0].wal_streaming = -1;
+      _exit(0);
+   }
+   config->common.servers[0].wal_streaming = stop_pid;
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_summary_wait(0, target_lsn, 5000), 1,
+                      cleanup, "expected wait to fail when WAL streaming stops mid-wait");
+   waitpid(stop_pid, NULL, 0);
+   stop_pid = -1;
+
+cleanup:
+   if (stop_pid > 0)
+   {
+      kill(stop_pid, SIGTERM);
+      waitpid(stop_pid, NULL, 0);
+   }
+   if (pid > 0)
+   {
+      kill(pid, SIGTERM);
+      waitpid(pid, NULL, 0);
    }
    pgmoneta_test_config_restore();
    pgmoneta_test_teardown();

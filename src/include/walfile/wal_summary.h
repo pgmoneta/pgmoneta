@@ -50,6 +50,16 @@ int
 pgmoneta_summarize_wal(int srv, char* wal_dir, uint64_t start_lsn, uint64_t end_lsn, block_ref_table** brt);
 
 /**
+ * Wait for the active WAL receiver to flush up to target_lsn
+ * @param srv The server
+ * @param target_lsn The target LSN to reach
+ * @param timeout_ms Maximum wait time in milliseconds
+ * @return 0 on success (or when no receiver is active offline), otherwise 1
+ */
+int
+pgmoneta_wal_summary_wait(int srv, uint64_t target_lsn, int timeout_ms);
+
+/**
  * Save the summarization output to a file
  * @param srv The server
  * @param s_lsn The start lsn is the point at which we should start summarizing

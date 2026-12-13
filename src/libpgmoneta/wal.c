@@ -685,6 +685,7 @@ pgmoneta_wal(int srv, char** argv)
                            {
                               fwrite(msg->data + hdrlen + bytes_written, 1, bytes_left, wal_shipping_file);
                            }
+                           xlogptr += bytes_left;
                            bytes_left = 0;
                         }
 
@@ -978,6 +979,7 @@ update_wal_lsn(int srv, size_t xlogptr)
    uint32_t high32 = xlogptr >> 32 & 0xffffffff;
    memset(config->common.servers[srv].current_wal_lsn, 0, MISC_LENGTH);
    pgmoneta_snprintf(config->common.servers[srv].current_wal_lsn, MISC_LENGTH, "%X/%X", high32, low32);
+   atomic_store(&config->common.servers[srv].wal_lsn, (unsigned long long)xlogptr);
 }
 
 int

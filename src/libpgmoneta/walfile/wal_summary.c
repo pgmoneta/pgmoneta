@@ -32,6 +32,7 @@
 #include <extraction.h>
 #include <files.h>
 #include <logging.h>
+#include <server.h>
 #include <utils.h>
 #include <wal.h>
 #include <walfile.h>
@@ -41,7 +42,12 @@
 #include <dirent.h>
 #include <errno.h>
 #include <libgen.h>
+#include <signal.h>
+#include <time.h>
 #include <unistd.h>
+
+#define WAL_SUMMARY_WAIT_TIMEOUT_MS 60000
+#define WAL_SUMMARY_WAIT_POLL_NS    50000000L
 
 static char* summary_file_name(uint64_t s_lsn, uint64_t e_lsn);
 static void cleanup_partial_record(void);
@@ -283,6 +289,76 @@ cleanup:
    return ret;
 }
 
+int
+pgmoneta_wal_summary_wait(int srv, uint64_t target_lsn, int timeout_ms)
+{
+   struct main_configuration* config;
+   struct timespec start_t;
+   struct timespec now_t;
+   int64_t elapsed_ms;
+   pid_t wal_pid;
+   uint64_t current_lsn;
+
+   config = (struct main_configuration*)shmem;
+   /* Only wait when an active WAL receiver is attached to this shared configuration */
+   if (config == NULL || target_lsn == 0 || config->common.servers[srv].wal_streaming <= 0)
+   {
+      return 0;
+   }
+
+#ifdef HAVE_FREEBSD
+   clock_gettime(CLOCK_MONOTONIC_FAST, &start_t);
+#else
+   clock_gettime(CLOCK_MONOTONIC_RAW, &start_t);
+#endif
+
+   while (true)
+   {
+      current_lsn = (uint64_t)atomic_load(&config->common.servers[srv].wal_lsn);
+      if (current_lsn >= target_lsn)
+      {
+         return 0;
+      }
+
+      if (!config->running)
+      {
+         pgmoneta_log_error("WAL summary: aborting wait for server %s due to shutdown (target %X/%X, current %X/%X)",
+                            config->common.servers[srv].name,
+                            LSN_FORMAT_ARGS(target_lsn),
+                            LSN_FORMAT_ARGS(current_lsn));
+         return 1;
+      }
+
+      wal_pid = config->common.servers[srv].wal_streaming;
+      if (!pgmoneta_server_is_online(srv) || wal_pid <= 0 || (kill(wal_pid, 0) == -1 && errno == ESRCH))
+      {
+         pgmoneta_log_error("WAL summary: WAL streaming is not running for server %s while waiting for LSN %X/%X (current %X/%X)",
+                            config->common.servers[srv].name,
+                            LSN_FORMAT_ARGS(target_lsn),
+                            LSN_FORMAT_ARGS(current_lsn));
+         return 1;
+      }
+
+#ifdef HAVE_FREEBSD
+      clock_gettime(CLOCK_MONOTONIC_FAST, &now_t);
+#else
+      clock_gettime(CLOCK_MONOTONIC_RAW, &now_t);
+#endif
+      elapsed_ms = (int64_t)(now_t.tv_sec - start_t.tv_sec) * 1000LL +
+                   (int64_t)(now_t.tv_nsec - start_t.tv_nsec) / 1000000LL;
+      if (timeout_ms <= 0 || elapsed_ms >= timeout_ms)
+      {
+         pgmoneta_log_error("WAL summary: timed out waiting for WAL receiver on server %s to flush LSN %X/%X (current %X/%X)",
+                            config->common.servers[srv].name,
+                            LSN_FORMAT_ARGS(target_lsn),
+                            LSN_FORMAT_ARGS(current_lsn));
+         return 1;
+      }
+
+      SLEEP(WAL_SUMMARY_WAIT_POLL_NS);
+   }
+}
+
 static int
 summarize_walfiles(int srv, char* dir_path, uint64_t start_lsn, uint64_t end_lsn, block_ref_table* brt)
 {
@@ -296,6 +372,11 @@ summarize_walfiles(int srv, char* dir_path, uint64_t start_lsn, uint64_t end_lsn
    struct main_configuration* config;
 
    config = (struct main_configuration*)shmem;
+
+   if (end_lsn > start_lsn && pgmoneta_wal_summary_wait(srv, end_lsn, WAL_SUMMARY_WAIT_TIMEOUT_MS))
+   {
+      goto error;
+   }
 
    file_path = malloc(MAX_PATH);
    if (file_path == NULL)
