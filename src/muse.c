@@ -48,6 +48,7 @@ static void version(void);
 static void usage(void);
 static bool backup_exists(char* directory, char* backup_id);
 static void get_workspace(char* base, char** workspace);
+static void free_backup_ids(char** backup_ids, int number_of_backup_ids);
 
 int
 main(int argc, char** argv)
@@ -58,6 +59,8 @@ main(int argc, char** argv)
    char* filepath = NULL;
    int optind = 0;
    char* backup_id = NULL;
+   char** backup_ids = NULL;
+   int number_of_backup_ids = 0;
    char* configuration_path = NULL;
    char* logfile = NULL;
    char* server_name = NULL;
@@ -176,16 +179,22 @@ main(int argc, char** argv)
    pgmoneta_validate_muse_configuration();
 
    config = (struct main_configuration*)shmem;
-   if (backup_id != NULL)
-   {
-      if (!backup_exists(config->muse.source_data_dir, backup_id))
-      {
-         errx(1, "Unable to find backup %s at %s", backup_id, config->muse.source_data_dir);
-      }
-   }
-   else
+   if (backup_id == NULL)
    {
       errx(1, "Must specify the ending backup");
+   }
+
+   if (pgmoneta_split(backup_id, &backup_ids, &number_of_backup_ids, ',') || number_of_backup_ids == 0)
+   {
+      errx(1, "Invalid backup ID %s", backup_id);
+   }
+
+   for (int i = 0; i < number_of_backup_ids; i++)
+   {
+      if (!backup_exists(config->muse.source_data_dir, backup_ids[i]))
+      {
+         errx(1, "Unable to find backup %s at %s", backup_ids[i], config->muse.source_data_dir);
+      }
    }
 
    if (logfile)
@@ -207,7 +216,7 @@ main(int argc, char** argv)
    }
 
    // goto error starting here
-   if (pgmoneta_migrate(backup_id, server_name, workspace, dry_run))
+   if (pgmoneta_migrate(backup_ids, number_of_backup_ids, server_name, workspace, dry_run))
    {
       pgmoneta_log_error("Failed to migrate source directory");
       goto error;
@@ -223,6 +232,7 @@ main(int argc, char** argv)
    pgmoneta_delete_directory(workspace);
 
    free(workspace);
+   free_backup_ids(backup_ids, number_of_backup_ids);
    if (dry_run)
    {
       printf("pgmoneta-muse: %s can be migrated, nothing was written\n", backup_id);
@@ -240,6 +250,7 @@ error:
    pgmoneta_delete_directory(workspace);
 
    free(workspace);
+   free_backup_ids(backup_ids, number_of_backup_ids);
    errx(1, "pgmoneta-muse: Failed to migrate source backup(s) from %s, see logs for more details", backup_id);
 }
 
@@ -264,12 +275,12 @@ usage(void)
    printf("\n");
 
    printf("Usage:\n");
-   printf("  pgmoneta-muse {-s SERVER} {-b BACKUP_ID} [ -c CONFIG_FILE ] [ -d ]\n");
+   printf("  pgmoneta-muse {-s SERVER} {-b BACKUP_ID[,BACKUP_ID...]} [ -c CONFIG_FILE ] [ -d ]\n");
    printf("\n");
    printf("Options:\n");
    printf("  -c, --config CONFIG_FILE  Set the path to the pgmoneta_muse.conf file\n");
    printf("  -d, --dry-run             Check that the backup can be migrated, without writing anything\n");
-   printf("  -b, --backup-id BACKUP_ID Set the final backup in the backup chain, all backups in the chain will be migrated\n");
+   printf("  -b, --backup-id BACKUP_ID Set the final backup of each backup chain, separated by commas, all backups in the chains will be migrated\n");
    printf("  -L, --logfile FILE        Set the log file\n");
    printf("  -s, --server SERVER       Set the target server name the backups correspond to post migration\n");
    printf("  -V, --version             Display version information\n");
@@ -325,4 +336,14 @@ get_workspace(char* base, char** workspace)
    ws = pgmoneta_append(ws, &date_str[0]);
    ws = pgmoneta_append(ws, "/");
    *workspace = ws;
+}
+
+static void
+free_backup_ids(char** backup_ids, int number_of_backup_ids)
+{
+   for (int i = 0; i < number_of_backup_ids; i++)
+   {
+      free(backup_ids[i]);
+   }
+   free(backup_ids);
 }
