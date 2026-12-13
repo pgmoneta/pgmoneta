@@ -64,6 +64,7 @@ struct object_download_context
    size_t bytes_written;
 };
 
+static bool object_is_safe_relative_path(const char* path);
 static int object_create_transfer_task(const struct object_storage_ops* ops, int server,
                                        char* root, char* remote_path,
                                        char* local_root, char* local_path,
@@ -73,6 +74,40 @@ static void do_download_file(struct worker_common* wc);
 static size_t object_download_write_cb(void* buffer, size_t size, void* userdata);
 static int object_fetch_to_file(const struct object_storage_ops* ops, char* root, int server,
                                 char* remote_name, char* local_root, char* local_name);
+
+static bool
+object_is_safe_relative_path(const char* path)
+{
+   const char* p = NULL;
+   const char* slash = NULL;
+   size_t len = 0;
+
+   if (path == NULL || path[0] == '\0' || path[0] == '/')
+   {
+      return false;
+   }
+
+   p = path;
+   while (*p != '\0')
+   {
+      slash = strchr(p, '/');
+      len = slash != NULL ? (size_t)(slash - p) : strlen(p);
+
+      if (len == 2 && p[0] == '.' && p[1] == '.')
+      {
+         return false;
+      }
+
+      if (slash == NULL)
+      {
+         break;
+      }
+
+      p = slash + 1;
+   }
+
+   return true;
+}
 
 static size_t
 object_download_write_cb(void* buffer, size_t size, void* userdata)
@@ -160,6 +195,14 @@ object_download_one_file(struct object_transfer_task* task)
    char* tmp_local = NULL;
    char* parent_copy = NULL;
    char* parent = NULL;
+
+   if (task == NULL || task->ops == NULL || !object_is_safe_relative_path(task->local_path))
+   {
+      pgmoneta_log_error("%s download: rejecting suspicious local path '%s'",
+                         (task != NULL && task->ops != NULL) ? task->ops->name : "object",
+                         (task != NULL) ? task->local_path : "(null)");
+      return 1;
+   }
 
    full_local = pgmoneta_append(full_local, task->local_root);
    if (!pgmoneta_ends_with(task->local_root, "/"))
@@ -467,16 +510,29 @@ pgmoneta_object_download_files(const struct object_storage_ops* ops, char* root,
 
    pgmoneta_log_debug("%s download: file suffix is '%s'", ops->name, suffix != NULL ? suffix : "(none)");
 
-   number_of_workers = pgmoneta_get_number_of_workers(server);
-   if (number_of_workers > 0)
-   {
-      pgmoneta_workers_initialize(number_of_workers, &workers);
-   }
-
    if (pgmoneta_manifest_get_paths(manifest_path, &paths))
    {
       pgmoneta_log_error("%s download: failed to read manifest %s", ops->name, manifest_path);
       goto error;
+   }
+
+   pgmoneta_deque_iterator_create(paths, &iter);
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      if (!object_is_safe_relative_path(iter->tag))
+      {
+         pgmoneta_log_error("%s download: rejecting suspicious manifest file entry '%s'",
+                            ops->name, iter->tag);
+         goto error;
+      }
+   }
+   pgmoneta_deque_iterator_destroy(iter);
+   iter = NULL;
+
+   number_of_workers = pgmoneta_get_number_of_workers(server);
+   if (number_of_workers > 0)
+   {
+      pgmoneta_workers_initialize(number_of_workers, &workers);
    }
 
    pgmoneta_deque_iterator_create(paths, &iter);
@@ -613,7 +669,7 @@ pgmoneta_object_restore_directories(const struct object_storage_ops* ops, char* 
    {
       char* d = iter->tag;
 
-      if (strstr(d, "..") != NULL || d[0] == '/')
+      if (!object_is_safe_relative_path(d))
       {
          pgmoneta_log_error("%s restore: rejecting suspicious directory entry '%s'", ops->name, d);
          goto error;
