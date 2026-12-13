@@ -1058,6 +1058,12 @@ handle_escape_char(char* str, uint64_t* index, uint64_t len, char* ch)
       case '\\':
          *ch = str[idx];
          break;
+      case 'b':
+         *ch = '\b';
+         break;
+      case 'f':
+         *ch = '\f';
+         break;
       case 'n':
          *ch = '\n';
          break;
@@ -1067,6 +1073,29 @@ handle_escape_char(char* str, uint64_t* index, uint64_t len, char* ch)
       case 'r':
          *ch = '\r';
          break;
+      case 'u':
+      {
+         char digits[3];
+         long value;
+
+         /* Decode the non-NUL ASCII control escapes emitted by the serializer. */
+         if (len - idx <= 4 || str[idx + 1] != '0' || str[idx + 2] != '0' ||
+             !isxdigit((unsigned char)str[idx + 3]) || !isxdigit((unsigned char)str[idx + 4]))
+         {
+            return 1;
+         }
+         digits[0] = str[idx + 3];
+         digits[1] = str[idx + 4];
+         digits[2] = '\0';
+         value = strtol(digits, NULL, 16);
+         if (value == 0 || value >= 0x20)
+         {
+            return 1;
+         }
+         *ch = (char)value;
+         idx += 4;
+         break;
+      }
       default:
          return 1;
    }

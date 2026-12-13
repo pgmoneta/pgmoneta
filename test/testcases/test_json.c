@@ -243,6 +243,99 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST_NEGATIVE(test_json_control_escape_invalid)
+{
+   struct json* object = NULL;
+   char* invalid[] = {"{\"k\":\"\\u\"}", "{\"k\":\"\\u0\"}", "{\"k\":\"\\u00\"}",
+                      "{\"k\":\"\\u000\"}", "{\"k\":\"\\u0000\"}", "{\"k\":\"\\u00zz\"}"};
+
+   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+   {
+      MCTF_ASSERT(pgmoneta_json_parse_string(invalid[i], &object) != 0, cleanup, "invalid escape accepted");
+      pgmoneta_json_destroy(object);
+      object = NULL;
+   }
+cleanup:
+   pgmoneta_json_destroy(object);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_json_control_bytes_round_trip)
+{
+   struct json* object = NULL;
+   struct json* parsed = NULL;
+   struct json* cloned = NULL;
+   char input[2] = {0, 0};
+   char expected[7];
+   char* output = NULL;
+   char* escaped = NULL;
+   char* value;
+   int formats[] = {FORMAT_JSON, FORMAT_JSON_COMPACT};
+
+   for (int ch = 1; ch < 32; ch++)
+   {
+      input[0] = (char)ch;
+      switch (ch)
+      {
+         case '\b':
+            strcpy(expected, "\\b");
+            break;
+         case '\f':
+            strcpy(expected, "\\f");
+            break;
+         case '\n':
+            strcpy(expected, "\\n");
+            break;
+         case '\r':
+            strcpy(expected, "\\r");
+            break;
+         case '\t':
+            strcpy(expected, "\\t");
+            break;
+         default:
+            snprintf(expected, sizeof(expected), "\\u%04x", ch);
+            break;
+      }
+      escaped = pgmoneta_escape_string(input);
+      MCTF_ASSERT_PTR_NONNULL(escaped, cleanup, "escape allocation failed");
+      MCTF_ASSERT_STR_EQ(escaped, expected, cleanup, "incorrect control escape");
+      free(escaped);
+      escaped = NULL;
+      MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&object), 0, cleanup, "create failed");
+      MCTF_ASSERT_INT_EQ(pgmoneta_json_put(object, input, (uintptr_t)input, ValueString), 0, cleanup, "put failed");
+      for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); i++)
+      {
+         output = pgmoneta_json_to_string(object, formats[i], NULL, 0);
+         MCTF_ASSERT_PTR_NONNULL(output, cleanup, "serialization failed");
+         MCTF_ASSERT(strstr(output, expected) != NULL, cleanup, "serialized control not escaped");
+         MCTF_ASSERT(strchr(output, ch) == NULL || ch == '\n' || ch == '\t' || ch == '\r', cleanup, "raw control emitted");
+         MCTF_ASSERT_INT_EQ(pgmoneta_json_parse_string(output, &parsed), 0, cleanup, "parse failed");
+         value = (char*)pgmoneta_json_get(parsed, input);
+         MCTF_ASSERT_PTR_NONNULL(value, cleanup, "control key missing");
+         MCTF_ASSERT_STR_EQ(value, input, cleanup, "control value changed");
+         free(output);
+         output = NULL;
+         pgmoneta_json_destroy(parsed);
+         parsed = NULL;
+      }
+      MCTF_ASSERT_INT_EQ(pgmoneta_json_clone(object, &cloned), 0, cleanup, "clone failed");
+      value = (char*)pgmoneta_json_get(cloned, input);
+      MCTF_ASSERT_PTR_NONNULL(value, cleanup, "clone key missing");
+      MCTF_ASSERT_STR_EQ(value, input, cleanup, "clone value changed");
+      pgmoneta_json_destroy(cloned);
+      cloned = NULL;
+      pgmoneta_json_destroy(object);
+      object = NULL;
+   }
+cleanup:
+   free(escaped);
+   free(output);
+   pgmoneta_json_destroy(object);
+   pgmoneta_json_destroy(parsed);
+   pgmoneta_json_destroy(cloned);
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_json_escape_round_trip)
 {
    struct json* obj = NULL;
