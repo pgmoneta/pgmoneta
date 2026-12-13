@@ -180,8 +180,16 @@ pgmoneta_encrypt_data(int server, char* d, struct workers* workers, struct deque
    bool progress_enabled = (server >= 0 && pgmoneta_is_progress_enabled(server));
    char* from = NULL;
    char* to = NULL;
-   DIR* dir;
+   DIR* dir = NULL;
    struct dirent* entry;
+   struct deque* files = NULL;
+   struct deque* subdirs = NULL;
+   struct deque_iterator* iter = NULL;
+
+   if (pgmoneta_deque_create(false, &files) || pgmoneta_deque_create(false, &subdirs))
+   {
+      goto error;
+   }
 
    if (!(dir = opendir(d)))
    {
@@ -200,10 +208,7 @@ pgmoneta_encrypt_data(int server, char* d, struct workers* workers, struct deque
          }
 
          pgmoneta_snprintf(path, sizeof(path), "%s/%s", d, entry->d_name);
-         if (pgmoneta_encrypt_data(server, path, workers, excludes))
-         {
-            goto error;
-         }
+         pgmoneta_deque_add(subdirs, NULL, (uintptr_t)path, ValueString);
       }
       else
       {
@@ -224,61 +229,93 @@ pgmoneta_encrypt_data(int server, char* d, struct workers* workers, struct deque
                }
             }
 
-            from = pgmoneta_append(from, d);
-            from = pgmoneta_append(from, "/");
-            from = pgmoneta_append(from, entry->d_name);
-
-            to = pgmoneta_append(to, d);
-            to = pgmoneta_append(to, "/");
-            to = pgmoneta_append(to, entry->d_name);
-            to = pgmoneta_append(to, ".aes");
-
-            if (pgmoneta_exists(from))
-            {
-               struct worker_input* wi = NULL;
-
-               /* without workers there is no outcome to record a failure in */
-               if (workers == NULL)
-               {
-                  if (pgmoneta_encrypt_file(from, to, NULL))
-                  {
-                     pgmoneta_log_error("Could not encrypt %s", from);
-                     goto error;
-                  }
-               }
-               else if (!pgmoneta_create_worker_input(NULL, from, to, 0, workers, &wi))
-               {
-                  if (pgmoneta_workers_outcome_ok(workers))
-                  {
-                     pgmoneta_workers_add(workers, do_encrypt_file, (struct worker_common*)wi);
-                  }
-                  else
-                  {
-                     do_encrypt_file((struct worker_common*)wi);
-                  }
-               }
-               else
-               {
-                  pgmoneta_log_error("Could not create a worker instance: %s -> %s", from, to);
-                  goto error;
-               }
-
-               if (progress_enabled)
-               {
-                  pgmoneta_progress_increment(server, 1);
-               }
-            }
-
-            free(from);
-            free(to);
-
-            from = NULL;
-            to = NULL;
+            pgmoneta_deque_add(files, NULL, (uintptr_t)entry->d_name, ValueString);
          }
       }
    }
 
    closedir(dir);
+   dir = NULL;
+
+   if (pgmoneta_deque_iterator_create(subdirs, &iter))
+   {
+      goto error;
+   }
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      char* path = (char*)iter->value->data;
+      if (pgmoneta_encrypt_data(server, path, workers, excludes))
+      {
+         goto error;
+      }
+   }
+   pgmoneta_deque_iterator_destroy(iter);
+   iter = NULL;
+
+   if (pgmoneta_deque_iterator_create(files, &iter))
+   {
+      goto error;
+   }
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      char* name = (char*)iter->value->data;
+
+      from = pgmoneta_append(from, d);
+      from = pgmoneta_append(from, "/");
+      from = pgmoneta_append(from, name);
+
+      to = pgmoneta_append(to, d);
+      to = pgmoneta_append(to, "/");
+      to = pgmoneta_append(to, name);
+      to = pgmoneta_append(to, ".aes");
+
+      if (pgmoneta_exists(from))
+      {
+         struct worker_input* wi = NULL;
+
+         /* without workers there is no outcome to record a failure in */
+         if (workers == NULL)
+         {
+            if (pgmoneta_encrypt_file(from, to, NULL))
+            {
+               pgmoneta_log_error("Could not encrypt %s", from);
+               goto error;
+            }
+         }
+         else if (!pgmoneta_create_worker_input(NULL, from, to, 0, workers, &wi))
+         {
+            if (pgmoneta_workers_outcome_ok(workers))
+            {
+               pgmoneta_workers_add(workers, do_encrypt_file, (struct worker_common*)wi);
+            }
+            else
+            {
+               do_encrypt_file((struct worker_common*)wi);
+            }
+         }
+         else
+         {
+            pgmoneta_log_error("Could not create a worker instance: %s -> %s", from, to);
+            goto error;
+         }
+
+         if (progress_enabled)
+         {
+            pgmoneta_progress_increment(server, 1);
+         }
+      }
+
+      free(from);
+      free(to);
+
+      from = NULL;
+      to = NULL;
+   }
+   pgmoneta_deque_iterator_destroy(iter);
+   iter = NULL;
+
+   pgmoneta_deque_destroy(files);
+   pgmoneta_deque_destroy(subdirs);
 
    return 0;
 
@@ -288,6 +325,9 @@ error:
 
    free(from);
    free(to);
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(files);
+   pgmoneta_deque_destroy(subdirs);
 
    if (dir != NULL)
    {
