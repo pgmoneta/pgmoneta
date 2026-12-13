@@ -5315,27 +5315,63 @@ pgmoneta_lsn_to_string(uint64_t lsn)
 int
 pgmoneta_string_to_lsn(char* lsn, uint64_t* lsn_out)
 {
-   uint32_t hi = 0;
-   uint32_t lo = 0;
+   uint32_t parts[2] = {0, 0};
+   char* cursor = lsn;
 
    if (lsn_out == NULL)
    {
       return 1;
    }
-
    *lsn_out = 0;
-
    if (lsn == NULL)
    {
       return 1;
    }
 
-   if (sscanf(lsn, "%X/%X", &hi, &lo) != 2)
+   for (int i = 0; i < 2; i++)
    {
-      return 1;
+      char* start = cursor;
+
+      while (*cursor != '\0')
+      {
+         uint32_t digit;
+
+         if (*cursor >= '0' && *cursor <= '9')
+         {
+            digit = (uint32_t)(*cursor - '0');
+         }
+         else if (*cursor >= 'A' && *cursor <= 'F')
+         {
+            digit = (uint32_t)(*cursor - 'A' + 10);
+         }
+         else if (*cursor >= 'a' && *cursor <= 'f')
+         {
+            digit = (uint32_t)(*cursor - 'a' + 10);
+         }
+         else
+         {
+            break;
+         }
+
+         if (parts[i] > (UINT32_MAX - digit) / 16)
+         {
+            return 1;
+         }
+         parts[i] = parts[i] * 16 + digit;
+         cursor++;
+      }
+
+      if (cursor == start || *cursor != (i == 0 ? '/' : '\0'))
+      {
+         return 1;
+      }
+      if (i == 0)
+      {
+         cursor++;
+      }
    }
 
-   *lsn_out = ((uint64_t)hi << 32) + (uint64_t)lo;
+   *lsn_out = ((uint64_t)parts[0] << 32) | parts[1];
    return 0;
 }
 
@@ -6371,27 +6407,10 @@ pgmoneta_time_format(pgmoneta_time_t t, enum pgmoneta_time_format_t fmt, char** 
 uint64_t
 pgmoneta_lsn_from_string(char* lsn)
 {
-   uint32_t id = 0;
-   uint32_t off = 0;
-   uint64_t v = 0;
+   uint64_t value = 0;
 
-   if (lsn == NULL || strlen(lsn) == 0)
-   {
-      goto error;
-   }
-
-   if (sscanf(lsn, "%X/%X", &id, &off) != 2)
-   {
-      goto error;
-   }
-
-   v = ((uint64_t)id << 32) | off;
-
-   return v;
-
-error:
-
-   return 0;
+   pgmoneta_string_to_lsn(lsn, &value);
+   return value;
 }
 
 time_t
