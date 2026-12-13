@@ -342,6 +342,13 @@ void
 pgmoneta_validate_muse_configuration(void);
 
 /**
+ * Populate a conf get response JSON object with main and per-server configuration
+ * @param response The response JSON object
+ */
+void
+pgmoneta_conf_build_response(struct json* response);
+
+/**
  * Get a configuration parameter value
  * @param ssl The SSL connection
  * @param client_fd The client

@@ -4196,21 +4196,21 @@ add_servers_configuration_response(struct json* res)
       }
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_HOT_STANDBY, (uintptr_t)hot_standby, ValueString);
       free(hot_standby);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_S3_USE_TLS, (uintptr_t)config->common.servers[i].s3.use_tls, ValueInt32);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_S3_STORAGE_CLASS, (uintptr_t)config->common.servers[i].s3.storage_class, ValueString);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_S3_ENDPOINT, (uintptr_t)config->common.servers[i].s3.endpoint, ValueString);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_S3_PORT, (uintptr_t)config->common.servers[i].s3.port, ValueInt32);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_S3_REGION, (uintptr_t)config->common.servers[i].s3.region, ValueString);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_S3_ACCESS_KEY_ID, (uintptr_t)config->common.servers[i].s3.access_key_id, ValueString);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_S3_SECRET_ACCESS_KEY, (uintptr_t)config->common.servers[i].s3.secret_access_key, ValueString);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_S3_BUCKET, (uintptr_t)config->common.servers[i].s3.bucket, ValueString);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_S3_BASE_DIR, (uintptr_t)config->common.servers[i].s3.base_dir, ValueString);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_GCS_USE_TLS, (uintptr_t)config->common.servers[i].gcs.use_tls, ValueInt32);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_GCS_ENDPOINT, (uintptr_t)config->common.servers[i].gcs.endpoint, ValueString);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_GCS_PORT, (uintptr_t)config->common.servers[i].gcs.port, ValueInt32);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_GCS_BUCKET, (uintptr_t)config->common.servers[i].gcs.bucket, ValueString);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_GCS_BASE_DIR, (uintptr_t)config->common.servers[i].gcs.base_dir, ValueString);
-      pgmoneta_json_put(res, CONFIGURATION_ARGUMENT_GCS_CREDENTIALS_FILE, (uintptr_t)config->common.servers[i].gcs.credentials_file, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_S3_USE_TLS, (uintptr_t)config->common.servers[i].s3.use_tls, ValueInt32);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_S3_STORAGE_CLASS, (uintptr_t)config->common.servers[i].s3.storage_class, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_S3_ENDPOINT, (uintptr_t)config->common.servers[i].s3.endpoint, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_S3_PORT, (uintptr_t)config->common.servers[i].s3.port, ValueInt32);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_S3_REGION, (uintptr_t)config->common.servers[i].s3.region, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_S3_ACCESS_KEY_ID, (uintptr_t)config->common.servers[i].s3.access_key_id, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_S3_SECRET_ACCESS_KEY, (uintptr_t)config->common.servers[i].s3.secret_access_key, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_S3_BUCKET, (uintptr_t)config->common.servers[i].s3.bucket, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_S3_BASE_DIR, (uintptr_t)config->common.servers[i].s3.base_dir, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_GCS_USE_TLS, (uintptr_t)config->common.servers[i].gcs.use_tls, ValueInt32);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_GCS_ENDPOINT, (uintptr_t)config->common.servers[i].gcs.endpoint, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_GCS_PORT, (uintptr_t)config->common.servers[i].gcs.port, ValueInt32);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_GCS_BUCKET, (uintptr_t)config->common.servers[i].gcs.bucket, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_GCS_BASE_DIR, (uintptr_t)config->common.servers[i].gcs.base_dir, ValueString);
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_GCS_CREDENTIALS_FILE, (uintptr_t)config->common.servers[i].gcs.credentials_file, ValueString);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_HOT_STANDBY_OVERRIDES, (uintptr_t)config->common.servers[i].hot_standby_overrides, ValueString);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_HOT_STANDBY_TABLESPACES, (uintptr_t)config->common.servers[i].hot_standby_tablespaces, ValueString);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_WORKERS, (uintptr_t)config->common.servers[i].workers, ValueInt64);
@@ -4258,6 +4258,13 @@ error:
 }
 
 void
+pgmoneta_conf_build_response(struct json* response)
+{
+   add_configuration_response(response);
+   add_servers_configuration_response(response);
+}
+
+void
 pgmoneta_conf_get(SSL* ssl, int client_fd, uint8_t compression, uint8_t encryption, struct json* payload)
 {
    char* en = NULL;
@@ -4284,8 +4291,7 @@ pgmoneta_conf_get(SSL* ssl, int client_fd, uint8_t compression, uint8_t encrypti
       goto error;
    }
 
-   add_configuration_response(response);
-   add_servers_configuration_response(response);
+   pgmoneta_conf_build_response(response);
 
 #ifdef HAVE_FREEBSD
    clock_gettime(CLOCK_MONOTONIC_FAST, &end_t);
