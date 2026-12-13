@@ -358,6 +358,7 @@ struct server
    bool online;                                                   /**< Is the server online ? */
    char current_wal_filename[MISC_LENGTH];                        /**< The current WAL filename*/
    char current_wal_lsn[MISC_LENGTH];                             /**< The current WAL log sequence number*/
+   atomic_ullong wal_lsn;                                         /**< Latest flushed WAL LSN written by receiver */
    char follow[MISC_LENGTH];                                      /**< Follow a server */
    char workspace[MAX_PATH];                                      /**< A workspace for combining incremental backups */
    int retention_days;                                            /**< The retention days for the server */

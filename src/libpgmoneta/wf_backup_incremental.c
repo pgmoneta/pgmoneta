@@ -428,6 +428,12 @@ incr_backup_execute_14_to_16(char* name __attribute__((unused)), struct art* nod
 
    wal_dir = pgmoneta_get_server_wal(server);
 
+   if (!config->running || config->common.servers[server].wal_streaming <= 0)
+   {
+      pgmoneta_log_error("Incremental backup: WAL streaming is not running for %s", config->common.servers[server].name);
+      goto error;
+   }
+
    /* Do WAL Summarization */
    if (pgmoneta_summarize_wal(server, wal_dir, prev_start_lsn, start_backup_lsn, &summarized_brt))
    {
