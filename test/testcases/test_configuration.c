@@ -1473,3 +1473,92 @@ cleanup:
    unlink(path);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_configuration_conf_get_server_s3_gcs)
+{
+   void* saved_shmem = shmem;
+   void* local_shmem = NULL;
+   struct main_configuration* config = NULL;
+   struct json* response = NULL;
+   struct json* servers = NULL;
+   struct json* primary_srv = NULL;
+   struct json* standby_srv = NULL;
+   const char* standby_s3_bucket = NULL;
+
+   MCTF_ASSERT(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &local_shmem) == 0,
+               cleanup, "failed to allocate shared memory for conf get test");
+   MCTF_ASSERT_PTR_NONNULL(local_shmem, cleanup, "local_shmem is NULL");
+
+   shmem = local_shmem;
+   pgmoneta_init_main_configuration(shmem);
+   config = (struct main_configuration*)shmem;
+
+   config->s3.use_tls = true;
+   config->s3.port = 9000;
+   pgmoneta_snprintf(config->s3.bucket, sizeof(config->s3.bucket), "%s", "global-s3-bucket");
+   config->gcs.use_tls = true;
+   config->gcs.port = 8443;
+   pgmoneta_snprintf(config->gcs.bucket, sizeof(config->gcs.bucket), "%s", "global-gcs-bucket");
+
+   config->common.number_of_servers = 2;
+   pgmoneta_snprintf(config->common.servers[0].name, sizeof(config->common.servers[0].name), "%s", "primary");
+   pgmoneta_snprintf(config->common.servers[0].host, sizeof(config->common.servers[0].host), "%s", "localhost");
+   config->common.servers[0].port = 5432;
+   config->common.servers[0].s3.use_tls = false;
+   config->common.servers[0].s3.port = 9001;
+   pgmoneta_snprintf(config->common.servers[0].s3.bucket, sizeof(config->common.servers[0].s3.bucket), "%s", "primary-s3-bucket");
+   config->common.servers[0].gcs.use_tls = false;
+   config->common.servers[0].gcs.port = 8444;
+   pgmoneta_snprintf(config->common.servers[0].gcs.bucket, sizeof(config->common.servers[0].gcs.bucket), "%s", "primary-gcs-bucket");
+
+   pgmoneta_snprintf(config->common.servers[1].name, sizeof(config->common.servers[1].name), "%s", "standby");
+   pgmoneta_snprintf(config->common.servers[1].host, sizeof(config->common.servers[1].host), "%s", "localhost");
+   config->common.servers[1].port = 5433;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&response), 0, cleanup, "failed to create response JSON");
+   pgmoneta_conf_build_response(response);
+
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get(response, CONFIGURATION_ARGUMENT_S3_BUCKET),
+                      "global-s3-bucket", cleanup, "global s3_bucket was overwritten");
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_json_get(response, CONFIGURATION_ARGUMENT_S3_PORT),
+                      9000, cleanup, "global s3_port was overwritten");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get(response, CONFIGURATION_ARGUMENT_GCS_BUCKET),
+                      "global-gcs-bucket", cleanup, "global gcs_bucket was overwritten");
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_json_get(response, CONFIGURATION_ARGUMENT_GCS_PORT),
+                      8443, cleanup, "global gcs_port was overwritten");
+
+   servers = (struct json*)pgmoneta_json_get(response, CONFIGURATION_ARGUMENT_SERVER);
+   MCTF_ASSERT_PTR_NONNULL(servers, cleanup, "server section missing");
+
+   primary_srv = (struct json*)pgmoneta_json_get(servers, "primary");
+   MCTF_ASSERT_PTR_NONNULL(primary_srv, cleanup, "primary server object missing");
+   MCTF_ASSERT(pgmoneta_json_contains_key(primary_srv, CONFIGURATION_ARGUMENT_S3_BUCKET),
+               cleanup, "primary server missing s3_bucket");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get(primary_srv, CONFIGURATION_ARGUMENT_S3_BUCKET),
+                      "primary-s3-bucket", cleanup, "primary s3_bucket mismatch");
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_json_get(primary_srv, CONFIGURATION_ARGUMENT_S3_PORT),
+                      9001, cleanup, "primary s3_port mismatch");
+   MCTF_ASSERT(pgmoneta_json_contains_key(primary_srv, CONFIGURATION_ARGUMENT_GCS_BUCKET),
+               cleanup, "primary server missing gcs_bucket");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get(primary_srv, CONFIGURATION_ARGUMENT_GCS_BUCKET),
+                      "primary-gcs-bucket", cleanup, "primary gcs_bucket mismatch");
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_json_get(primary_srv, CONFIGURATION_ARGUMENT_GCS_PORT),
+                      8444, cleanup, "primary gcs_port mismatch");
+
+   standby_srv = (struct json*)pgmoneta_json_get(servers, "standby");
+   MCTF_ASSERT_PTR_NONNULL(standby_srv, cleanup, "standby server object missing");
+   MCTF_ASSERT(pgmoneta_json_contains_key(standby_srv, CONFIGURATION_ARGUMENT_S3_BUCKET),
+               cleanup, "standby server missing s3_bucket");
+   standby_s3_bucket = (char*)pgmoneta_json_get(standby_srv, CONFIGURATION_ARGUMENT_S3_BUCKET);
+   MCTF_ASSERT(standby_s3_bucket == NULL || standby_s3_bucket[0] == '\0',
+               cleanup, "standby s3_bucket should be empty");
+
+cleanup:
+   pgmoneta_json_destroy(response);
+   shmem = saved_shmem;
+   if (local_shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(local_shmem, sizeof(struct main_configuration));
+   }
+   MCTF_FINISH();
+}
