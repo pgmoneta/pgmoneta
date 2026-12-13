@@ -63,14 +63,31 @@ pgmoneta_json_reader_init(char* path, struct json_reader** reader)
 {
    int fd = -1;
    struct json_reader* r = NULL;
+
+   if (path == NULL || reader == NULL)
+   {
+      goto error;
+   }
+
+   *reader = NULL;
+
    fd = open(path, O_RDONLY);
    if (fd < 0)
    {
       goto error;
    }
-   r = malloc(sizeof(struct json_reader));
-   pgmoneta_memory_stream_buffer_init(&r->buffer);
+   r = calloc(1, sizeof(struct json_reader));
+   if (r == NULL)
+   {
+      goto error;
+   }
    r->fd = fd;
+   fd = -1;
+   pgmoneta_memory_stream_buffer_init(&r->buffer);
+   if (r->buffer == NULL)
+   {
+      goto error;
+   }
    r->state = InvalidState;
    // read until the first '{' or '[', and set the state correspondingly
    char ch = 0;
@@ -97,6 +114,11 @@ pgmoneta_json_reader_init(char* path, struct json_reader** reader)
    *reader = r;
    return 0;
 error:
+   if (fd >= 0)
+   {
+      close(fd);
+   }
+   pgmoneta_json_reader_close(r);
    return 1;
 }
 
