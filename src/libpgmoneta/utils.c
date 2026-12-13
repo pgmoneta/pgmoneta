@@ -5196,60 +5196,92 @@ pgmoneta_indent(char* str, char* tag, int indent)
 char*
 pgmoneta_escape_string(char* str)
 {
+   static const char hex[] = "0123456789abcdef";
+   char* result = NULL;
+   size_t length = 0;
+   size_t index = 0;
+
    if (str == NULL)
    {
       return NULL;
    }
 
-   char* translated_ec_string = NULL;
-   int len = 0;
-   int idx = 0;
-   size_t translated_len = 0;
-
-   len = strlen(str);
-   for (int i = 0; i < len; i++)
+   for (size_t i = 0; str[i] != '\0'; i++)
    {
-      if (str[i] == '\"' || str[i] == '\\' || str[i] == '\n' || str[i] == '\t' || str[i] == '\r')
+      unsigned char ch = (unsigned char)str[i];
+      size_t extra = 1;
+
+      if (ch == '"' || ch == '\\' || ch == '\b' || ch == '\f' || ch == '\n' || ch == '\t' || ch == '\r')
       {
-         translated_len++;
+         extra = 2;
       }
-      translated_len++;
-   }
-   translated_ec_string = (char*)malloc(translated_len + 1);
-
-   for (int i = 0; i < len; i++, idx++)
-   {
-      switch (str[i])
+      else if (ch < 0x20)
       {
+         extra = 6;
+      }
+      if (length > SIZE_MAX - extra - 1)
+      {
+         return NULL;
+      }
+      length += extra;
+   }
+
+   result = malloc(length + 1);
+   if (result == NULL)
+   {
+      return NULL;
+   }
+
+   for (size_t i = 0; str[i] != '\0'; i++)
+   {
+      unsigned char ch = (unsigned char)str[i];
+      char escape = 0;
+
+      switch (ch)
+      {
+         case '"':
+            escape = '"';
+            break;
          case '\\':
-         case '\"':
-            translated_ec_string[idx] = '\\';
-            idx++;
-            translated_ec_string[idx] = str[i];
+            escape = '\\';
+            break;
+         case '\b':
+            escape = 'b';
+            break;
+         case '\f':
+            escape = 'f';
             break;
          case '\n':
-            translated_ec_string[idx] = '\\';
-            idx++;
-            translated_ec_string[idx] = 'n';
+            escape = 'n';
             break;
          case '\t':
-            translated_ec_string[idx] = '\\';
-            idx++;
-            translated_ec_string[idx] = 't';
+            escape = 't';
             break;
          case '\r':
-            translated_ec_string[idx] = '\\';
-            idx++;
-            translated_ec_string[idx] = 'r';
-            break;
-         default:
-            translated_ec_string[idx] = str[i];
+            escape = 'r';
             break;
       }
+      if (escape != 0)
+      {
+         result[index++] = '\\';
+         result[index++] = escape;
+      }
+      else if (ch < 0x20)
+      {
+         result[index++] = '\\';
+         result[index++] = 'u';
+         result[index++] = '0';
+         result[index++] = '0';
+         result[index++] = hex[ch >> 4];
+         result[index++] = hex[ch & 0xf];
+      }
+      else
+      {
+         result[index++] = (char)ch;
+      }
    }
-   translated_ec_string[idx] = '\0'; // terminator
-
-   return translated_ec_string;
+   result[index] = '\0';
+   return result;
 }
 
 char*
