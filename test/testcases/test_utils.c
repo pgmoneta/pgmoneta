@@ -2520,6 +2520,49 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_lsn_parsers_reject_malformed_input)
+{
+   char* invalid[] = {NULL, "", "1", "/1", "1/", "1//2", "1/2/3", "1/2junk",
+                      "100000000/0", "0/100000000", "FFFFFFFFF/1", "1/FFFFFFFFF",
+                      "-1/0", "0/-1", "+1/0", "0/+1", " 1/2", "1/ 2", "1/2 ", "0x1/2"};
+   uint64_t value;
+
+   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+   {
+      value = UINT64_MAX;
+      MCTF_ASSERT_INT_EQ(pgmoneta_string_to_lsn(invalid[i], &value), 1, cleanup, "malformed LSN accepted");
+      MCTF_ASSERT(value == 0, cleanup, "failure output not reset");
+      MCTF_ASSERT(pgmoneta_lsn_from_string(invalid[i]) == 0, cleanup, "legacy parser accepted malformed LSN");
+   }
+   MCTF_ASSERT_INT_EQ(pgmoneta_string_to_lsn("1/2", NULL), 1, cleanup, "NULL output accepted");
+cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_lsn_parsers_valid_limits)
+{
+   char* inputs[] = {"0/0", "1/2", "FFFFFFFF/FFFFFFFF", "ffffffff/ffffffff", "aBcD/eF01", "00000001/00000002"};
+   uint64_t expected[] = {0, UINT64_C(0x100000002), UINT64_MAX, UINT64_MAX, UINT64_C(0xABCD0000EF01), UINT64_C(0x100000002)};
+   uint64_t value;
+   char* formatted = NULL;
+
+   for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_string_to_lsn(inputs[i], &value), 0, cleanup, "valid LSN rejected");
+      MCTF_ASSERT(value == expected[i], cleanup, "parsed LSN changed");
+      MCTF_ASSERT(pgmoneta_lsn_from_string(inputs[i]) == value, cleanup, "parsers disagree");
+      formatted = pgmoneta_lsn_to_string(value);
+      MCTF_ASSERT_PTR_NONNULL(formatted, cleanup, "formatting failed");
+      MCTF_ASSERT_INT_EQ(pgmoneta_string_to_lsn(formatted, &value), 0, cleanup, "roundtrip rejected");
+      MCTF_ASSERT(value == expected[i], cleanup, "roundtrip changed");
+      free(formatted);
+      formatted = NULL;
+   }
+cleanup:
+   free(formatted);
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_parse_timestamp)
 {
    time_t ts = 0;

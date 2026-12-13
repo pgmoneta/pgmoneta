@@ -1394,7 +1394,8 @@ char*
 pgmoneta_lsn_to_string(uint64_t lsn);
 
 /**
- * Generate the lsn integer given a lsn string format %X/%X
+ * Parse two unsigned hexadecimal 32-bit components separated by a slash.
+ * Signs, whitespace, hex prefixes and trailing characters are not accepted.
  * @param lsn string value
  * @param lsn_out [out] The lsn integer, set to 0 if lsn could not be parsed
  * @return 0 upon success, otherwise 1
