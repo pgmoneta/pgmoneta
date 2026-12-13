@@ -55,6 +55,9 @@ static void
 do_file_manifest(struct worker_common* wc);
 
 static int
+file_manifest_task(struct worker_input* wi);
+
+static int
 dispatch_manifest_tasks(int server, char* source_dir, char* rel_path, struct workers* workers, struct deque* all_deque);
 
 int
@@ -542,15 +545,17 @@ error:
    return 1;
 }
 
-static void
-do_file_manifest(struct worker_common* wc)
+static int
+file_manifest_task(struct worker_input* wi)
 {
-   struct worker_input* wi = (struct worker_input*)wc;
    struct json* file = NULL;
+   int ret = 0;
 
    if (pgmoneta_get_file_manifest(wi->from, wi->to, 0, &file))
    {
-      pgmoneta_record_failure(wi->common.workers->outcome, "Manifest failed: %s", wi->from);
+      pgmoneta_log_error("Manifest failed for file: %s", wi->from);
+      pgmoneta_record_failure(wi->common.workers != NULL ? wi->common.workers->outcome : NULL, "Manifest failed: %s", wi->from);
+      ret = 1;
       goto done;
    }
 
@@ -566,6 +571,14 @@ done:
    pgmoneta_json_destroy(file);
    wi->all = NULL;
    free(wi);
+
+   return ret;
+}
+
+static void
+do_file_manifest(struct worker_common* wc)
+{
+   file_manifest_task((struct worker_input*)wc);
 }
 
 static int
@@ -632,6 +645,7 @@ dispatch_manifest_tasks(int server, char* source_dir, char* rel_path, struct wor
 
          if (dispatch_manifest_tasks(server, link_target, relative_path, workers, all_deque))
          {
+            free(link_target);
             goto error;
          }
 
@@ -665,7 +679,10 @@ dispatch_manifest_tasks(int server, char* source_dir, char* rel_path, struct wor
          }
          else
          {
-            do_file_manifest((struct worker_common*)payload);
+            if (file_manifest_task(payload))
+            {
+               goto error;
+            }
          }
       }
    }
@@ -694,7 +711,11 @@ pgmoneta_generate_files_manifest(char* source_dir, struct json* files, int serve
    number_of_workers = pgmoneta_get_number_of_workers(server);
    if (number_of_workers > 0)
    {
-      pgmoneta_workers_initialize(number_of_workers, &workers);
+      if (pgmoneta_workers_initialize(number_of_workers, &workers))
+      {
+         pgmoneta_log_warn("Manifest: failed to initialize %d workers, running sequentially", number_of_workers);
+         workers = NULL;
+      }
    }
 
    if (pgmoneta_deque_create(true, &all_deque))
