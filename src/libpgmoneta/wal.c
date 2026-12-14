@@ -77,7 +77,7 @@ static int wal_prepare(FILE* file, int segsize);
 static int wal_send_status_report(SSL* ssl, int socket, int64_t received, int64_t flushed, int64_t applied);
 static int wal_xlog_offset(size_t xlogptr, int segsize);
 static int wal_convert_xlogpos(char* xlogpos, int segsize, uint32_t* high32, uint32_t* low32);
-static int wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32);
+static int wal_parse_segment_name(char* name, int segsize, uint32_t* tli, uint32_t* log, uint32_t* seg, bool* partial);
 static int wal_read_replication_slot(SSL* ssl, int socket, char* slot, char* name, int segsize, uint32_t* high32, uint32_t* low32, uint32_t* timeline);
 static int wal_shipping_setup(int srv, char** wal_shipping);
 static void update_wal_lsn(int srv, size_t xlogptr);
@@ -289,7 +289,7 @@ pgmoneta_wal(int srv, char** argv)
    }
    config->common.servers[srv].cur_timeline = cur_timeline;
 
-   if (wal_find_streaming_start(d, segsize, &timeline, &high32, &low32))
+   if (pgmoneta_wal_find_streaming_start(d, segsize, &timeline, &high32, &low32))
    {
       goto error;
    }
@@ -354,6 +354,11 @@ pgmoneta_wal(int srv, char** argv)
       }
 
       pgmoneta_snprintf(cmd, sizeof(cmd), "%X/%X", high32, low32);
+
+      pgmoneta_log_info("%s: START_REPLICATION %s on timeline %u from the %s",
+                        config->common.servers[srv].name, cmd, timeline,
+                        start_source == WAL_START_ARCHIVE ? "WAL archive" : start_source == WAL_START_SLOT ? "replication slot"
+                                                                                                           : "current position");
 
       pgmoneta_create_start_replication_message(cmd, timeline, config->common.servers[srv].wal_slot,
                                                 &start_replication_msg);
@@ -1529,16 +1534,85 @@ wal_convert_xlogpos(char* xlogpos, int segsize, uint32_t* high32, uint32_t* low3
    return 0;
 }
 
-// this function assumes basedir only contains wal segments and .history files
+/* 0: WAL segment, 1: not a WAL segment, 2: WAL name with an unknown suffix, -1: invalid WAL name */
 static int
-wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32)
+wal_parse_segment_name(char* name, int segsize, uint32_t* tli, uint32_t* log, uint32_t* seg, bool* partial)
 {
-   char* segname = NULL;
-   char* pos = NULL;
-   DIR* dir;
+   static const char* suffixes[] = {
+      "",
+      ".partial",
+      ".aes",
+      ".gz",
+      ".lz4",
+      ".zstd",
+      ".bz2",
+      ".gz.aes",
+      ".lz4.aes",
+      ".zstd.aes",
+      ".bz2.aes",
+   };
+   char* suffix = NULL;
+   bool known = false;
+   uint64_t segments_per_id = 0x100000000ULL / segsize;
+
+   for (int i = 0; i < 24; i++)
+   {
+      if (!isxdigit((unsigned char)name[i]))
+      {
+         return 1;
+      }
+   }
+
+   suffix = name + 24;
+   if ((*suffix != '\0' && *suffix != '.') || pgmoneta_ends_with(name, ".tmp"))
+   {
+      return 1;
+   }
+
+   for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++)
+   {
+      if (strcmp(suffix, suffixes[i]) == 0)
+      {
+         known = true;
+         break;
+      }
+   }
+
+   if (!known)
+   {
+      return 2;
+   }
+
+   if (sscanf(name, "%08X%08X%08X", tli, log, seg) != 3 ||
+       *tli == 0 || *seg >= segments_per_id)
+   {
+      return -1;
+   }
+
+   *partial = strcmp(suffix, ".partial") == 0;
+
+   return 0;
+}
+
+int
+pgmoneta_wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32)
+{
+   DIR* dir = NULL;
    struct dirent* entry;
+   bool found = false;
    bool high_is_partial = false;
-   bool is_partial = false;
+   uint32_t high_tli = 0;
+   uint64_t high_segno = 0;
+   uint64_t segments_per_id = 0;
+
+   if (segsize <= 0)
+   {
+      pgmoneta_log_error("Invalid WAL segment size %d", segsize);
+      goto error;
+   }
+
+   // high32 is the xlogid, low32 is the segment number within it
+   segments_per_id = 0x100000000ULL / segsize;
 
    dir = opendir(basedir);
 
@@ -1551,27 +1625,48 @@ wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_
    // read the wal directory, get the latest wal segment
    while ((entry = readdir(dir)) != NULL)
    {
+      uint32_t tli = 0;
+      uint32_t log = 0;
+      uint32_t seg = 0;
+      uint64_t segno = 0;
+      bool is_partial = false;
+      int ret;
+
       // we only care about files
       if (entry->d_type != DT_REG)
       {
          continue;
       }
-      // ignore history files here
-      if (pgmoneta_ends_with(entry->d_name, ".history"))
+
+      ret = wal_parse_segment_name(entry->d_name, segsize, &tli, &log, &seg, &is_partial);
+      if (ret == 1)
       {
          continue;
       }
-      // find the latest wal segments
-      // By latest we mean it has a larger xlogpos. If the xlogpos is the same(unlikely),
-      // the one that's not partial is more up-to-date
-      is_partial = pgmoneta_ends_with(entry->d_name, ".partial");
-      if (segname == NULL || strcmp(entry->d_name, segname) > 0 || (pgmoneta_compare_string(entry->d_name, segname) && !is_partial))
+      if (ret == 2)
       {
-         segname = entry->d_name;
+         pgmoneta_log_warn("Ignoring %s in %s: not a WAL segment suffix", entry->d_name, basedir);
+         continue;
+      }
+      if (ret != 0)
+      {
+         pgmoneta_log_error("Invalid WAL file %s in %s; cannot determine where to resume streaming",
+                            entry->d_name, basedir);
+         goto error;
+      }
+
+      // a sealed copy of a segment is newer than its .partial
+      segno = (uint64_t)log * segments_per_id + seg;
+      if (!found || tli > high_tli || (tli == high_tli && segno > high_segno) ||
+          (tli == high_tli && segno == high_segno && high_is_partial && !is_partial))
+      {
+         found = true;
+         high_tli = tli;
+         high_segno = segno;
          high_is_partial = is_partial;
       }
    }
-   if (segname == NULL)
+   if (!found)
    {
       *timeline = 0;
       *high32 = 0;
@@ -1580,12 +1675,9 @@ wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_
       return 0;
    }
 
-   // remove the suffix
-   pos = strtok(segname, ".");
-   sscanf(pos, "%08X%08X%08X", timeline, high32, low32);
-
-   // high32 is the xlogid, low32 is the segment number within it
-   int segments_per_id = 0x100000000ULL / segsize;
+   *timeline = high_tli;
+   *high32 = (uint32_t)(high_segno / segments_per_id);
+   *low32 = (uint32_t)(high_segno % segments_per_id);
    // if the latest wal segment is partial, we start with this one
    // otherwise we start with the next one
    if (!high_is_partial)

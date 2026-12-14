@@ -34,6 +34,7 @@
 #include <walfile/wal_reader.h>
 #include <server.h>
 #include <walbridge/lsn_map.h>
+#include <walbridge/walbridge_utils.h>
 
 /* system */
 #include <dirent.h>
@@ -88,6 +89,8 @@ pgmoneta_walbridge_run_receiver(int srv, char** argv)
 {
    struct main_configuration* config = (struct main_configuration*)shmem;
    char* wal_dir = NULL;
+   char* state_dir = NULL;
+   char feedback[PATH_MAX];
    pid_t pid;
    int child_status = 0;
 
@@ -112,18 +115,20 @@ pgmoneta_walbridge_run_receiver(int srv, char** argv)
    }
 
    wal_dir = pgmoneta_get_server_wal(srv);
-   if (!wal_dir)
+   state_dir = pgmoneta_walbridge_get_state_dir(srv);
+   if (!wal_dir || !state_dir)
    {
       pgmoneta_log_error("walbridge: could not determine server WAL directory");
       kill(pid, SIGTERM);
       waitpid(pid, NULL, 0);
+      free(wal_dir);
+      free(state_dir);
       return 1;
    }
+   pgmoneta_snprintf(feedback, sizeof(feedback), "%s%s", state_dir, WALBRIDGE_LSN_MAP_FEEDBACK);
 
    while (config->running)
    {
-      char feedback[PATH_MAX];
-
       if (waitpid(pid, &child_status, WNOHANG) == pid)
       {
          pid = fork();
@@ -140,7 +145,6 @@ pgmoneta_walbridge_run_receiver(int srv, char** argv)
          pgmoneta_log_warn("walbridge: WAL client exited; re-forked raw collector pid=%d", pid);
       }
 
-      pgmoneta_snprintf(feedback, sizeof(feedback), "%s/walbridge.lsnmap.feedback", wal_dir);
       pgmoneta_wal_receiver_prune_confirmed_raw(wal_dir, feedback,
                                                 config->common.servers[srv].wal_size);
       sleep(1);
@@ -152,6 +156,7 @@ pgmoneta_walbridge_run_receiver(int srv, char** argv)
       waitpid(pid, NULL, 0);
    }
    free(wal_dir);
+   free(state_dir);
    return 0;
 }
 
