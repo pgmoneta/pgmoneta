@@ -2481,6 +2481,7 @@ summarize_xact_record_l15(struct decoded_xlog_record* record, block_ref_table* b
             }
          }
       }
+      free(parsed.twophase_gid);
    }
    else if (xact_info == XLOG_XACT_ABORT || xact_info == XLOG_XACT_ABORT_PREPARED)
    {
@@ -2503,6 +2504,7 @@ summarize_xact_record_l15(struct decoded_xlog_record* record, block_ref_table* b
             }
          }
       }
+      free(parsed.twophase_gid);
    }
 }
 
@@ -2540,6 +2542,7 @@ summarize_xact_record_ge15(struct decoded_xlog_record* record, block_ref_table* 
             }
          }
       }
+      free(parsed.twophase_gid);
    }
    else if (xact_info == XLOG_XACT_ABORT || xact_info == XLOG_XACT_ABORT_PREPARED)
    {
@@ -2562,6 +2565,7 @@ summarize_xact_record_ge15(struct decoded_xlog_record* record, block_ref_table* 
             }
          }
       }
+      free(parsed.twophase_gid);
    }
 }
 
@@ -3168,17 +3172,23 @@ static int
 process_commit_record(struct xl_xact_commit* xlrec, uint8_t xl_info, transaction_id xid,
                       bool use_v15_parser, struct xid_timestamp_map* map)
 {
+   int res;
+
    if (use_v15_parser)
    {
       struct xl_xact_parsed_commit_v15 parsed;
       pgmoneta_wal_parse_commit_record_ge15(xl_info, xlrec, &parsed);
-      return add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
+      res = add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
+      free(parsed.twophase_gid);
+      return res;
    }
    else
    {
       struct xl_xact_parsed_commit_v14 parsed;
       pgmoneta_wal_parse_commit_record_l15(xl_info, xlrec, &parsed);
-      return add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
+      res = add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
+      free(parsed.twophase_gid);
+      return res;
    }
 }
 
@@ -3186,17 +3196,23 @@ static int
 process_abort_record(struct xl_xact_abort* xlrec, uint8_t xl_info, transaction_id xid,
                      bool use_v15_parser, struct xid_timestamp_map* map)
 {
+   int res;
+
    if (use_v15_parser)
    {
       struct xl_xact_parsed_abort_v15 parsed;
       pgmoneta_wal_parse_abort_record_ge15(xl_info, xlrec, &parsed);
-      return add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
+      res = add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
+      free(parsed.twophase_gid);
+      return res;
    }
    else
    {
       struct xl_xact_parsed_abort_v14 parsed;
       pgmoneta_wal_parse_abort_record_l15(xl_info, xlrec, &parsed);
-      return add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
+      res = add_xid_and_subxacts_to_map(xid, parsed.subxacts, parsed.nsubxacts, parsed.xact_time, map);
+      free(parsed.twophase_gid);
+      return res;
    }
 }
 

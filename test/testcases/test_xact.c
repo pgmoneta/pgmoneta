@@ -146,3 +146,96 @@ cleanup:
    free(description);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_xact_prepare_oversized_gid)
+{
+   int versions[] = {14, 15};
+   char expected_gid[217];
+   char* description = NULL;
+   char* truncated_buf = NULL;
+
+   memset(expected_gid, 'A', sizeof(expected_gid) - 1);
+   expected_gid[sizeof(expected_gid) - 1] = '\0';
+
+   for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++)
+   {
+      struct server srv;
+      struct server* saved = server_config;
+      struct decoded_xlog_record record;
+      uint64_t data[64];
+      char* buf = (char*)data;
+      size_t hdr_size = MAXALIGN(sizeof(struct xl_xact_prepare));
+      uint16_t gidlen = 216;
+
+      memset(&srv, 0, sizeof(srv));
+      srv.version = versions[i];
+      server_config = &srv;
+
+      memset(data, 0, sizeof(data));
+      if (versions[i] == 14)
+      {
+         struct xl_xact_prepare_v14* xlrec = (struct xl_xact_prepare_v14*)buf;
+         xlrec->xid = 42;
+         xlrec->gidlen = gidlen;
+      }
+      else
+      {
+         struct xl_xact_prepare_v15* xlrec = (struct xl_xact_prepare_v15*)buf;
+         xlrec->xid = 42;
+         xlrec->gidlen = gidlen;
+      }
+      memset(buf + hdr_size, 'A', gidlen);
+
+      memset(&record, 0, sizeof(record));
+      record.header.xl_rmid = RM_XACT_ID;
+      record.header.xl_info = XLOG_XACT_PREPARE | XLOG_XACT_HAS_INFO;
+      record.main_data = buf;
+      record.main_data_len = (uint32_t)(hdr_size + MAXALIGN(gidlen));
+
+      description = pgmoneta_wal_xact_desc(pgmoneta_append(NULL, ""), &record);
+      MCTF_ASSERT_PTR_NONNULL(description, cleanup, "prepare was not described");
+      MCTF_ASSERT(strstr(description, expected_gid) != NULL, cleanup, "full GID missing from description");
+      free(description);
+      description = NULL;
+
+      /* Record whose gidlen exceeds main_data_len must be rejected without over-reading */
+      truncated_buf = malloc(hdr_size + 16);
+      MCTF_ASSERT_PTR_NONNULL(truncated_buf, cleanup, "malloc truncated_buf failed");
+      memset(truncated_buf, 0, hdr_size + 16);
+      if (versions[i] == 14)
+      {
+         struct xl_xact_prepare_v14* xlrec = (struct xl_xact_prepare_v14*)truncated_buf;
+         xlrec->xid = 42;
+         xlrec->gidlen = gidlen;
+      }
+      else
+      {
+         struct xl_xact_prepare_v15* xlrec = (struct xl_xact_prepare_v15*)truncated_buf;
+         xlrec->xid = 42;
+         xlrec->gidlen = gidlen;
+      }
+      memset(truncated_buf + hdr_size, 'A', 16);
+
+      memset(&record, 0, sizeof(record));
+      record.header.xl_rmid = RM_XACT_ID;
+      record.header.xl_info = XLOG_XACT_PREPARE | XLOG_XACT_HAS_INFO;
+      record.main_data = truncated_buf;
+      record.main_data_len = (uint32_t)(hdr_size + 16);
+
+      description = pgmoneta_wal_xact_desc(pgmoneta_append(NULL, "prepare: "), &record);
+      server_config = saved;
+
+      MCTF_ASSERT_PTR_NONNULL(description, cleanup, "truncated prepare should not return NULL");
+      MCTF_ASSERT(strcmp(description, "prepare: ") == 0, cleanup, "truncated prepare should leave description unchanged");
+      MCTF_ASSERT(strstr(description, "AAAA") == NULL, cleanup, "out-of-bounds GID must not be read");
+      free(description);
+      description = NULL;
+      free(truncated_buf);
+      truncated_buf = NULL;
+   }
+
+cleanup:
+   free(truncated_buf);
+   free(description);
+   MCTF_FINISH();
+}
