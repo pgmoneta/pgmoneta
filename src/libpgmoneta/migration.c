@@ -68,6 +68,21 @@ pgmoneta_migrate(char* backup_id, char* server, char* workspace, bool dry_run)
          goto error;
       }
    }
+   else if (config->muse.source_tool == TOOL_BARMAN)
+   {
+      if (pgmoneta_migrate_barman(source_data_dir, source_wal_dir, target_base_dir, backup_id, server, workspace, dry_run))
+      {
+         pgmoneta_log_error("Failed to migrate barman backup and WAL, "
+                            "source data: %s, source wal: %s, target base: %s, backup id: %s, server %s, workspace %s",
+                            source_data_dir, source_wal_dir, target_base_dir, backup_id, server, workspace);
+         goto error;
+      }
+   }
+   else
+   {
+      pgmoneta_log_error("Unknown source tool %d", config->muse.source_tool);
+      goto error;
+   }
    free(source_data_dir);
    free(source_wal_dir);
    free(target_base_dir);

@@ -2859,3 +2859,59 @@ error:
    pgmoneta_art_destroy(deleted_files);
    return 1;
 }
+
+void
+pgmoneta_migration_target_dirs(char* target_base_dir, char* server, char** target_data_dir, char** target_wal_dir)
+{
+   build_target_dir(target_base_dir, server, target_data_dir, target_wal_dir);
+}
+
+char*
+pgmoneta_migration_label(time_t start_time)
+{
+   return get_target_backup_id(start_time);
+}
+
+int
+pgmoneta_migration_timeline(char* wal_name, uint32_t* tli)
+{
+   return get_current_timeline(wal_name, tli);
+}
+
+int
+pgmoneta_migration_publish_wal(char* staging_wal_dir, char* target_wal_dir, struct art* created_wal)
+{
+   return publish_wal(staging_wal_dir, target_wal_dir, created_wal);
+}
+
+int
+pgmoneta_migration_compress_encrypt_wal(struct art** created_wal)
+{
+   return compress_encrypt_wal(created_wal);
+}
+
+void
+pgmoneta_migration_delete_created(struct art* created, bool directories)
+{
+   delete_created(created, directories);
+}
+
+int
+pgmoneta_migration_pg_wal(uint32_t start_tli, uint32_t stop_tli, char* wal_dir, char* target_backup_data_path, char* wal_start, char* wal_stop, char* lsn_start, char* lsn_stop, struct json* pg_manifest)
+{
+   return pgbackrest_handle_pg_wal(start_tli, stop_tli, wal_dir, target_backup_data_path, wal_start, wal_stop, lsn_start, lsn_stop, pg_manifest);
+}
+
+int
+pgmoneta_migration_manifest_info(uint64_t major_version, uint64_t system_id, struct json* pg_manifest)
+{
+   struct pgbackrest_manifest manifest = {.db_version = major_version, .db_system_id = system_id};
+
+   return add_pg_manifest_info(&manifest, pg_manifest);
+}
+
+int
+pgmoneta_migration_write_manifest(char* target_backup_data_path, struct json* pg_manifest)
+{
+   return write_backup_manifest(target_backup_data_path, pg_manifest);
+}
