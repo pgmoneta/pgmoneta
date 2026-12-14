@@ -6057,7 +6057,8 @@ as_seconds(char* str, pgmoneta_time_t* age, pgmoneta_time_t default_age)
    {
       if (isdigit(str[i]))
       {
-         if (index >= (int)sizeof(value) - 1)
+         // the unit, if any, must be the last character
+         if (multiplier_set || index >= (int)sizeof(value) - 1)
          {
             goto error;
          }
@@ -6070,6 +6071,12 @@ as_seconds(char* str, pgmoneta_time_t* age, pgmoneta_time_t default_age)
       }
       else if (isalpha(str[i]) && !multiplier_set)
       {
+         // the unit must follow the number
+         if (index == 0)
+         {
+            goto error;
+         }
+
          if (str[i] == 's' || str[i] == 'S')
          {
             multiplier = 1;
