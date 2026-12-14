@@ -34,7 +34,11 @@
 struct xl_commit_ts_truncate*
 create_xl_commit_ts_truncate()
 {
-   struct xl_commit_ts_truncate* wrapper = malloc(sizeof(struct xl_commit_ts_truncate));
+   struct xl_commit_ts_truncate* wrapper = calloc(1, sizeof(struct xl_commit_ts_truncate));
+   if (wrapper == NULL)
+   {
+      return NULL;
+   }
    if (server_config->version >= 17)
    {
       wrapper->parse = xl_commit_ts_truncate_parse_v17;
@@ -52,8 +56,8 @@ void
 xl_commit_ts_truncate_parse_v16(struct xl_commit_ts_truncate* wrapper, char* rec)
 {
    char* ptr = (char*)rec;
-   memcpy(&wrapper->data.v16.pageno, ptr, sizeof(int64_t));
-   ptr += sizeof(int64_t);
+   memcpy(&wrapper->data.v16.pageno, ptr, sizeof(int));
+   ptr += sizeof(int);
    memcpy(&wrapper->data.v16.oldestXid, ptr, sizeof(transaction_id));
 }
 
@@ -61,8 +65,8 @@ void
 xl_commit_ts_truncate_parse_v17(struct xl_commit_ts_truncate* wrapper, char* rec)
 {
    char* ptr = (char*)rec;
-   memcpy(&wrapper->data.v17.pageno, ptr, sizeof(int));
-   ptr += sizeof(int);
+   memcpy(&wrapper->data.v17.pageno, ptr, sizeof(int64_t));
+   ptr += sizeof(int64_t);
    memcpy(&wrapper->data.v17.oldestXid, ptr, sizeof(transaction_id));
 }
 
@@ -101,9 +105,17 @@ pgmoneta_wal_commit_ts_desc(char* buf, struct decoded_xlog_record* record)
    }
    else if (info == COMMIT_TS_TRUNCATE)
    {
+      size_t expected_len = (server_config->version >= 17 ? sizeof(int64_t) : sizeof(int)) + sizeof(transaction_id);
       struct xl_commit_ts_truncate* trunc = create_xl_commit_ts_truncate();
-      buf = trunc->format(trunc, buf);
-      free(trunc);
+      if (trunc != NULL)
+      {
+         if (rec != NULL && XLOG_REC_GET_DATA_LEN(record) >= expected_len)
+         {
+            trunc->parse(trunc, rec);
+            buf = trunc->format(trunc, buf);
+         }
+         free(trunc);
+      }
    }
    return buf;
 }
