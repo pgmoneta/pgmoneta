@@ -9,8 +9,6 @@ pgmoneta-muse currently supports migrating file level incremental backups and fu
 
 ### Not supported
 - Differential backups 
-- Block level incremental backups 
-- Bundled files
 - Multipe backup chains
 - zstd and lz4 compressed backups
 - Tablespaces
