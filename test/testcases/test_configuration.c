@@ -1417,3 +1417,59 @@ cleanup:
    unlink(path);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_configuration_as_seconds_rejects_misplaced_suffix)
+{
+   char path[] = "/tmp/pgmoneta_as_seconds_suffix_XXXXXX";
+   void* shmem = NULL;
+   struct main_configuration* config = NULL;
+   FILE* file = NULL;
+   int fd = -1;
+
+   fd = mkstemp(path);
+   MCTF_ASSERT(fd != -1, cleanup, "could not create a temporary configuration");
+   file = fdopen(fd, "w");
+   MCTF_ASSERT(file != NULL, cleanup, "could not open the temporary configuration");
+
+   fprintf(file, "[pgmoneta]\n");
+   fprintf(file, "host = localhost\n");
+   fprintf(file, "unix_socket_dir = /tmp/\n");
+   fprintf(file, "base_dir = /tmp/pgmoneta\n");
+   fprintf(file, "blocking_timeout = 1m30\n");
+   fprintf(file, "authentication_timeout = 5s5\n");
+   fprintf(file, "metrics_cache_max_age = m5\n");
+   fprintf(file, "log_rotation_age = 1h\n");
+   fclose(file);
+   file = NULL;
+
+   MCTF_ASSERT(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem) == 0,
+               cleanup, "failed to create shared memory for the test configuration");
+   MCTF_ASSERT_PTR_NONNULL(shmem, cleanup, "shared memory pointer is NULL");
+
+   pgmoneta_init_main_configuration(shmem);
+   config = (struct main_configuration*)shmem;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_main_configuration(shmem, path), 0,
+                      cleanup, "a malformed age must not fail the whole parse");
+
+   MCTF_ASSERT_INT_EQ((int)config->blocking_timeout.s, DEFAULT_BLOCKING_TIMEOUT, cleanup,
+                      "digits after the unit must be rejected, got %d", (int)config->blocking_timeout.s);
+   MCTF_ASSERT_INT_EQ((int)config->authentication_timeout.s, 5, cleanup,
+                      "digits after the unit must be rejected, got %d", (int)config->authentication_timeout.s);
+   MCTF_ASSERT_INT_EQ((int)config->metrics_cache_max_age.s, 0, cleanup,
+                      "a unit before the number must be rejected, got %d", (int)config->metrics_cache_max_age.s);
+   MCTF_ASSERT_INT_EQ((int)config->common.log_rotation_age.s, 3600, cleanup,
+                      "a valid suffixed value must still parse");
+
+cleanup:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   if (shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+   }
+   unlink(path);
+   MCTF_FINISH();
+}
