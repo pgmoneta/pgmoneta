@@ -711,6 +711,16 @@ pgmoneta_xid_timestamp_map_size(struct xid_timestamp_map* map);
 int
 pgmoneta_process_xid_timestamp(struct decoded_xlog_record* record, struct xid_timestamp_map* map);
 
+/**
+ * Get the end of a record: its start plus its length, plus the
+ * page headers it crosses
+ *
+ * @param record The record
+ * @return The end of the record
+ */
+uint64_t
+pgmoneta_wal_record_end_lsn(struct decoded_xlog_record* record);
+
 #ifdef __cplusplus
 }
 #endif

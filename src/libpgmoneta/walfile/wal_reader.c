@@ -1804,8 +1804,8 @@ pgmoneta_calculate_column_widths(struct walfile* wf, uint64_t start_lsn, uint64_
          continue;
       }
 
-      if (!is_included(pgmoneta_rmgr_get_name(record->header.xl_rmid), rms, record->header.xl_prev,
-                       start_lsn, record->lsn, end_lsn, record->header.xl_xid, xids, included_objects,
+      if (!is_included(pgmoneta_rmgr_get_name(record->header.xl_rmid), rms, record->lsn,
+                       start_lsn, pgmoneta_wal_record_end_lsn(record), end_lsn, record->header.xl_xid, xids, included_objects,
                        NULL, record->header.xl_info, record->header.xl_rmid))
       {
          continue;
@@ -1938,8 +1938,8 @@ pgmoneta_wal_record_display(struct decoded_xlog_record* record, uint16_t magic_v
          enhanced_desc = enhance_description(record_desc, record->header.xl_rmid, record->header.xl_info);
       }
 
-      if (!is_included(pgmoneta_rmgr_get_name(record->header.xl_rmid), rms, record->header.xl_prev,
-                       start_lsn, record->lsn, end_lsn, record->header.xl_xid, xids, included_objects,
+      if (!is_included(pgmoneta_rmgr_get_name(record->header.xl_rmid), rms, record->lsn,
+                       start_lsn, pgmoneta_wal_record_end_lsn(record), end_lsn, record->header.xl_xid, xids, included_objects,
                        record_desc, record->header.xl_info, record->header.xl_rmid))
       {
          free(record_desc);
@@ -2060,8 +2060,8 @@ cleanup:
 void
 pgmoneta_wal_record_modify_rmgr_occurance(struct decoded_xlog_record* record, uint64_t start_lsn, uint64_t end_lsn)
 {
-   if (record->partial || !is_included(pgmoneta_rmgr_get_name(record->header.xl_rmid), NULL, record->header.xl_prev,
-                                       start_lsn, record->lsn, end_lsn, record->header.xl_xid, NULL, NULL, NULL,
+   if (record->partial || !is_included(pgmoneta_rmgr_get_name(record->header.xl_rmid), NULL, record->lsn,
+                                       start_lsn, pgmoneta_wal_record_end_lsn(record), end_lsn, record->header.xl_xid, NULL, NULL, NULL,
                                        record->header.xl_info, record->header.xl_rmid))
    {
       return;
@@ -2076,8 +2076,8 @@ pgmoneta_wal_record_collect_stats(struct decoded_xlog_record* record, uint64_t s
    uint64_t rec_len;
    uint64_t fpi_len = 0;
 
-   if (record->partial || !is_included(pgmoneta_rmgr_get_name(record->header.xl_rmid), NULL, record->header.xl_prev,
-                                       start_lsn, record->lsn, end_lsn, record->header.xl_xid, NULL, NULL, NULL,
+   if (record->partial || !is_included(pgmoneta_rmgr_get_name(record->header.xl_rmid), NULL, record->lsn,
+                                       start_lsn, pgmoneta_wal_record_end_lsn(record), end_lsn, record->header.xl_xid, NULL, NULL, NULL,
                                        record->header.xl_info, record->header.xl_rmid))
    {
       return;
@@ -2205,6 +2205,42 @@ pgmoneta_wal_record_summary(struct decoded_xlog_record* record, uint64_t start_l
    return 0;
 error:
    return 1;
+}
+
+/**
+ * Get the end of a record: its start plus its length, plus the
+ * page headers it crosses
+ *
+ * @param record The record
+ * @return The end of the record
+ */
+uint64_t
+pgmoneta_wal_record_end_lsn(struct decoded_xlog_record* record)
+{
+   uint64_t page_size = record->block_size > 0 ? record->block_size : 8192;
+   uint64_t pos = record->lsn;
+   uint64_t left = record->header.xl_tot_len;
+
+   while (left > 0)
+   {
+      uint64_t in_page;
+
+      if (pos % page_size == 0)
+      {
+         pos += (pos % DEFAULT_WAL_SEGZ_BYTES == 0) ? SIZE_OF_XLOG_LONG_PHD : SIZE_OF_XLOG_SHORT_PHD;
+      }
+
+      in_page = page_size - (pos % page_size);
+      if (in_page > left)
+      {
+         in_page = left;
+      }
+
+      pos += in_page;
+      left -= in_page;
+   }
+
+   return pos;
 }
 
 static bool
