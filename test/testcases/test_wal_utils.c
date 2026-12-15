@@ -522,7 +522,7 @@ create_synthetic_wal_path(void)
 }
 
 static int
-write_synthetic_wal_record(const char* path, const uint8_t* rec_buf, size_t rec_len)
+write_synthetic_wal_record_seg_size(const char* path, uint32_t seg_size, const uint8_t* rec_buf, size_t rec_len)
 {
    struct xlog_long_page_header_data lphd;
    int fd = -1;
@@ -533,7 +533,7 @@ write_synthetic_wal_record(const char* path, const uint8_t* rec_buf, size_t rec_
    lphd.std.xlp_info = XLP_LONG_HEADER;
    lphd.std.xlp_tli = 1;
    lphd.std.xlp_pageaddr = 0;
-   lphd.xlp_seg_size = DEFAULT_WAL_SEGZ_BYTES;
+   lphd.xlp_seg_size = seg_size;
    lphd.xlp_xlog_blcksz = 8192;
 
    fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
@@ -557,6 +557,97 @@ cleanup:
       close(fd);
    }
    return rc;
+}
+
+static int
+write_synthetic_wal_record(const char* path, const uint8_t* rec_buf, size_t rec_len)
+{
+   return write_synthetic_wal_record_seg_size(path, DEFAULT_WAL_SEGZ_BYTES, rec_buf, rec_len);
+}
+
+/* Read a WAL file holding one valid record, where only the segment size in the
+ * long page header differs. Returns 1 if the reader accepts it, 0 if it is
+ * rejected and -1 if the file could not be set up. */
+static int
+reader_accepts_segment_size(uint32_t seg_size)
+{
+   struct walfile* read_wf = NULL;
+   char* path = NULL;
+   struct partial_xlog_record* test_partial_record = NULL;
+   struct partial_xlog_record* saved_partial_record = partial_record;
+   uint8_t rec_buf[SIZE_OF_XLOG_RECORD + 6];
+   struct xlog_record* rec = NULL;
+   int accepted = -1;
+
+   memset(rec_buf, 0, sizeof(rec_buf));
+   rec = (struct xlog_record*)rec_buf;
+   rec->xl_tot_len = sizeof(rec_buf);
+   rec->xl_rmid = RM_XLOG_ID;
+   rec->xl_info = XLOG_NOOP;
+   rec_buf[SIZE_OF_XLOG_RECORD] = XLR_BLOCK_ID_DATA_SHORT;
+   rec_buf[SIZE_OF_XLOG_RECORD + 1] = 4;
+   memcpy(rec_buf + SIZE_OF_XLOG_RECORD + 2, "abcd", 4);
+   rec->xl_crc = pgmoneta_wal_store_compute_crc((const char*)rec_buf, rec->xl_tot_len);
+
+   path = create_synthetic_wal_path();
+   if (path == NULL || write_synthetic_wal_record_seg_size(path, seg_size, rec_buf, sizeof(rec_buf)))
+   {
+      goto cleanup;
+   }
+
+   test_partial_record = calloc(1, sizeof(struct partial_xlog_record));
+   if (test_partial_record == NULL)
+   {
+      goto cleanup;
+   }
+   partial_record = test_partial_record;
+
+   accepted = pgmoneta_read_walfile(0, path, &read_wf) == 0 ? 1 : 0;
+
+cleanup:
+   destroy_walfile(read_wf);
+   if (test_partial_record != NULL)
+   {
+      free(test_partial_record->xlog_record);
+      free(test_partial_record->data_buffer);
+      free(test_partial_record);
+   }
+   partial_record = saved_partial_record;
+   if (path != NULL)
+   {
+      unlink(path);
+      free(path);
+   }
+   return accepted;
+}
+
+MCTF_TEST(test_wal_reader_accepts_valid_segment_size)
+{
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(reader_accepts_segment_size(MINIMUM_WAL_SEGZ_BYTES), 1, cleanup, "1 MB segment size must be accepted");
+   MCTF_ASSERT_INT_EQ(reader_accepts_segment_size(DEFAULT_WAL_SEGZ_BYTES), 1, cleanup, "16 MB segment size must be accepted");
+   MCTF_ASSERT_INT_EQ(reader_accepts_segment_size(MAXIMUM_WAL_SEGZ_BYTES), 1, cleanup, "1 GB segment size must be accepted");
+
+cleanup:
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+/* PostgreSQL only allows a power of two between 1 MB and 1 GB */
+MCTF_TEST_NEGATIVE(test_wal_reader_rejects_invalid_segment_size)
+{
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(reader_accepts_segment_size(0), 0, cleanup, "segment size 0 must be rejected");
+   MCTF_ASSERT_INT_EQ(reader_accepts_segment_size(3 * 1024 * 1024), 0, cleanup, "3 MB segment size must be rejected");
+   MCTF_ASSERT_INT_EQ(reader_accepts_segment_size(8192), 0, cleanup, "8 KB segment size must be rejected");
+   MCTF_ASSERT_INT_EQ(reader_accepts_segment_size(512 * 1024), 0, cleanup, "512 KB segment size must be rejected");
+   MCTF_ASSERT_INT_EQ(reader_accepts_segment_size(2048U * 1024 * 1024), 0, cleanup, "2 GB segment size must be rejected");
+
+cleanup:
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
 }
 
 MCTF_TEST(test_wal_decode_valid_main_data)
