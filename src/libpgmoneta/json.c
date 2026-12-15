@@ -652,6 +652,7 @@ pgmoneta_json_parse_string(char* str, struct json** obj)
 {
    uint64_t idx = 0;
    uint64_t len = 0;
+   struct json* o = NULL;
 
    if (str == NULL)
    {
@@ -664,7 +665,26 @@ pgmoneta_json_parse_string(char* str, struct json** obj)
       return 1;
    }
 
-   return parse_string(str, len, &idx, obj);
+   if (parse_string(str, len, &idx, &o))
+   {
+      return 1;
+   }
+
+   /* Only whitespace may follow the closing bracket */
+   while (idx < len && isspace((unsigned char)str[idx]))
+   {
+      idx++;
+   }
+
+   if (idx != len)
+   {
+      pgmoneta_json_destroy(o);
+      return 1;
+   }
+
+   *obj = o;
+
+   return 0;
 }
 
 int
@@ -764,6 +784,7 @@ parse_string(char* str, uint64_t len, uint64_t* index, struct json** obj)
    uint64_t idx = *index;
    char ch = str[idx];
    char* key = NULL;
+   bool closed = false;
 
    if (ch == '{')
    {
@@ -799,6 +820,7 @@ parse_string(char* str, uint64_t len, uint64_t* index, struct json** obj)
          else if (str[idx] == '}')
          {
             idx++;
+            closed = true;
             break;
          }
          else if (!(str[idx] == '"' && o->type == JSONUnknown))
@@ -881,6 +903,7 @@ parse_string(char* str, uint64_t len, uint64_t* index, struct json** obj)
          else if (str[idx] == ']')
          {
             idx++;
+            closed = true;
             break;
          }
          else if (!(value_start(str[idx]) && o->type == JSONUnknown))
@@ -902,6 +925,12 @@ parse_string(char* str, uint64_t len, uint64_t* index, struct json** obj)
             goto error;
          }
       }
+   }
+
+   /* The input ended before the closing bracket */
+   if (!closed)
+   {
+      goto error;
    }
 
    *index = idx;
