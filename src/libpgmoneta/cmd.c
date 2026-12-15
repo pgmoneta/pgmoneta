@@ -244,10 +244,9 @@ cmd_parse(
 
          if (!option_matched)
          {
-            /* Found an unknown option, we'll stop parsing here */
+            /* Found an unknown option */
             warnx("Error: Unknown option %s\n", arg);
-            // valid = false;
-            break;
+            return -1;
          }
       }
       else
