@@ -47,6 +47,8 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
+#define MANAGEMENT_MAX_STRING_SIZE (512 * 1024 * 1024)
+
 static int read_uint8(char* prefix, SSL* ssl, int socket, uint8_t* i);
 static int read_string(char* prefix, SSL* ssl, int socket, char** str);
 static int write_uint8(char* prefix, SSL* ssl, int socket, uint8_t i);
@@ -1545,6 +1547,13 @@ pgmoneta_management_read_json(SSL* ssl, int socket, uint8_t* compression, uint8_
    size_t decoded_size = 0;
    size_t decrypted_size = 0;
 
+   if (json == NULL)
+   {
+      return 1;
+   }
+
+   *json = NULL;
+
    if (read_uint8("pgmoneta-cli", ssl, socket, &compress_method))
    {
       goto error;
@@ -1962,14 +1971,20 @@ read_string(char* prefix, SSL* ssl, int socket, char** str)
    size = pgmoneta_read_uint32(&buf4);
    if (size > 0)
    {
-      s = malloc(size + 1);
+      if (size > MANAGEMENT_MAX_STRING_SIZE)
+      {
+         pgmoneta_log_warn("%s: read_string: size %u exceeds maximum (%d)", prefix, size, MANAGEMENT_MAX_STRING_SIZE);
+         goto error;
+      }
+
+      s = malloc((size_t)size + 1);
 
       if (s == NULL)
       {
          goto error;
       }
 
-      memset(s, 0, size + 1);
+      memset(s, 0, (size_t)size + 1);
 
       if (read_complete(ssl, socket, s, size))
       {
