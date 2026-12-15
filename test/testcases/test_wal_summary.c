@@ -45,6 +45,8 @@
 #include <value.h>
 #include <wal.h>
 #include <walfile.h>
+#include <walfile/rm_database.h>
+#include <walfile/rmgr.h>
 #include <walfile/wal_reader.h>
 #include <walfile/wal_summary.h>
 #include <mctf.h>
@@ -611,6 +613,100 @@ cleanup:
    }
    pgmoneta_test_config_restore();
    pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pgmoneta_wal_summary_dbase_drop)
+{
+   block_ref_table* brt = NULL;
+   struct server* saved_server_config = server_config;
+   struct server srv = {0};
+   struct decoded_xlog_record record = {0};
+   unsigned char drop_buf[sizeof(struct xl_dbase_drop_rec) + 2 * sizeof(oid)] = {0};
+   struct xl_dbase_drop_rec* drop_rec = (struct xl_dbase_drop_rec*)drop_buf;
+   struct xl_dbase_create_wal_log_rec create_rec = {0};
+   struct rel_file_locator loc = {0};
+   block_number limit = InvalidBlockNumber;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_brt_create_empty(&brt), 0, cleanup, "failed to create empty BRT");
+
+   record.lsn = 0x1000;
+   record.header.xl_rmid = RM_DBASE_ID;
+   record.max_block_id = -1;
+
+   /* PostgreSQL 15+: XLOG_DBASE_DROP_V17 must record limit_block=0 for each tablespace */
+   srv.version = 17;
+   server_config = &srv;
+   drop_rec->db_id = 16384;
+   drop_rec->ntablespaces = 2;
+   drop_rec->tablespace_ids[0] = 1663;
+   drop_rec->tablespace_ids[1] = 1664;
+   record.header.xl_info = XLOG_DBASE_DROP_V17;
+   record.main_data = (char*)drop_buf;
+   record.main_data_len = sizeof(drop_buf);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_record_summary(&record, 0x1000, 0x2000, brt), 0,
+                      cleanup, "wal_record_summary failed for XLOG_DBASE_DROP_V17");
+
+   loc.dbOid = 16384;
+   loc.relNumber = 0;
+   loc.spcOid = 1663;
+   limit = InvalidBlockNumber;
+   MCTF_ASSERT_PTR_NONNULL(pgmoneta_brt_get_entry(brt, &loc, MAIN_FORKNUM, &limit),
+                           cleanup, "missing BRT entry for first tablespace in XLOG_DBASE_DROP_V17");
+   MCTF_ASSERT_INT_EQ(limit, 0, cleanup, "expected limit_block=0 for first tablespace");
+
+   loc.spcOid = 1664;
+   limit = InvalidBlockNumber;
+   MCTF_ASSERT_PTR_NONNULL(pgmoneta_brt_get_entry(brt, &loc, MAIN_FORKNUM, &limit),
+                           cleanup, "missing BRT entry for second tablespace in XLOG_DBASE_DROP_V17");
+   MCTF_ASSERT_INT_EQ(limit, 0, cleanup, "expected limit_block=0 for second tablespace");
+
+   /* PostgreSQL 15+: XLOG_DBASE_CREATE_WAL_LOG (0x10) must use create_wal_log_rec */
+   create_rec.db_id = 16385;
+   create_rec.tablespace_id = 1663;
+   record.header.xl_info = XLOG_DBASE_CREATE_WAL_LOG;
+   record.main_data = (char*)&create_rec;
+   record.main_data_len = sizeof(create_rec);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_record_summary(&record, 0x1000, 0x2000, brt), 0,
+                      cleanup, "wal_record_summary failed for XLOG_DBASE_CREATE_WAL_LOG");
+
+   loc.dbOid = 16385;
+   loc.spcOid = 1663;
+   loc.relNumber = 0;
+   limit = InvalidBlockNumber;
+   MCTF_ASSERT_PTR_NONNULL(pgmoneta_brt_get_entry(brt, &loc, MAIN_FORKNUM, &limit),
+                           cleanup, "missing BRT entry for XLOG_DBASE_CREATE_WAL_LOG");
+   MCTF_ASSERT_INT_EQ(limit, 0, cleanup, "expected limit_block=0 for XLOG_DBASE_CREATE_WAL_LOG");
+
+   /* PostgreSQL < 15: XLOG_DBASE_DROP (0x10) must use xl_dbase_drop_rec, not create_wal_log_rec */
+   srv.version = 14;
+   drop_rec->db_id = 16386;
+   drop_rec->ntablespaces = 1;
+   drop_rec->tablespace_ids[0] = 1665;
+   record.header.xl_info = XLOG_DBASE_DROP;
+   record.main_data = (char*)drop_buf;
+   record.main_data_len = sizeof(struct xl_dbase_drop_rec) + sizeof(oid);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_record_summary(&record, 0x1000, 0x2000, brt), 0,
+                      cleanup, "wal_record_summary failed for XLOG_DBASE_DROP");
+
+   loc.dbOid = 16386;
+   loc.spcOid = 1665;
+   loc.relNumber = 0;
+   limit = InvalidBlockNumber;
+   MCTF_ASSERT_PTR_NONNULL(pgmoneta_brt_get_entry(brt, &loc, MAIN_FORKNUM, &limit),
+                           cleanup, "missing BRT entry for XLOG_DBASE_DROP");
+   MCTF_ASSERT_INT_EQ(limit, 0, cleanup, "expected limit_block=0 for XLOG_DBASE_DROP");
+
+   loc.spcOid = 1;
+   MCTF_ASSERT(pgmoneta_brt_get_entry(brt, &loc, MAIN_FORKNUM, NULL) == NULL,
+               cleanup, "XLOG_DBASE_DROP must not misread ntablespaces as spcOid");
+
+cleanup:
+   server_config = saved_server_config;
+   pgmoneta_brt_destroy(brt);
    MCTF_FINISH();
 }
 
