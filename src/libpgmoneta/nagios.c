@@ -43,6 +43,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <ctype.h>
 
 static void nagios_page(SSL* client_ssl, int client_fd);
 static int send_nagios_response(SSL* client_ssl, int client_fd, char* data);
@@ -112,10 +113,47 @@ nagios_page(SSL* client_ssl, int client_fd)
          {
             continue;
          }
-
+         struct deque_iterator* attrs_iter = NULL;
+         if (pgmoneta_deque_iterator_create(attrs->attributes, &attrs_iter))
+         {
+            continue;
+         }
+         char* label = NULL;
+         label = pgmoneta_append(label, metric->name);
+         while (pgmoneta_deque_iterator_next(attrs_iter))
+         {
+            struct prometheus_attribute* attr = (struct prometheus_attribute*)attrs_iter->value->data;
+            if (attr == NULL || attr->key == NULL || attr->value == NULL)
+            {
+               continue;
+            }
+            if (!strcmp(attr->key, "endpoint"))
+            {
+               continue;
+            }
+            char* attr_val = NULL;
+            if (pgmoneta_copy_string(attr->value, &attr_val))
+            {
+               continue;
+            }
+            label = pgmoneta_append(label, "_");
+            label = pgmoneta_append(label, attr->key);
+            label = pgmoneta_append(label, "_");
+            for (char* c = attr_val; *c != '\0'; c++)
+            {
+               if (*c == '\'' || *c == '=' || *c == '|' || isspace((unsigned char)*c))
+               {
+                  *c = '_';
+               }
+            }
+            label = pgmoneta_append(label, attr_val);
+            free(attr_val);
+         }
+         pgmoneta_deque_iterator_destroy(attrs_iter);
          struct deque_iterator* val_iter = NULL;
          if (pgmoneta_deque_iterator_create(attrs->values, &val_iter))
          {
+            free(label);
             continue;
          }
 
@@ -131,11 +169,12 @@ nagios_page(SSL* client_ssl, int client_fd)
             {
                perf_data = pgmoneta_append(perf_data, " ");
             }
-            perf_data = pgmoneta_append(perf_data, metric->name);
+            perf_data = pgmoneta_append(perf_data, label);
             perf_data = pgmoneta_append(perf_data, "=");
             perf_data = pgmoneta_append(perf_data, val->value);
          }
          pgmoneta_deque_iterator_destroy(val_iter);
+         free(label);
       }
       pgmoneta_deque_iterator_destroy(def_iter);
    }

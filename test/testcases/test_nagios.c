@@ -70,8 +70,9 @@ MCTF_TEST(test_nagios_endpoint_reply)
 {
    struct main_configuration* config;
    int fd = -1;
-   char buf[512];
+   char buf[65536];
    ssize_t nbytes;
+   size_t total = 0;
    fd_set rfds;
    struct timeval tv;
 
@@ -97,12 +98,62 @@ MCTF_TEST(test_nagios_endpoint_reply)
    MCTF_ASSERT(nbytes > 0, cleanup, "no data received from nagios port");
    buf[nbytes] = '\0';
 
+   total = (size_t)nbytes;
+
+   while (strchr(buf, '\n') == NULL && total < sizeof(buf) - 1)
+   {
+      FD_ZERO(&rfds);
+      FD_SET(fd, &rfds);
+
+      tv.tv_sec = 5;
+      tv.tv_usec = 0;
+
+      MCTF_ASSERT(select(fd + 1, &rfds, NULL, NULL, &tv) > 0,
+                  cleanup, "timed out waiting for remaining Nagios response");
+
+      nbytes = read(fd, buf + total, sizeof(buf) - total - 1);
+
+      if (nbytes == 0)
+      {
+         break;
+      }
+
+      MCTF_ASSERT(nbytes > 0, cleanup, "failed to read remaining Nagios response");
+
+      total += (size_t)nbytes;
+      buf[total] = '\0';
+   }
+
+   MCTF_ASSERT(strchr(buf, '\n') != NULL, cleanup,
+               "incomplete Nagios response");
+
+   MCTF_ASSERT(strchr(buf, '\n') != NULL, cleanup,
+               "incomplete Nagios response");
+
    /* A chunk-size prefix looks like "2A\r\n..." — first byte is a hex digit */
    MCTF_ASSERT(!isxdigit((unsigned char)buf[0]) || buf[1] != '\r', cleanup,
                "response starts with an HTTP chunk-size prefix; expected plain text");
 
    MCTF_ASSERT(strncmp(buf, "PGMONETA OK", 11) == 0, cleanup,
                "expected response to start with 'PGMONETA OK', got: %.64s", buf);
+
+   MCTF_ASSERT(strstr(buf, "pgmoneta_state=1") != NULL,
+               cleanup, "metric without labels must keep its original name");
+
+   MCTF_ASSERT(strstr(buf, "pgmoneta_version_version_") != NULL,
+               cleanup, "metric label must be included");
+
+   MCTF_ASSERT(strstr(buf, "pgmoneta_active_backup_name_primary=") != NULL,
+               cleanup, "perfdata label must carry the server name");
+
+   MCTF_ASSERT(strstr(buf, "pgmoneta_active_backup=") == NULL,
+               cleanup, "perfdata must not contain the old unlabeled metric name");
+
+   MCTF_ASSERT(strstr(buf, "pgmoneta_retention_server_name_primary_parameter_days=") != NULL,
+               cleanup, "all Prometheus labels must be included in perfdata");
+
+   MCTF_ASSERT(strstr(buf, "_endpoint_") == NULL,
+               cleanup, "endpoint attribute must be excluded");
 
 cleanup:
    if (fd >= 0)
