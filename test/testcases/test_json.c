@@ -668,3 +668,78 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_json_parse_unterminated)
+{
+   struct json* obj = NULL;
+   char* unterminated[] = {
+      "{\"a\": 1",
+      "[1, 2",
+      "{\"a\": {\"b\": 1}",
+      "[{\"a\": 1}",
+      "[{",
+      "{\"a\": 1\n",
+      "[1, 2\n",
+      "{\"Files\": [{\"Path\": \"base/1\"}",
+      NULL};
+   char* complete[] = {
+      "{\"a\": 1}",
+      "[1, 2]",
+      "{\"a\": {\"b\": 1}}",
+      "[{}]",
+      "{\"a\": 1}\n",
+      "[1, 2] \r\n\t",
+      NULL};
+
+   pgmoneta_test_setup();
+
+   for (int i = 0; unterminated[i] != NULL; i++)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_json_parse_string(unterminated[i], &obj), 1, cleanup,
+                         "unterminated json must fail to parse");
+      MCTF_ASSERT_PTR_NULL(obj, cleanup, "no object for unterminated json");
+   }
+
+   for (int i = 0; complete[i] != NULL; i++)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_json_parse_string(complete[i], &obj), 0, cleanup,
+                         "complete json must parse");
+      MCTF_ASSERT_PTR_NONNULL(obj, cleanup, "object for complete json");
+      pgmoneta_json_destroy(obj);
+      obj = NULL;
+   }
+
+cleanup:
+   pgmoneta_json_destroy(obj);
+   obj = NULL;
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_json_parse_trailing_data)
+{
+   struct json* obj = NULL;
+   char* trailing[] = {
+      "{\"a\": 1}garbage",
+      "{\"a\": 1}{\"b\": 2}",
+      "{\"a\": 1}\n{\"b\":",
+      "{\"a\": 1}}",
+      "[1, 2]]",
+      "[1, 2], 3",
+      NULL};
+
+   pgmoneta_test_setup();
+
+   for (int i = 0; trailing[i] != NULL; i++)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_json_parse_string(trailing[i], &obj), 1, cleanup,
+                         "json followed by other data must fail to parse");
+      MCTF_ASSERT_PTR_NULL(obj, cleanup, "no object for json followed by other data");
+   }
+
+cleanup:
+   pgmoneta_json_destroy(obj);
+   obj = NULL;
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
