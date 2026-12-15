@@ -479,6 +479,85 @@ cleanup:
    MCTF_FINISH();
 }
 
+static int
+walinfo_lsn_filter_includes_checkpoint(char* path, char* opt, uint64_t lsn, bool* found)
+{
+   char args[64];
+   char* output = NULL;
+   int exit_code = 1;
+
+   pgmoneta_snprintf(args, sizeof(args), "%s %X/%X", opt, (uint32_t)(lsn >> 32), (uint32_t)lsn);
+   if (pgmoneta_walinfo_cli(path, args, &output, &exit_code) != 0 || exit_code != 0 || output == NULL)
+   {
+      free(output);
+      return 1;
+   }
+
+   *found = strstr(output, "CHECKPOINT_SHUTDOWN") != NULL;
+   free(output);
+   return 0;
+}
+
+MCTF_TEST(test_walinfo_cli_filter_lsn_range)
+{
+   char path[MAX_PATH];
+   struct walfile* wf = NULL;
+   struct walfile* read_wf = NULL;
+   struct decoded_xlog_record* rec = NULL;
+   uint64_t start = 0;
+   uint64_t end = 0;
+   bool found = false;
+
+   pgmoneta_test_setup();
+
+   PREPARE_AND_CREATE_WAL(path, wf);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_walfile(-1, path, &read_wf), 0, cleanup, "Failed to read back the mock WAL file");
+   MCTF_ASSERT(read_wf != NULL && read_wf->records != NULL, cleanup, "Mock WAL file has no records");
+   rec = (struct decoded_xlog_record*)pgmoneta_deque_peek(read_wf->records, NULL);
+   MCTF_ASSERT(rec != NULL, cleanup, "Mock WAL file has no first record");
+
+   /* The mock record fits in one page, so it ends at its start plus its length */
+   start = rec->lsn;
+   end = rec->lsn + rec->header.xl_tot_len;
+
+   /* -s at the record's own LSN includes it */
+   MCTF_ASSERT_INT_EQ(walinfo_lsn_filter_includes_checkpoint(path, "-s", start, &found), 0, cleanup, "walinfo -s failed");
+   MCTF_ASSERT(found, cleanup, "-s at the record start should include the record");
+
+   /* -s past the record's start excludes it */
+   MCTF_ASSERT_INT_EQ(walinfo_lsn_filter_includes_checkpoint(path, "-s", start + 1, &found), 0, cleanup, "walinfo -s failed");
+   MCTF_ASSERT(!found, cleanup, "-s after the record start should exclude the record");
+
+   /* -e at the record's end includes it */
+   MCTF_ASSERT_INT_EQ(walinfo_lsn_filter_includes_checkpoint(path, "-e", end, &found), 0, cleanup, "walinfo -e failed");
+   MCTF_ASSERT(found, cleanup, "-e at the record end should include the record");
+
+   /* -e inside the record excludes it, like pg_waldump */
+   MCTF_ASSERT_INT_EQ(walinfo_lsn_filter_includes_checkpoint(path, "-e", end - 1, &found), 0, cleanup, "walinfo -e failed");
+   MCTF_ASSERT(!found, cleanup, "-e inside the record should exclude the record");
+
+   /* -e at the record's start excludes it */
+   MCTF_ASSERT_INT_EQ(walinfo_lsn_filter_includes_checkpoint(path, "-e", start, &found), 0, cleanup, "walinfo -e failed");
+   MCTF_ASSERT(!found, cleanup, "-e at the record start should exclude the record");
+
+cleanup:
+   if (pgmoneta_exists(path))
+   {
+      unlink(path);
+   }
+   if (read_wf != NULL)
+   {
+      pgmoneta_destroy_walfile(read_wf);
+   }
+   if (wf != NULL)
+   {
+      pgmoneta_destroy_walfile(wf);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_walinfo_cli_usage_without_wal_argument)
 {
    char* output = NULL;
@@ -873,6 +952,42 @@ cleanup:
       pgmoneta_destroy_walfile(wf);
    }
 
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walinfo_record_end_lsn)
+{
+   struct decoded_xlog_record* rec = NULL;
+
+   pgmoneta_test_setup();
+
+   rec = calloc(1, sizeof(struct decoded_xlog_record));
+   MCTF_ASSERT(rec != NULL, cleanup, "Failed to allocate record");
+   rec->block_size = 8192;
+
+   /* Fits in one page */
+   rec->lsn = 0x0F000028;
+   rec->header.xl_tot_len = 30;
+   MCTF_ASSERT(pgmoneta_wal_record_end_lsn(rec) == 0x0F000046ULL, cleanup, "Record in one page");
+
+   /* Ends exactly at a page boundary: no page header is added */
+   rec->lsn = 0x0F043FE0;
+   rec->header.xl_tot_len = 32;
+   MCTF_ASSERT(pgmoneta_wal_record_end_lsn(rec) == 0x0F044000ULL, cleanup, "Record ending at a page boundary");
+
+   /* Crosses a page: the short page header is counted (pg_waldump: 0/F0431D8, 5269 bytes) */
+   rec->lsn = 0x0F0431D8;
+   rec->header.xl_tot_len = 5269;
+   MCTF_ASSERT(pgmoneta_wal_record_end_lsn(rec) == 0x0F044685ULL, cleanup, "Record crossing a page");
+
+   /* Crosses a segment: the long page header is counted */
+   rec->lsn = 0x0FFFFFC0;
+   rec->header.xl_tot_len = 100;
+   MCTF_ASSERT(pgmoneta_wal_record_end_lsn(rec) == 0x1000004CULL, cleanup, "Record crossing a segment");
+
+cleanup:
+   free(rec);
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
