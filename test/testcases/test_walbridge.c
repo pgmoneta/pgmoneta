@@ -2810,6 +2810,60 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_walbridge_clog_truncate_version_boundary)
+{
+   struct main_configuration* config = (struct main_configuration*)shmem;
+   struct decoded_xlog_record* rec = NULL;
+   int saved_version = 0;
+   char payload16[sizeof(int) + sizeof(transaction_id) + sizeof(oid)];
+   char payload17[sizeof(int64_t) + sizeof(transaction_id) + sizeof(oid)];
+   int pageno_v16 = 123456;
+   int64_t pageno_v17 = INT64_C(4295090752);
+   transaction_id oldest_xact = 555;
+   oid oldest_xact_db = 16384;
+   char* desc = NULL;
+
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "shared configuration unavailable");
+   server_config = &config->common.servers[0];
+   saved_version = server_config->version;
+
+   memcpy(payload16, &pageno_v16, sizeof(pageno_v16));
+   memcpy(payload16 + sizeof(pageno_v16), &oldest_xact, sizeof(oldest_xact));
+   memcpy(payload16 + sizeof(pageno_v16) + sizeof(oldest_xact), &oldest_xact_db, sizeof(oldest_xact_db));
+   rec = create_decoded_record(RM_CLOG_ID, CLOG_TRUNCATE, 0x1000, payload16, sizeof(payload16));
+   MCTF_ASSERT_PTR_NONNULL(rec, cleanup, "create PG16 CLOG truncate record failed");
+   server_config->version = 16;
+   desc = pgmoneta_wal_clog_desc(NULL, rec);
+   MCTF_ASSERT_PTR_NONNULL(desc, cleanup, "describe PG16 CLOG truncate record failed");
+   MCTF_ASSERT_INT_EQ(strcmp(desc, "page 123456; oldestXact 555"), 0, cleanup,
+                      "PG16 CLOG truncate must parse 4-byte pageno and oldestXact");
+   free(desc);
+   desc = NULL;
+   destroy_decoded_record(rec);
+   rec = NULL;
+
+   memcpy(payload17, &pageno_v17, sizeof(pageno_v17));
+   memcpy(payload17 + sizeof(pageno_v17), &oldest_xact, sizeof(oldest_xact));
+   memcpy(payload17 + sizeof(pageno_v17) + sizeof(oldest_xact), &oldest_xact_db, sizeof(oldest_xact_db));
+   rec = create_decoded_record(RM_CLOG_ID, CLOG_TRUNCATE, 0x1000, payload17, sizeof(payload17));
+   MCTF_ASSERT_PTR_NONNULL(rec, cleanup, "create PG17 CLOG truncate record failed");
+   server_config->version = 17;
+   desc = pgmoneta_wal_clog_desc(NULL, rec);
+   MCTF_ASSERT_PTR_NONNULL(desc, cleanup, "describe PG17 CLOG truncate record failed");
+   MCTF_ASSERT_INT_EQ(strcmp(desc, "page 4295090752; oldestXact 555"), 0, cleanup,
+                      "PG17 CLOG truncate must parse 8-byte pageno and oldestXact");
+
+cleanup:
+   free(desc);
+   destroy_decoded_record(rec);
+   if (config)
+   {
+      server_config->version = saved_version;
+      server_config = NULL;
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_walbridge_commit_ts_truncate_version_boundary)
 {
    struct main_configuration* config = (struct main_configuration*)shmem;
