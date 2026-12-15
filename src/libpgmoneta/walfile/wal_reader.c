@@ -2573,44 +2573,84 @@ static void
 summarize_dbase_record(struct decoded_xlog_record* record, block_ref_table* brt)
 {
    uint8_t info;
+   char* rec;
+   uint32_t rec_len;
+   struct rel_file_locator rlocator = {0};
+   bool is_v15_plus;
 
    info = XLOG_REC_GET_INFO(record) & ~XLR_INFO_MASK;
+   rec = XLOG_REC_GET_DATA(record);
+   rec_len = XLOG_REC_GET_DATA_LEN(record);
 
-   if (info == XLOG_DBASE_CREATE_FILE_COPY)
+   if (rec == NULL)
    {
-      struct xl_dbase_create_file_copy_rec* xlrec;
-      struct rel_file_locator rlocator;
-
-      xlrec = (struct xl_dbase_create_file_copy_rec*)XLOG_REC_GET_DATA(record);
-      rlocator.spcOid = xlrec->tablespace_id;
-      rlocator.dbOid = xlrec->db_id;
-      rlocator.relNumber = 0;
-      pgmoneta_brt_set_limit_block(brt, &rlocator, MAIN_FORKNUM, 0);
+      return;
    }
-   else if (info == XLOG_DBASE_CREATE_WAL_LOG)
-   {
-      struct xl_dbase_create_wal_log_rec* xlrec;
-      struct rel_file_locator rlocator;
 
-      xlrec = (struct xl_dbase_create_wal_log_rec*)XLOG_REC_GET_DATA(record);
-      rlocator.spcOid = xlrec->tablespace_id;
-      rlocator.dbOid = xlrec->db_id;
-      rlocator.relNumber = 0;
-      pgmoneta_brt_set_limit_block(brt, &rlocator, MAIN_FORKNUM, 0);
-   }
-   else if (info == XLOG_DBASE_DROP)
+   is_v15_plus = (server_config == NULL || server_config->version >= 15);
+
+   if ((!is_v15_plus && info == XLOG_DBASE_DROP) ||
+       (is_v15_plus && info == XLOG_DBASE_DROP_V17))
    {
       struct xl_dbase_drop_rec* xlrec;
-      struct rel_file_locator rlocator;
+      size_t hdr_size = offsetof(struct xl_dbase_drop_rec, tablespace_ids);
 
-      xlrec = (struct xl_dbase_drop_rec*)XLOG_REC_GET_DATA(record);
+      if (rec_len < hdr_size)
+      {
+         return;
+      }
+      xlrec = (struct xl_dbase_drop_rec*)rec;
       rlocator.dbOid = xlrec->db_id;
       rlocator.relNumber = 0;
-      for (int i = 0; i < xlrec->ntablespaces; ++i)
+      for (int i = 0; i < xlrec->ntablespaces &&
+                      hdr_size + ((size_t)i + 1) * sizeof(oid) <= rec_len;
+           ++i)
       {
          rlocator.spcOid = xlrec->tablespace_ids[i];
          pgmoneta_brt_set_limit_block(brt, &rlocator, MAIN_FORKNUM, 0);
       }
+   }
+   else if (is_v15_plus && info == XLOG_DBASE_CREATE_FILE_COPY)
+   {
+      struct xl_dbase_create_file_copy_rec* xlrec;
+
+      if (rec_len < sizeof(*xlrec))
+      {
+         return;
+      }
+      xlrec = (struct xl_dbase_create_file_copy_rec*)rec;
+      rlocator.spcOid = xlrec->tablespace_id;
+      rlocator.dbOid = xlrec->db_id;
+      rlocator.relNumber = 0;
+      pgmoneta_brt_set_limit_block(brt, &rlocator, MAIN_FORKNUM, 0);
+   }
+   else if (is_v15_plus && info == XLOG_DBASE_CREATE_WAL_LOG)
+   {
+      struct xl_dbase_create_wal_log_rec* xlrec;
+
+      if (rec_len < sizeof(*xlrec))
+      {
+         return;
+      }
+      xlrec = (struct xl_dbase_create_wal_log_rec*)rec;
+      rlocator.spcOid = xlrec->tablespace_id;
+      rlocator.dbOid = xlrec->db_id;
+      rlocator.relNumber = 0;
+      pgmoneta_brt_set_limit_block(brt, &rlocator, MAIN_FORKNUM, 0);
+   }
+   else if (!is_v15_plus && info == XLOG_DBASE_CREATE)
+   {
+      struct xl_dbase_create_rec* xlrec;
+
+      if (rec_len < sizeof(*xlrec))
+      {
+         return;
+      }
+      xlrec = (struct xl_dbase_create_rec*)rec;
+      rlocator.spcOid = xlrec->tablespace_id;
+      rlocator.dbOid = xlrec->db_id;
+      rlocator.relNumber = 0;
+      pgmoneta_brt_set_limit_block(brt, &rlocator, MAIN_FORKNUM, 0);
    }
 }
 
