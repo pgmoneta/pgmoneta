@@ -99,6 +99,8 @@ typedef int64_t timestamp_tz;
 #define SIZE_OF_XLOG_RECORD       (offsetof(struct xlog_record, xl_crc) + sizeof(pg_crc32c))
 
 #define DEFAULT_WAL_SEGZ_BYTES    (16 * 1024 * 1024)
+#define MINIMUM_WAL_SEGZ_BYTES    (1024 * 1024)
+#define MAXIMUM_WAL_SEGZ_BYTES    (1024 * 1024 * 1024)
 
 /* #define macros */
 #define MAXALIGN(x)              (((x) + (sizeof(void*) - 1)) & ~(sizeof(void*) - 1))

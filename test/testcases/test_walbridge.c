@@ -1770,6 +1770,34 @@ write_filler_craft(char* buf, uint32_t offset, uint32_t data_len, uint8_t fill)
    stamp_crc_craft(buf, offset, 8192);
 }
 
+/* Fill every page in [start, end) with its header and one filler record that
+ * ends at the page boundary. Returns the number of records written. */
+static int
+write_filler_pages_craft(char* buf, xlog_rec_ptr base, uint32_t start, uint32_t end, uint8_t fill)
+{
+   int count = 0;
+
+   for (uint32_t page = start; page < end; page += 8192)
+   {
+      write_page_header_craft(buf, page, WAL_MAGIC_V18, 0, base + page, 0);
+      write_filler_craft(buf, page + SIZE_OF_XLOG_SHORT_PHD,
+                         8192 - SIZE_OF_XLOG_SHORT_PHD - SIZE_OF_XLOG_RECORD, fill);
+      count++;
+   }
+
+   return count;
+}
+
+/* Write a page header without any records for every page in [start, end) */
+static void
+write_empty_pages_craft(char* buf, xlog_rec_ptr base, uint32_t start, uint32_t end)
+{
+   for (uint32_t page = start; page < end; page += 8192)
+   {
+      write_page_header_craft(buf, page, WAL_MAGIC_V18, 0, base + page, 0);
+   }
+}
+
 /* convenience: parse path, count non-partial decoded records */
 static int
 parse_craft_segment(const char* path, struct walfile** wf, int* count)
@@ -1844,10 +1872,14 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
    struct walfile* wf = NULL;
    struct deque_iterator* iter = NULL;
    uint64_t sysid = 0x0102030405060708ULL;
-   uint32_t seg_size = 32768;
+   uint32_t seg_size = MINIMUM_WAL_SEGZ_BYTES;
    uint32_t blcksz = 8192;
+   uint32_t last_page = seg_size - blcksz;
+   uint32_t tail = seg_size - 64; /* where the boundary record starts */
    uint8_t expect[94];
    int count = 0;
+   int filler_pages_a = 0;
+   int filler_pages_b = 0;
    int found_recon = 0;
    int i = 0;
 
@@ -1866,40 +1898,41 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
       expect[i] = (uint8_t)i;
    }
 
-   /* ---------------- craft segment A (logSegNo 1, base LSN 32768) ----- */
+   /* ---------------- craft segment A (logSegNo 1, base LSN 1 MB) ------ */
    buf = calloc(1, seg_size);
    MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
 
-   write_long_header_craft(buf, XLP_LONG_HEADER, 32768, 0, sysid, seg_size, blcksz);
-   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 40960, 0);
-   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 57344, 0);
+   write_long_header_craft(buf, XLP_LONG_HEADER, seg_size, 0, sysid, seg_size, blcksz);
+   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, seg_size + 8192, 0);
 
-   /* fillers exactly fill pages 0-2 and land on page 3. NOTE: a record that
+   /* fillers exactly fill every page up to the last one. NOTE: a record that
     * overflows a page continues AFTER that page's short header, so the next
     * record starts 24 bytes past the overflow point. */
    write_filler_craft(buf, 40, 8128, 0x41);   /* fills page 0, ends at LSN 8192       */
    write_filler_craft(buf, 8216, 8168, 0x42); /* overflows p1, ends at LSN 16432      */
    /* the record above spills 24 bytes onto page 2, which it overwrote */
-   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 49152, 24);
+   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, seg_size + 16384, 24);
    write_filler_craft(buf, 16432, 8120, 0x43); /* fills page 2, ends at LSN 24576      */
-   write_filler_craft(buf, 24600, 8080, 0x44); /* ends at LSN 32704                    */
+   filler_pages_a = write_filler_pages_craft(buf, seg_size, 24576, last_page, 0x44);
+   write_page_header_craft(buf, last_page, WAL_MAGIC_V18, 0, seg_size + last_page, 0);
+   write_filler_craft(buf, last_page + 24, 8080, 0x45); /* ends where the boundary record starts */
 
-   /* boundary record: header at LSN 32704, 96 body bytes that span
-    * [32728, 32824): only the first 40 bytes fit in A (up to LSN 32768),
-    * the remaining 56 continue in segment B */
-   write_record_header_craft(buf, 32704, SIZE_OF_XLOG_RECORD + 96);
-   ((uint8_t*)buf)[32704 + SIZE_OF_XLOG_RECORD] = (uint8_t)XLR_BLOCK_ID_DATA_SHORT;
-   buf[32704 + SIZE_OF_XLOG_RECORD + 1] = 94;
+   /* boundary record: header 64 bytes before the segment end, 96 body bytes
+    * of which only the first 40 fit in A; the remaining 56 continue in
+    * segment B */
+   write_record_header_craft(buf, tail, SIZE_OF_XLOG_RECORD + 96);
+   ((uint8_t*)buf)[tail + SIZE_OF_XLOG_RECORD] = (uint8_t)XLR_BLOCK_ID_DATA_SHORT;
+   buf[tail + SIZE_OF_XLOG_RECORD + 1] = 94;
    for (i = 0; i < 38; i++)
    {
-      buf[32704 + SIZE_OF_XLOG_RECORD + 2 + i] = (uint8_t)i;
+      buf[tail + SIZE_OF_XLOG_RECORD + 2 + i] = (uint8_t)i;
    }
    {
       uint8_t body[96];
       body[0] = (uint8_t)XLR_BLOCK_ID_DATA_SHORT;
       body[1] = 94;
       memcpy(body + 2, expect, 94);
-      stamp_crc_split_craft(buf, 32704, body, sizeof(body));
+      stamp_crc_split_craft(buf, tail, body, sizeof(body));
    }
 
    fd = fopen(seg_a, "wb");
@@ -1910,15 +1943,14 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
    free(buf);
    buf = NULL;
 
-   /* ---------------- craft segment B (logSegNo 2, base LSN 65536) ----- */
+   /* ---------------- craft segment B (logSegNo 2, base LSN 2 MB) ------ */
    buf = calloc(1, seg_size);
    MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
 
    /* first page carries the 56-byte continuation of the record started in A */
-   write_long_header_craft(buf, XLP_LONG_HEADER | XLP_FIRST_IS_CONTRECORD, 65536, 56,
+   write_long_header_craft(buf, XLP_LONG_HEADER | XLP_FIRST_IS_CONTRECORD, 2 * seg_size, 56,
                            sysid, seg_size, blcksz);
-   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 73728, 0);
-   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 90112, 0);
+   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 2 * seg_size + 8192, 0);
 
    /* continuation = payload[38..93] that crossed out of A */
    for (i = 0; i < 56; i++)
@@ -1929,9 +1961,10 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
    write_filler_craft(buf, 96, 8072, 0x51);   /* fills page 0, ends at LSN 8192       */
    write_filler_craft(buf, 8216, 8168, 0x52); /* overflows p1, ends at LSN 16432      */
    /* the record above spills 24 bytes onto page 2, which it overwrote */
-   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 81920, 24);
+   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 2 * seg_size + 16384, 24);
    write_filler_craft(buf, 16432, 8120, 0x53); /* fills page 2, ends at LSN 24576      */
-   write_filler_craft(buf, 24600, 8144, 0x54); /* fills page 3, ends at LSN 32768 (EOF) */
+   /* fills every remaining page up to EOF */
+   filler_pages_b = write_filler_pages_craft(buf, 2 * seg_size, 24576, seg_size, 0x54);
 
    fd = fopen(seg_b, "wb");
    MCTF_ASSERT_PTR_NONNULL(fd, cleanup, "open seg_b failed");
@@ -1945,10 +1978,8 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
    buf = calloc(1, seg_size);
    MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
 
-   write_long_header_craft(buf, XLP_LONG_HEADER, 163840, 0, sysid, seg_size, blcksz);
-   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 172032, 0);
-   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, 0, 180224, 0);
-   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 188416, 0);
+   write_long_header_craft(buf, XLP_LONG_HEADER, 5 * seg_size, 0, sysid, seg_size, blcksz);
+   write_empty_pages_craft(buf, 5 * seg_size, blcksz, seg_size);
 
    fd = fopen(seg_c, "wb");
    MCTF_ASSERT_PTR_NONNULL(fd, cleanup, "open seg_c failed");
@@ -1958,16 +1989,16 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
    free(buf);
    buf = NULL;
 
-   /* ---- parse A: 4 complete fillers + saved cross-EOF tail ----------- */
+   /* ---- parse A: complete fillers + saved cross-EOF tail ------------- */
    MCTF_ASSERT_INT_EQ(parse_craft_segment(seg_a, &wf, &count), 0, cleanup, "could not parse seg_a");
-   MCTF_ASSERT_INT_EQ(count, 4, cleanup, "seg_a must yield 4 complete records");
+   MCTF_ASSERT_INT_EQ(count, 4 + filler_pages_a, cleanup, "seg_a must yield every filler record");
    MCTF_ASSERT_PTR_NONNULL(partial_record, cleanup, "partial_record must exist after a cross-EOF tail");
    MCTF_ASSERT_INT_EQ((int)partial_record->xlog_record_bytes_read, (int)SIZE_OF_XLOG_RECORD,
                       cleanup, "partial must have saved the full header");
    MCTF_ASSERT_INT_EQ((int)partial_record->data_buffer_bytes_read, 40,
                       cleanup, "partial must have saved 40 body bytes from seg_a");
    MCTF_ASSERT_INT_EQ((int)partial_record->from_seg, 1, cleanup, "partial must be tagged with seg 1");
-   MCTF_ASSERT_INT_EQ((int)partial_record->lsn, 32704 + 32768, cleanup, "partial lsn must be true record start");
+   MCTF_ASSERT_INT_EQ((int)partial_record->lsn, (int)(seg_size + tail), cleanup, "partial lsn must be true record start");
    if (wf)
    {
       pgmoneta_destroy_walfile(wf);
@@ -1976,7 +2007,7 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
 
    /* ---- parse B (immediate successor): reassemble the A record -------- */
    MCTF_ASSERT_INT_EQ(parse_craft_segment(seg_b, &wf, &count), 0, cleanup, "could not parse seg_b");
-   MCTF_ASSERT_INT_EQ(count, 5, cleanup, "seg_b must yield the reassembled record + 4 fillers");
+   MCTF_ASSERT_INT_EQ(count, 4 + filler_pages_b, cleanup, "seg_b must yield the reassembled record + every filler");
 
    MCTF_ASSERT_INT_EQ(pgmoneta_deque_iterator_create(wf->records, &iter), 0, cleanup, "iterator create failed");
    while (pgmoneta_deque_iterator_next(iter))
@@ -1986,7 +2017,7 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
       {
          continue;
       }
-      if (rec->lsn == 32704 + 32768)
+      if (rec->lsn == seg_size + tail)
       {
          MCTF_ASSERT_INT_EQ((int)rec->header.xl_tot_len, (int)(SIZE_OF_XLOG_RECORD + 96),
                             cleanup, "reassembled record tot_len mismatch");
@@ -2013,7 +2044,7 @@ MCTF_TEST(test_walbridge_reader_cross_segment)
 
    /* ---- re-parse A: re-saves a partial, tags it with seg 1 ------------ */
    MCTF_ASSERT_INT_EQ(parse_craft_segment(seg_a, &wf, &count), 0, cleanup, "could not re-parse seg_a");
-   MCTF_ASSERT_INT_EQ(count, 4, cleanup, "seg_a re-parse must yield 4 complete records");
+   MCTF_ASSERT_INT_EQ(count, 4 + filler_pages_a, cleanup, "seg_a re-parse must yield every filler record");
    MCTF_ASSERT_INT_EQ((int)partial_record->from_seg, 1, cleanup, "re-parse must re-tag partial with seg 1");
 
    /* ---- parse C: unrelated segment must discard the stale partial ---- */
@@ -2097,12 +2128,15 @@ MCTF_TEST(test_walbridge_reader_cross_segment_long)
    struct walfile* wf = NULL;
    struct deque_iterator* iter = NULL;
    uint64_t sysid = 0x0102030405060708ULL;
-   uint32_t seg_size = 32768;
+   uint32_t seg_size = MINIMUM_WAL_SEGZ_BYTES;
    uint32_t blcksz = 8192;
+   uint32_t last_page = seg_size - blcksz;
+   uint32_t tail = seg_size - 64; /* where the boundary record starts */
    uint32_t payload_len = 9000;
    uint32_t data_len = 5 + payload_len;
    uint8_t* expect = NULL;
    int count = 0;
+   int filler_pages = 0;
    int found_recon = 0;
    int found_next = 0;
    uint32_t i = 0;
@@ -2122,34 +2156,36 @@ MCTF_TEST(test_walbridge_reader_cross_segment_long)
       expect[i] = (uint8_t)(i * 7);
    }
 
-   /* ---------------- segment A (logSegNo 1, base LSN 32768) ----------- */
+   /* ---------------- segment A (logSegNo 1, base LSN 1 MB) ------------ */
    buf = calloc(1, seg_size);
    MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
 
-   write_long_header_craft(buf, XLP_LONG_HEADER, 32768, 0, sysid, seg_size, blcksz);
-   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 40960, 0);
-   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 57344, 0);
+   write_long_header_craft(buf, XLP_LONG_HEADER, seg_size, 0, sysid, seg_size, blcksz);
+   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, seg_size + 8192, 0);
 
    write_filler_craft(buf, 40, 8128, 0x41);
    write_filler_craft(buf, 8216, 8168, 0x42);
    /* the record above spills 24 bytes onto page 2, which it overwrote */
-   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 49152, 24);
+   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, seg_size + 16384, 24);
    write_filler_craft(buf, 16432, 8120, 0x43);
-   write_filler_craft(buf, 24600, 8080, 0x44);
+   filler_pages = write_filler_pages_craft(buf, seg_size, 24576, last_page, 0x44);
+   write_page_header_craft(buf, last_page, WAL_MAGIC_V18, 0, seg_size + last_page, 0);
+   write_filler_craft(buf, last_page + 24, 8080, 0x45);
 
-   /* boundary record: header at LSN 32704, a 9005-byte body of which only the
-    * first 40 bytes ([DataLong][u32 len][35 payload bytes]) fit in A */
-   write_record_header_craft(buf, 32704, SIZE_OF_XLOG_RECORD + data_len);
-   ((uint8_t*)buf)[32704 + SIZE_OF_XLOG_RECORD] = (uint8_t)XLR_BLOCK_ID_DATA_LONG;
-   memcpy(buf + 32704 + SIZE_OF_XLOG_RECORD + 1, &payload_len, sizeof(uint32_t));
-   memcpy(buf + 32704 + SIZE_OF_XLOG_RECORD + 5, expect, 35);
+   /* boundary record: header 64 bytes before the segment end, a 9005-byte
+    * body of which only the first 40 bytes ([DataLong][u32 len][35 payload
+    * bytes]) fit in A */
+   write_record_header_craft(buf, tail, SIZE_OF_XLOG_RECORD + data_len);
+   ((uint8_t*)buf)[tail + SIZE_OF_XLOG_RECORD] = (uint8_t)XLR_BLOCK_ID_DATA_LONG;
+   memcpy(buf + tail + SIZE_OF_XLOG_RECORD + 1, &payload_len, sizeof(uint32_t));
+   memcpy(buf + tail + SIZE_OF_XLOG_RECORD + 5, expect, 35);
    {
       uint8_t* body = malloc(data_len);
       MCTF_ASSERT_PTR_NONNULL(body, cleanup, "alloc body failed");
       body[0] = (uint8_t)XLR_BLOCK_ID_DATA_LONG;
       memcpy(body + 1, &payload_len, sizeof(uint32_t));
       memcpy(body + 5, expect, payload_len);
-      stamp_crc_split_craft(buf, 32704, body, data_len);
+      stamp_crc_split_craft(buf, tail, body, data_len);
       free(body);
    }
 
@@ -2161,17 +2197,16 @@ MCTF_TEST(test_walbridge_reader_cross_segment_long)
    free(buf);
    buf = NULL;
 
-   /* ---------------- segment B (logSegNo 2, base LSN 65536) ----------- */
+   /* ---------------- segment B (logSegNo 2, base LSN 2 MB) ------------ */
    /* the remaining 8965 body bytes span page 0 (8152 bytes after the long
     * header) and page 1 (813 bytes after its short header) */
    buf = calloc(1, seg_size);
    MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
 
-   write_long_header_craft(buf, XLP_LONG_HEADER | XLP_FIRST_IS_CONTRECORD, 65536, data_len - 40,
+   write_long_header_craft(buf, XLP_LONG_HEADER | XLP_FIRST_IS_CONTRECORD, 2 * seg_size, data_len - 40,
                            sysid, seg_size, blcksz);
-   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 73728, data_len - 40 - 8152);
-   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, 0, 81920, 0);
-   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 90112, 0);
+   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 2 * seg_size + 8192, data_len - 40 - 8152);
+   write_empty_pages_craft(buf, 2 * seg_size, 16384, seg_size);
 
    memcpy(buf + 40, expect + 35, 8152);
    memcpy(buf + 8192 + 24, expect + 35 + 8152, payload_len - 35 - 8152);
@@ -2187,9 +2222,9 @@ MCTF_TEST(test_walbridge_reader_cross_segment_long)
    free(buf);
    buf = NULL;
 
-   /* ---- parse A: 4 complete fillers + the saved start of the record ---- */
+   /* ---- parse A: complete fillers + the saved start of the record ------ */
    MCTF_ASSERT_INT_EQ(parse_craft_segment(seg_a, &wf, &count), 0, cleanup, "could not parse seg_a");
-   MCTF_ASSERT_INT_EQ(count, 4, cleanup, "seg_a must yield 4 complete records");
+   MCTF_ASSERT_INT_EQ(count, 4 + filler_pages, cleanup, "seg_a must yield every filler record");
    MCTF_ASSERT_INT_EQ((int)partial_record->data_buffer_bytes_read, 40,
                       cleanup, "partial must have saved 40 body bytes from seg_a");
    if (wf)
@@ -2210,7 +2245,7 @@ MCTF_TEST(test_walbridge_reader_cross_segment_long)
       {
          continue;
       }
-      if (rec->lsn == 32704 + 32768)
+      if (rec->lsn == seg_size + tail)
       {
          MCTF_ASSERT_INT_EQ((int)rec->main_data_len, (int)payload_len, cleanup, "reassembled main data len mismatch");
          MCTF_ASSERT_PTR_NONNULL(rec->main_data, cleanup, "reassembled main data must be present");
@@ -2218,7 +2253,7 @@ MCTF_TEST(test_walbridge_reader_cross_segment_long)
                             "reassembled main data must be the A tail followed by both pages of B");
          found_recon = 1;
       }
-      else if (rec->lsn == 65536 + 9032)
+      else if (rec->lsn == 2 * seg_size + 9032)
       {
          found_next = 1;
       }
@@ -2260,7 +2295,7 @@ MCTF_TEST(test_walbridge_reader_rejects_bad_data_length)
    FILE* fd = NULL;
    struct walfile* wf = NULL;
    uint64_t sysid = 0x0102030405060708ULL;
-   uint32_t seg_size = 32768;
+   uint32_t seg_size = MINIMUM_WAL_SEGZ_BYTES;
    uint32_t blcksz = 8192;
    uint32_t claimed_len = 4096;
    int count = 0;
@@ -2274,10 +2309,8 @@ MCTF_TEST(test_walbridge_reader_rejects_bad_data_length)
    buf = calloc(1, seg_size);
    MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
 
-   write_long_header_craft(buf, XLP_LONG_HEADER, 32768, 0, sysid, seg_size, blcksz);
-   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 40960, 0);
-   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, 0, 49152, 0);
-   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 57344, 0);
+   write_long_header_craft(buf, XLP_LONG_HEADER, seg_size, 0, sysid, seg_size, blcksz);
+   write_empty_pages_craft(buf, seg_size, blcksz, seg_size);
 
    /* [DataLong][u32 len] claims 4096 bytes of main data, but the record
     * carries only 16 */
@@ -2326,7 +2359,7 @@ MCTF_TEST_NEGATIVE(test_walbridge_reader_crc_mismatch)
    FILE* fd = NULL;
    struct walfile* wf = NULL;
    uint64_t sysid = 0x0102030405060708ULL;
-   uint32_t seg_size = 32768;
+   uint32_t seg_size = MINIMUM_WAL_SEGZ_BYTES;
    uint32_t blcksz = 8192;
    int count = 0;
 
@@ -2341,10 +2374,8 @@ MCTF_TEST_NEGATIVE(test_walbridge_reader_crc_mismatch)
    buf = calloc(1, seg_size);
    MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
 
-   write_long_header_craft(buf, XLP_LONG_HEADER, 32768, 0, sysid, seg_size, blcksz);
-   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 40960, 0);
-   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, 0, 49152, 0);
-   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 57344, 0);
+   write_long_header_craft(buf, XLP_LONG_HEADER, seg_size, 0, sysid, seg_size, blcksz);
+   write_empty_pages_craft(buf, seg_size, blcksz, seg_size);
 
    /* two valid records, then damage one payload byte of the second */
    write_filler_craft(buf, 40, 64, 0x41);
@@ -2409,7 +2440,7 @@ MCTF_TEST_NEGATIVE(test_walbridge_reader_rejects_zero_block_size)
    FILE* fd = NULL;
    struct walfile* wf = NULL;
    uint64_t sysid = 0x0102030405060708ULL;
-   uint32_t seg_size = 32768;
+   uint32_t seg_size = MINIMUM_WAL_SEGZ_BYTES;
    int count = 0;
 
    pgmoneta_snprintf(base, sizeof(base), "%s",
@@ -2425,7 +2456,7 @@ MCTF_TEST_NEGATIVE(test_walbridge_reader_rejects_zero_block_size)
    MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
 
    /* Valid WAL magic and segment size, but an invalid zero block size. */
-   write_long_header_craft(buf, XLP_LONG_HEADER, 32768, 0,
+   write_long_header_craft(buf, XLP_LONG_HEADER, seg_size, 0,
                            sysid, seg_size, 0);
 
    fd = fopen(seg, "wb");
@@ -2514,7 +2545,7 @@ cleanup:
 MCTF_TEST_NEGATIVE(test_walbridge_reader_rejects_non_power_of_two_block_size)
 {
    MCTF_ASSERT(reader_rejects_invalid_wal_header(
-                  "/tmp/walbridge_test_non_power_block", 32768, 6000),
+                  "/tmp/walbridge_test_non_power_block", MINIMUM_WAL_SEGZ_BYTES, 6000),
                cleanup, "WAL with non-power-of-two block size must be rejected");
 
 cleanup:
@@ -5835,7 +5866,7 @@ cleanup:
  * the exact suffix by rebuilding from retained raw WAL. */
 MCTF_TEST(test_walbridge_sender_raw_archive_lifecycle)
 {
-   const uint32_t seg_size = 32768;
+   const uint32_t seg_size = MINIMUM_WAL_SEGZ_BYTES;
    const int port = 19556;
    char base[PATH_MAX];
    char raw_parent[PATH_MAX];
@@ -6035,7 +6066,7 @@ cleanup:
 }
 
 /* Shared topology for the live-tail sender tests: a downstream archive holding
- * a complete 32 KiB segment 0, an upstream PostgreSQL 18 live segment 1 (three
+ * a complete segment 0, an upstream PostgreSQL 18 live segment 1 (three
  * records), and the byte-exact expected stream (archived bytes + translated
  * live tail). wb_lt_setup() builds it and wb_lt_teardown() cleans it up. */
 struct wb_live_tail;
@@ -6081,7 +6112,7 @@ wb_lt_setup(struct wb_live_tail* t, const char* base, int port)
    uint8_t prune[2] = {0x01, 0x07};
    int wal_level = 2;
    uint64_t sysid = 123456789;
-   uint32_t seg_size = 32768;
+   uint32_t seg_size = MINIMUM_WAL_SEGZ_BYTES;
    uint32_t blksz = 8192;
    FILE* uf = NULL;
 
