@@ -48,6 +48,7 @@ static void do_relink(struct worker_common* wc);
 static int repoint(char* deleted, char* next, char* dir);
 static void do_comparefiles(struct worker_common* wc);
 static char* trim_suffix(char* str);
+static int link_dispatch_task(struct workers* workers, void (*function)(struct worker_common*), struct worker_input* wi, bool* stop);
 
 int
 pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* changed, struct art* added, struct workers* workers, bool skip_restore_last)
@@ -90,6 +91,7 @@ pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* c
          else
          {
             struct worker_input* wi = NULL;
+            bool stop = false;
             from_file = pgmoneta_remove_prefix(from_entry, base_from);
             from_file_trimmed = trim_suffix(from_file);
             if (from_file == NULL || from_file_trimmed == NULL)
@@ -117,16 +119,21 @@ pgmoneta_link_manifest(char* base_from, char* base_to, char* from, struct art* c
                   goto error;
                }
 
-               if (workers != NULL)
+               if (link_dispatch_task(workers, do_link, wi, &stop))
                {
-                  if (pgmoneta_workers_outcome_ok(workers))
-                  {
-                     pgmoneta_workers_add(workers, do_link, (struct worker_common*)wi);
-                  }
+                  goto error;
                }
-               else
+               if (stop)
                {
-                  do_link((struct worker_common*)wi);
+                  free(from_entry);
+                  free(from_file_trimmed);
+                  free(from_file);
+                  free(to_entry);
+                  from_entry = NULL;
+                  to_entry = NULL;
+                  from_file = NULL;
+                  from_file_trimmed = NULL;
+                  break;
                }
             }
          }
@@ -243,38 +250,49 @@ pgmoneta_relink(char* from, char* to, struct workers* workers)
 #ifdef DEBUG
             pgmoneta_log_trace("FILETRACKER | %s | %s | %s | %s |", from_entry, to_entry, "Dir ", "Dir ");
 #endif
-            pgmoneta_relink(from_entry, to_entry, workers);
+            if (pgmoneta_relink(from_entry, to_entry, workers))
+            {
+               goto error;
+            }
          }
          else
          {
             struct worker_input* wi = NULL;
             char* link = NULL;
+            bool stop = false;
 
             link = pgmoneta_get_symlink(from_entry);
             if (pgmoneta_is_symlink(from_entry) && pgmoneta_is_directory(link))
             {
-               pgmoneta_relink(from_entry, to_entry, workers);
+               free(link);
+               link = NULL;
+               if (pgmoneta_relink(from_entry, to_entry, workers))
+               {
+                  goto error;
+               }
             }
             else
             {
+               free(link);
+               link = NULL;
                if (pgmoneta_create_worker_input(NULL, from_entry, to_entry, 0, workers, &wi))
                {
                   goto error;
                }
 
-               if (workers != NULL)
+               if (link_dispatch_task(workers, do_relink, wi, &stop))
                {
-                  if (pgmoneta_workers_outcome_ok(workers))
-                  {
-                     pgmoneta_workers_add(workers, do_relink, (struct worker_common*)wi);
-                  }
+                  goto error;
                }
-               else
+               if (stop)
                {
-                  do_relink((struct worker_common*)wi);
+                  free(from_entry);
+                  free(to_entry);
+                  from_entry = NULL;
+                  to_entry = NULL;
+                  break;
                }
             }
-            free(link);
          }
       }
 
@@ -428,27 +446,32 @@ pgmoneta_link_comparefiles(char* from, char* to, struct workers* workers)
       {
          if (S_ISDIR(statbuf.st_mode))
          {
-            pgmoneta_link_comparefiles(from_entry, to_entry, workers);
+            if (pgmoneta_link_comparefiles(from_entry, to_entry, workers))
+            {
+               goto error;
+            }
          }
          else
          {
             struct worker_input* wi = NULL;
+            bool stop = false;
 
             if (pgmoneta_create_worker_input(NULL, from_entry, to_entry, 0, workers, &wi))
             {
                goto error;
             }
 
-            if (workers != NULL)
+            if (link_dispatch_task(workers, do_comparefiles, wi, &stop))
             {
-               if (pgmoneta_workers_outcome_ok(workers))
-               {
-                  pgmoneta_workers_add(workers, do_comparefiles, (struct worker_common*)wi);
-               }
+               goto error;
             }
-            else
+            if (stop)
             {
-               do_comparefiles((struct worker_common*)wi);
+               free(from_entry);
+               free(to_entry);
+               from_entry = NULL;
+               to_entry = NULL;
+               break;
             }
          }
       }
@@ -540,6 +563,34 @@ trim_suffix(char* str)
    free(suffix);
 
    return res;
+}
+
+static int
+link_dispatch_task(struct workers* workers, void (*function)(struct worker_common*), struct worker_input* wi, bool* stop)
+{
+   *stop = false;
+
+   if (workers == NULL)
+   {
+      function((struct worker_common*)wi);
+      return 0;
+   }
+
+   if (!pgmoneta_workers_outcome_ok(workers))
+   {
+      *stop = true;
+      free(wi);
+      return 0;
+   }
+
+   if (pgmoneta_workers_add(workers, function, (struct worker_common*)wi))
+   {
+      pgmoneta_log_error("Link: failed to enqueue worker task");
+      free(wi);
+      return 1;
+   }
+
+   return 0;
 }
 
 int

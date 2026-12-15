@@ -152,7 +152,11 @@ link_execute(char* name __attribute__((unused)), struct art* nodes)
 
          if (number_of_workers > 0)
          {
-            pgmoneta_workers_initialize(number_of_workers, &workers);
+            if (pgmoneta_workers_initialize(number_of_workers, &workers))
+            {
+               pgmoneta_log_warn("Link: failed to initialize %d workers, running sequentially", number_of_workers);
+               workers = NULL;
+            }
          }
 
          from = pgmoneta_get_server_backup_identifier(server, label);
@@ -186,6 +190,7 @@ link_execute(char* name __attribute__((unused)), struct art* nodes)
             goto error;
          }
          pgmoneta_workers_destroy(workers);
+         workers = NULL;
 
 #ifdef HAVE_FREEBSD
          clock_gettime(CLOCK_MONOTONIC_FAST, &end_t);
@@ -235,7 +240,12 @@ link_execute(char* name __attribute__((unused)), struct art* nodes)
 
 error:
 
-   pgmoneta_workers_destroy(workers);
+   if (workers != NULL)
+   {
+      pgmoneta_workers_wait(workers);
+      pgmoneta_workers_destroy(workers);
+      workers = NULL;
+   }
 
    for (int i = 0; i < number_of_backups; i++)
    {
