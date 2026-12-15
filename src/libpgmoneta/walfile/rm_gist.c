@@ -36,7 +36,12 @@
 struct gist_xlog_delete*
 create_gist_xlog_delete(void)
 {
-   struct gist_xlog_delete* wrapper = malloc(sizeof(struct gist_xlog_delete));
+   struct gist_xlog_delete* wrapper = calloc(1, sizeof(struct gist_xlog_delete));
+
+   if (wrapper == NULL)
+   {
+      return NULL;
+   }
 
    if (server_config->version >= 16)
    {
@@ -59,7 +64,7 @@ pgmoneta_wal_parse_gist_xlog_delete_v15(struct gist_xlog_delete* wrapper, void* 
    char* ptr = (char*)rec;
    memcpy(&wrapper->data.v15.latestRemovedXid, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v15.ntodelete, ptr, sizeof(uint32_t));
+   memcpy(&wrapper->data.v15.ntodelete, ptr, sizeof(uint16_t));
 }
 
 // Parsing function for version 16
@@ -69,8 +74,8 @@ pgmoneta_wal_parse_gist_xlog_delete_v16(struct gist_xlog_delete* wrapper, void* 
    char* ptr = (char*)rec;
    memcpy(&wrapper->data.v16.snapshotConflictHorizon, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
-   memcpy(&wrapper->data.v16.ntodelete, ptr, sizeof(uint32_t));
-   ptr += sizeof(uint8_t);
+   memcpy(&wrapper->data.v16.ntodelete, ptr, sizeof(uint16_t));
+   ptr += sizeof(uint16_t);
 }
 
 // Formatting function for version 15
@@ -95,7 +100,12 @@ pgmoneta_wal_format_gist_xlog_delete_v16(struct gist_xlog_delete* wrapper, char*
 struct gist_xlog_page_reuse*
 create_gist_xlog_page_reuse(void)
 {
-   struct gist_xlog_page_reuse* wrapper = malloc(sizeof(struct gist_xlog_page_reuse));
+   struct gist_xlog_page_reuse* wrapper = calloc(1, sizeof(struct gist_xlog_page_reuse));
+
+   if (wrapper == NULL)
+   {
+      return NULL;
+   }
 
    if (server_config->version >= 16)
    {
@@ -117,8 +127,8 @@ pgmoneta_wal_parse_gist_xlog_page_reuse_v15(struct gist_xlog_page_reuse* wrapper
    char* ptr = (char*)rec;
    memcpy(&wrapper->data.v15.node, ptr, sizeof(struct rel_file_node));
    ptr += sizeof(struct rel_file_node);
-   memcpy(&wrapper->data.v15.block, ptr, sizeof(block_id));
-   ptr += sizeof(block_id);
+   memcpy(&wrapper->data.v15.block, ptr, sizeof(block_number));
+   ptr += sizeof(block_number);
    memcpy(&wrapper->data.v15.latestRemovedFullXid, ptr, sizeof(struct full_transaction_id));
 }
 
@@ -128,8 +138,8 @@ pgmoneta_wal_parse_gist_xlog_page_reuse_v16(struct gist_xlog_page_reuse* wrapper
    char* ptr = (char*)rec;
    memcpy(&wrapper->data.v16.locator, ptr, sizeof(struct rel_file_locator));
    ptr += sizeof(struct rel_file_locator);
-   memcpy(&wrapper->data.v16.block, ptr, sizeof(block_id));
-   ptr += sizeof(block_id);
+   memcpy(&wrapper->data.v16.block, ptr, sizeof(block_number));
+   ptr += sizeof(block_number);
    memcpy(&wrapper->data.v16.snapshot_conflict_horizon, ptr, sizeof(struct full_transaction_id));
 }
 

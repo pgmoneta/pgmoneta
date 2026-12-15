@@ -2915,6 +2915,114 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_walbridge_gist_parse_field_sizes)
+{
+   struct main_configuration* config = (struct main_configuration*)shmem;
+   int saved_version = 0;
+   struct gist_xlog_page_reuse* reuse15 = NULL;
+   struct gist_xlog_page_reuse* reuse16 = NULL;
+   struct gist_xlog_delete* del15 = NULL;
+   struct gist_xlog_delete* del16 = NULL;
+   char* buf15 = NULL;
+   char* buf16 = NULL;
+   char* del_buf15 = NULL;
+   char* del_buf16 = NULL;
+   struct rel_file_node node = {.spcNode = 1663, .dbNode = 5, .relNode = 16384};
+   struct rel_file_locator loc = {.spcOid = 1663, .dbOid = 5, .relNumber = 16384};
+   block_number blk15 = 42;
+   block_number blk16 = 99;
+   struct full_transaction_id xid15 = {.value = ((uint64_t)7 << 32) | 12345};
+   struct full_transaction_id xid16 = {.value = ((uint64_t)9 << 32) | 54321};
+   transaction_id txid15 = 111;
+   transaction_id txid16 = 222;
+   uint16_t ntodel15 = 3;
+   uint16_t ntodel16 = 5;
+   uint8_t is_cat16 = 1;
+   size_t off = 0;
+
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "shared configuration unavailable");
+   server_config = &config->common.servers[0];
+   saved_version = server_config->version;
+
+   buf15 = malloc(sizeof(struct rel_file_node) + sizeof(block_number) + sizeof(struct full_transaction_id));
+   MCTF_ASSERT_PTR_NONNULL(buf15, cleanup, "malloc buf15 failed");
+   off = 0;
+   memcpy(buf15 + off, &node, sizeof(node));
+   off += sizeof(node);
+   memcpy(buf15 + off, &blk15, sizeof(blk15));
+   off += sizeof(blk15);
+   memcpy(buf15 + off, &xid15, sizeof(xid15));
+
+   server_config->version = 15;
+   reuse15 = create_gist_xlog_page_reuse();
+   MCTF_ASSERT_PTR_NONNULL(reuse15, cleanup, "create_gist_xlog_page_reuse v15 failed");
+   reuse15->parse(reuse15, buf15);
+   MCTF_ASSERT_INT_EQ((int)reuse15->data.v15.block, 42, cleanup, "v15 page_reuse block mismatch");
+   MCTF_ASSERT(reuse15->data.v15.latestRemovedFullXid.value == xid15.value, cleanup,
+               "v15 page_reuse latestRemovedFullXid mismatch");
+
+   buf16 = malloc(sizeof(struct rel_file_locator) + sizeof(block_number) + sizeof(struct full_transaction_id));
+   MCTF_ASSERT_PTR_NONNULL(buf16, cleanup, "malloc buf16 failed");
+   off = 0;
+   memcpy(buf16 + off, &loc, sizeof(loc));
+   off += sizeof(loc);
+   memcpy(buf16 + off, &blk16, sizeof(blk16));
+   off += sizeof(blk16);
+   memcpy(buf16 + off, &xid16, sizeof(xid16));
+
+   server_config->version = 16;
+   reuse16 = create_gist_xlog_page_reuse();
+   MCTF_ASSERT_PTR_NONNULL(reuse16, cleanup, "create_gist_xlog_page_reuse v16 failed");
+   reuse16->parse(reuse16, buf16);
+   MCTF_ASSERT_INT_EQ((int)reuse16->data.v16.block, 99, cleanup, "v16 page_reuse block mismatch");
+   MCTF_ASSERT(reuse16->data.v16.snapshot_conflict_horizon.value == xid16.value, cleanup,
+               "v16 page_reuse snapshot_conflict_horizon mismatch");
+
+   del_buf15 = malloc(sizeof(transaction_id) + sizeof(uint16_t));
+   MCTF_ASSERT_PTR_NONNULL(del_buf15, cleanup, "malloc del_buf15 failed");
+   memcpy(del_buf15, &txid15, sizeof(txid15));
+   memcpy(del_buf15 + sizeof(txid15), &ntodel15, sizeof(ntodel15));
+
+   server_config->version = 15;
+   del15 = create_gist_xlog_delete();
+   MCTF_ASSERT_PTR_NONNULL(del15, cleanup, "create_gist_xlog_delete v15 failed");
+   del15->parse(del15, del_buf15);
+   MCTF_ASSERT_INT_EQ((int)del15->data.v15.latestRemovedXid, 111, cleanup, "v15 delete latestRemovedXid mismatch");
+   MCTF_ASSERT_INT_EQ((int)del15->data.v15.ntodelete, 3, cleanup, "v15 delete ntodelete mismatch");
+
+   del_buf16 = malloc(sizeof(transaction_id) + sizeof(uint16_t) + sizeof(uint8_t));
+   MCTF_ASSERT_PTR_NONNULL(del_buf16, cleanup, "malloc del_buf16 failed");
+   memcpy(del_buf16, &txid16, sizeof(txid16));
+   memcpy(del_buf16 + sizeof(txid16), &ntodel16, sizeof(ntodel16));
+   memcpy(del_buf16 + sizeof(txid16) + sizeof(ntodel16), &is_cat16, sizeof(is_cat16));
+
+   server_config->version = 16;
+   del16 = create_gist_xlog_delete();
+   MCTF_ASSERT_PTR_NONNULL(del16, cleanup, "create_gist_xlog_delete v16 failed");
+   del16->parse(del16, del_buf16);
+   MCTF_ASSERT_INT_EQ((int)del16->data.v16.snapshotConflictHorizon, 222, cleanup,
+                      "v16 delete snapshotConflictHorizon mismatch");
+   MCTF_ASSERT_INT_EQ((int)del16->data.v16.ntodelete, 5, cleanup, "v16 delete ntodelete mismatch");
+   MCTF_ASSERT_INT_EQ((int)del16->data.v16.is_catalog_rel, 0, cleanup,
+                      "v16 delete must not overflow ntodelete into is_catalog_rel");
+
+cleanup:
+   free(buf15);
+   free(buf16);
+   free(del_buf15);
+   free(del_buf16);
+   free(reuse15);
+   free(reuse16);
+   free(del15);
+   free(del16);
+   if (config)
+   {
+      server_config->version = saved_version;
+      server_config = NULL;
+   }
+   MCTF_FINISH();
+}
+
 static void
 put_multixact_members(char* dst, const uint32_t* xids, const int32_t* statuses, int n)
 {
