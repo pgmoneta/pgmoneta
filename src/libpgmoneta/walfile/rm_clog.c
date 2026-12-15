@@ -36,7 +36,12 @@
 struct xl_clog_truncate*
 create_xl_clog_truncate(void)
 {
-   struct xl_clog_truncate* wrapper = malloc(sizeof(struct xl_clog_truncate));
+   struct xl_clog_truncate* wrapper = calloc(1, sizeof(struct xl_clog_truncate));
+
+   if (wrapper == NULL)
+   {
+      return NULL;
+   }
 
    if (server_config->version >= 17)
    {
@@ -54,8 +59,8 @@ void
 xl_clog_truncate_parse_v16(struct xl_clog_truncate* wrapper, char* rec)
 {
    char* ptr = (char*)rec;
-   memcpy(&wrapper->data.v16.pageno, ptr, sizeof(int64_t));
-   ptr += sizeof(int64_t);
+   memcpy(&wrapper->data.v16.pageno, ptr, sizeof(int));
+   ptr += sizeof(int);
    memcpy(&wrapper->data.v16.oldestXact, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
    memcpy(&wrapper->data.v16.oldestXactDb, ptr, sizeof(oid));
@@ -64,8 +69,8 @@ void
 xl_clog_truncate_parse_v17(struct xl_clog_truncate* wrapper, char* rec)
 {
    char* ptr = (char*)rec;
-   memcpy(&wrapper->data.v17.pageno, ptr, sizeof(int));
-   ptr += sizeof(int);
+   memcpy(&wrapper->data.v17.pageno, ptr, sizeof(int64_t));
+   ptr += sizeof(int64_t);
    memcpy(&wrapper->data.v17.oldestXact, ptr, sizeof(transaction_id));
    ptr += sizeof(transaction_id);
    memcpy(&wrapper->data.v17.oldestXactDb, ptr, sizeof(oid));
@@ -74,7 +79,7 @@ xl_clog_truncate_parse_v17(struct xl_clog_truncate* wrapper, char* rec)
 char*
 xl_clog_truncate_format_v16(struct xl_clog_truncate* wrapper, char* buf)
 {
-   return pgmoneta_format_and_append(buf, "page %" PRId64 "; oldestXact %u",
+   return pgmoneta_format_and_append(buf, "page %d; oldestXact %u",
                                      wrapper->data.v16.pageno,
                                      wrapper->data.v16.oldestXact);
 }
@@ -82,7 +87,7 @@ xl_clog_truncate_format_v16(struct xl_clog_truncate* wrapper, char* buf)
 char*
 xl_clog_truncate_format_v17(struct xl_clog_truncate* wrapper, char* buf)
 {
-   return pgmoneta_format_and_append(buf, "page %d; oldestXact %u",
+   return pgmoneta_format_and_append(buf, "page %" PRId64 "; oldestXact %u",
                                      wrapper->data.v17.pageno,
                                      wrapper->data.v17.oldestXact);
 }
@@ -108,10 +113,18 @@ pgmoneta_wal_clog_desc(char* buf, struct decoded_xlog_record* record)
    }
    else if (info == CLOG_TRUNCATE)
    {
+      size_t expected_len = (server_config->version >= 17 ? sizeof(int64_t) : sizeof(int)) +
+                            sizeof(transaction_id) + sizeof(oid);
       struct xl_clog_truncate* xlrec = create_xl_clog_truncate();
-      xlrec->parse(xlrec, rec);
-      buf = xlrec->format(xlrec, buf);
-      free(xlrec);
+      if (xlrec != NULL)
+      {
+         if (rec != NULL && XLOG_REC_GET_DATA_LEN(record) >= expected_len)
+         {
+            xlrec->parse(xlrec, rec);
+            buf = xlrec->format(xlrec, buf);
+         }
+         free(xlrec);
+      }
    }
    return buf;
 }
