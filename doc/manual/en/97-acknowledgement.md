@@ -86,6 +86,7 @@ Anant Kumar <170962632+antcybersec@users.noreply.github.com>
 Kartik Jarali <kartikjarali@gmail.com>
 Ahmed Elsherbiny <ahmedelsherbiny7474@gmail.com>
 Seeya Vhora <seeyavhora5557@gmail.com>
+Abdulrahman Nader <a0xnader.oss@outlook.com>
 ```
 
 ## Committers
@@ -96,7 +97,8 @@ Haoran Zhang <andrewzhr9911@gmail.com>
 Luca Ferrari <fluca1978@gmail.com>
 Bassam Adnan <mailbassam@gmail.com>
 Tejas Tyagi <tejastyagi.tt@gmail.com>
-Abdulrahman Nader <a0xnader.oss@outlook.com>
+R Sai Pranav <rajasaipranav0@gmail.com>
+Adnan Khan <adnan.kriaz@gmail.com>
 ```
 
 ## Contributing
