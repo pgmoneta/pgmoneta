@@ -35,6 +35,7 @@
 #include <logging.h>
 #include <management.h>
 #include <restore.h>
+#include <storage.h>
 #include <utils.h>
 #include <value.h>
 #include <workflow.h>
@@ -47,6 +48,7 @@
 #include <unistd.h>
 
 static void relink_newer_backups(int server, struct backup** backups, int number_of_backups, int index, int next_index);
+static int relink_and_wait(char* from, char* to, struct workers** workers, struct art* nodes);
 
 static char* delete_name(void);
 static int delete_backup_execute(char*, struct art*);
@@ -282,7 +284,11 @@ delete_backup(int server, int index, struct backup* backup __attribute__((unused
    number_of_workers = pgmoneta_get_number_of_workers(server);
    if (number_of_workers > 0)
    {
-      pgmoneta_workers_initialize(number_of_workers, &workers);
+      if (pgmoneta_workers_initialize(number_of_workers, &workers))
+      {
+         pgmoneta_log_warn("Delete: failed to initialize %d workers, running sequentially", number_of_workers);
+         workers = NULL;
+      }
    }
 
    if (pgmoneta_is_backup_struct_valid(server, backups[index]))
@@ -293,15 +299,10 @@ delete_backup(int server, int index, struct backup* backup __attribute__((unused
          from = pgmoneta_get_server_backup_identifier_data(server, backups[index]->label);
          to = pgmoneta_get_server_backup_identifier_data(server, backups[next_index]->label);
 
-         pgmoneta_relink(from, to, workers);
-
-         pgmoneta_workers_wait(workers);
-         if (workers != NULL && !pgmoneta_workers_outcome_ok(workers))
+         if (relink_and_wait(from, to, &workers, nodes))
          {
-            pgmoneta_workers_transfer_failures(workers, nodes);
             goto error;
          }
-         pgmoneta_workers_destroy(workers);
 
          /* newer backups may link into the deleted backup directly */
          relink_newer_backups(server, backups, number_of_backups, index, next_index);
@@ -351,15 +352,10 @@ delete_backup(int server, int index, struct backup* backup __attribute__((unused
          to = pgmoneta_get_server_backup_identifier_data(
             server, backups[next_index]->label);
 
-         pgmoneta_relink(from, to, workers);
-
-         pgmoneta_workers_wait(workers);
-         if (workers != NULL && !pgmoneta_workers_outcome_ok(workers))
+         if (relink_and_wait(from, to, &workers, nodes))
          {
-            pgmoneta_workers_transfer_failures(workers, nodes);
             goto error;
          }
-         pgmoneta_workers_destroy(workers);
 
          /* newer backups may link into the deleted backup directly */
          relink_newer_backups(server, backups, number_of_backups, index, next_index);
@@ -417,9 +413,11 @@ delete_backup(int server, int index, struct backup* backup __attribute__((unused
    return 0;
 
 error:
-   if (number_of_workers > 0)
+   if (workers != NULL)
    {
+      pgmoneta_workers_wait(workers);
       pgmoneta_workers_destroy(workers);
+      workers = NULL;
    }
 
    free(temp_backup);
@@ -428,6 +426,35 @@ error:
    free(from);
    free(to);
    return 1;
+}
+
+static int
+relink_and_wait(char* from, char* to, struct workers** workers, struct art* nodes)
+{
+   if (!pgmoneta_is_storage_engine_enabled(STORAGE_ENGINE_LOCAL) &&
+       (!pgmoneta_exists(from) || !pgmoneta_exists(to)))
+   {
+      pgmoneta_workers_destroy(*workers);
+      *workers = NULL;
+      return 0;
+   }
+
+   if (pgmoneta_relink(from, to, *workers))
+   {
+      pgmoneta_log_error("Delete: unable to relink files from %s to %s", from, to);
+      return 1;
+   }
+
+   pgmoneta_workers_wait(*workers);
+   if (*workers != NULL && !pgmoneta_workers_outcome_ok(*workers))
+   {
+      pgmoneta_workers_transfer_failures(*workers, nodes);
+      return 1;
+   }
+   pgmoneta_workers_destroy(*workers);
+   *workers = NULL;
+
+   return 0;
 }
 
 static void

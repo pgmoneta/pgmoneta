@@ -38,6 +38,7 @@
 #include <shmem.h>
 #include <mctf.h>
 #include <se_object.h>
+#include <storage.h>
 #include <tscommon.h>
 #include <utils.h>
 
@@ -903,6 +904,203 @@ cleanup:
    free(wf512);
    free(wf256);
    pgmoneta_art_destroy(nodes);
+   if (base_dir[0] != '\0')
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   if (shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   else if (!shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_test_config_restore();
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_link_workflow_cleanup_and_error_propagation)
+{
+   char base_dir[MAX_PATH] = {0};
+   char server_dir[MAX_PATH] = {0};
+   char backup_dir[MAX_PATH] = {0};
+   char b1_dir[MAX_PATH] = {0};
+   char b2_dir[MAX_PATH] = {0};
+   char b1_data[MAX_PATH] = {0};
+   char b2_data[MAX_PATH] = {0};
+   char b1_sub[MAX_PATH] = {0};
+   char b1_file[MAX_PATH] = {0};
+   char b2_file[MAX_PATH] = {0};
+   char b1_manifest[MAX_PATH] = {0};
+   char b2_manifest[MAX_PATH] = {0};
+   FILE* fp = NULL;
+   struct main_configuration* config = NULL;
+   struct workflow* wf = NULL;
+   struct art* nodes = NULL;
+   struct backup* b1 = NULL;
+   struct backup* b2 = NULL;
+   bool shmem_locally_allocated = false;
+
+   pgmoneta_test_setup();
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem), 0, cleanup, "Failed to allocate shmem");
+      shmem_locally_allocated = true;
+   }
+   else
+   {
+      pgmoneta_test_config_save();
+   }
+   MCTF_ASSERT_INT_EQ(pgmoneta_test_load_conf(TEST_CONF_DIR "/progress/02.conf"), 0, cleanup, "Failed to load test conf");
+   config = (struct main_configuration*)shmem;
+   config->workers = 2;
+   config->common.servers[0].workers = 2;
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s/wf_link_cleanup_%d", pgmoneta_get_tmpdir(), getpid());
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", base_dir);
+
+   pgmoneta_snprintf(server_dir, sizeof(server_dir), "%s/%s/", base_dir, config->common.servers[0].name);
+   pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%sbackup/", server_dir);
+   pgmoneta_snprintf(b1_dir, sizeof(b1_dir), "%s20260101000000", backup_dir);
+   pgmoneta_snprintf(b2_dir, sizeof(b2_dir), "%s20260102000000", backup_dir);
+   pgmoneta_snprintf(b1_data, sizeof(b1_data), "%s/data", b1_dir);
+   pgmoneta_snprintf(b2_data, sizeof(b2_data), "%s/data", b2_dir);
+   pgmoneta_snprintf(b1_sub, sizeof(b1_sub), "%s/missing_in_target", b1_data);
+   pgmoneta_snprintf(b1_file, sizeof(b1_file), "%s/same.dat", b1_data);
+   pgmoneta_snprintf(b2_file, sizeof(b2_file), "%s/same.dat", b2_data);
+   pgmoneta_snprintf(b1_manifest, sizeof(b1_manifest), "%s/backup.manifest", b1_dir);
+   pgmoneta_snprintf(b2_manifest, sizeof(b2_manifest), "%s/backup.manifest", b2_dir);
+
+   pgmoneta_delete_directory(base_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(base_dir), 0, cleanup, "Failed to create base_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(server_dir), 0, cleanup, "Failed to create server_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(backup_dir), 0, cleanup, "Failed to create backup_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b1_dir), 0, cleanup, "Failed to create b1_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b2_dir), 0, cleanup, "Failed to create b2_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b1_data), 0, cleanup, "Failed to create b1_data");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b2_data), 0, cleanup, "Failed to create b2_data");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b1_sub), 0, cleanup, "Failed to create b1_sub");
+
+   /* Missing target subdirectory must fail pgmoneta_relink */
+   MCTF_ASSERT_INT_EQ(pgmoneta_relink(b1_data, b2_data, NULL), 1, cleanup,
+                      "pgmoneta_relink must propagate recursive directory open errors");
+
+   if (geteuid() != 0)
+   {
+      /* Unreadable source subdirectory must fail pgmoneta_link_comparefiles */
+      MCTF_ASSERT_INT_EQ(chmod(b1_sub, 0000), 0, cleanup, "chmod 0000 on b1_sub failed");
+      MCTF_ASSERT_INT_EQ(pgmoneta_link_comparefiles(b1_data, b2_data, NULL), 1, cleanup,
+                         "pgmoneta_link_comparefiles must propagate recursive directory open errors");
+      MCTF_ASSERT_INT_EQ(chmod(b1_sub, 0755), 0, cleanup, "chmod 0755 on b1_sub failed");
+
+      fp = fopen(b1_file, "w");
+      MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create b1 same.dat");
+      fprintf(fp, "SAME");
+      fclose(fp);
+      fp = NULL;
+
+      fp = fopen(b2_file, "w");
+      MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create b2 same.dat");
+      fprintf(fp, "SAME");
+      fclose(fp);
+      fp = NULL;
+
+      fp = fopen(b1_manifest, "w");
+      MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create b1_manifest");
+      fprintf(fp, "same.dat,hash_same\n");
+      fclose(fp);
+      fp = NULL;
+
+      fp = fopen(b2_manifest, "w");
+      MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create b2_manifest");
+      fprintf(fp, "same.dat,hash_same\n");
+      fclose(fp);
+      fp = NULL;
+
+      b1 = (struct backup*)calloc(1, sizeof(struct backup));
+      b2 = (struct backup*)calloc(1, sizeof(struct backup));
+      MCTF_ASSERT_PTR_NONNULL(b1, cleanup, "Failed to allocate b1");
+      MCTF_ASSERT_PTR_NONNULL(b2, cleanup, "Failed to allocate b2");
+      pgmoneta_snprintf(b1->label, sizeof(b1->label), "20260101000000");
+      b1->valid = VALID_TRUE;
+      b1->major_version = 17;
+      pgmoneta_snprintf(b2->label, sizeof(b2->label), "20260102000000");
+      b2->valid = VALID_TRUE;
+      b2->major_version = 17;
+
+      MCTF_ASSERT_INT_EQ(pgmoneta_save_info(backup_dir, b1), 0, cleanup, "Failed to save b1 info");
+      MCTF_ASSERT_INT_EQ(pgmoneta_save_info(backup_dir, b2), 0, cleanup, "Failed to save b2 info");
+
+      /* Delete workflow must abort before removing b1 when pgmoneta_relink fails */
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "Failed to create delete nodes ART");
+      pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32);
+      pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)"20260101000000", ValueString);
+      wf = pgmoneta_create_delete_backup();
+      MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "Failed to create delete workflow");
+      MCTF_ASSERT_INT_EQ(wf->execute(wf->name(), nodes), 1, cleanup,
+                         "delete workflow must fail when pgmoneta_relink fails");
+      MCTF_ASSERT(pgmoneta_exists(b1_dir), cleanup,
+                  "delete workflow must not remove backup directory after relink failure");
+      free(wf);
+      wf = NULL;
+      pgmoneta_art_destroy(nodes);
+      nodes = NULL;
+
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "Failed to create nodes ART");
+      pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32);
+      pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)"20260102000000", ValueString);
+      pgmoneta_art_insert(nodes, NODE_SERVER_BASE, (uintptr_t)server_dir, ValueString);
+      pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)backup_dir, ValueString);
+      pgmoneta_art_insert(nodes, NODE_BACKUP, (uintptr_t)b2, ValueMem);
+      b2 = NULL;
+
+      /* Read-only b2_dir makes pgmoneta_save_info fail after workers are destroyed */
+      MCTF_ASSERT_INT_EQ(chmod(b2_dir, 0555), 0, cleanup, "chmod 0555 on b2_dir failed");
+
+      wf = pgmoneta_create_link();
+      MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "Failed to create link workflow");
+      MCTF_ASSERT_INT_EQ(wf->execute(wf->name(), nodes), 1, cleanup,
+                         "link workflow must fail without double-freeing workers on save_info failure");
+      free(wf);
+      wf = NULL;
+      pgmoneta_art_destroy(nodes);
+      nodes = NULL;
+
+      /* Remote-only backups have local data/ removed and must delete without failing relink */
+      MCTF_ASSERT_INT_EQ(chmod(b2_dir, 0755), 0, cleanup, "chmod 0755 on b2_dir failed");
+      pgmoneta_delete_directory(b1_data);
+      pgmoneta_delete_directory(b2_data);
+      config->storage_engine = STORAGE_ENGINE_S3;
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "Failed to create remote delete nodes ART");
+      pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32);
+      pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)"20260101000000", ValueString);
+      wf = pgmoneta_create_delete_backup();
+      MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "Failed to create remote delete workflow");
+      MCTF_ASSERT_INT_EQ(wf->execute(wf->name(), nodes), 0, cleanup,
+                         "delete workflow must succeed for remote-only backup without local data/");
+      MCTF_ASSERT(!pgmoneta_exists(b1_dir), cleanup,
+                  "delete workflow must remove remote-only local metadata directory");
+   }
+
+cleanup:
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   if (b1_sub[0] != '\0')
+   {
+      chmod(b1_sub, 0755);
+   }
+   if (b2_dir[0] != '\0')
+   {
+      chmod(b2_dir, 0755);
+   }
+   free(wf);
+   pgmoneta_art_destroy(nodes);
+   free(b1);
+   free(b2);
    if (base_dir[0] != '\0')
    {
       pgmoneta_delete_directory(base_dir);
