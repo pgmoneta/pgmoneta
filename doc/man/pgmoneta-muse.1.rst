@@ -25,10 +25,10 @@ OPTIONS
   Set the path to the pgmoneta_cli.conf file
 
 -b, --backup-id BACKUP_ID
-  Set the final backup in the backup chain, all backups in the chain will be migrated
+  Set the final backup in the backup chain, all backups in the chain will be migrated, or reused when they were migrated before
 
 -d, --dry-run
-  Check that the backup can be migrated, without writing anything
+  Check that the backup can be migrated, and which backups would be reused, without writing anything
 
 -L, --logfile FILE
   Set the log file
