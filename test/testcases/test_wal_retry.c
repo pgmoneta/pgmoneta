@@ -29,13 +29,16 @@
 
 #include <pgmoneta.h>
 #include <wal.h>
+#include <tsclient.h>
 #include <tscommon.h>
 #include <mctf.h>
 
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * MUST MATCH tests: Real PostgreSQL walsender.c ErrorResponse messages.
@@ -223,6 +226,40 @@ MCTF_TEST(test_wal_history_error_german_locale)
                "Expected false for German localized message");
 
 cleanup:
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+/* A killed WAL receiver is replaced by wal_streaming_cb(), which runs every 60 seconds */
+MCTF_TEST(test_pgmoneta_wal_receiver_killed)
+{
+   pid_t killed = 0;
+   pid_t receiver = 0;
+   bool ready = false;
+
+   pgmoneta_test_setup();
+
+   killed = pgmoneta_test_find_process("wal/primary");
+   MCTF_ASSERT(killed > 0, cleanup, "no WAL receiver is running");
+   MCTF_ASSERT(!kill(killed, SIGKILL), cleanup, "could not kill the WAL receiver");
+
+   for (int i = 0; i < 90 && (receiver <= 0 || receiver == killed); i++)
+   {
+      sleep(1);
+      receiver = pgmoneta_test_find_process("wal/primary");
+   }
+   MCTF_ASSERT(receiver > 0 && receiver != killed, cleanup, "the killed WAL receiver was not replaced");
+
+   for (int i = 0; i < 100 && !ready; i++)
+   {
+      SLEEP(100000000L);
+      MCTF_ASSERT(!pgmoneta_tsclient_wal_streaming_ready(&ready), cleanup, "could not get the status");
+   }
+   MCTF_ASSERT(ready, cleanup, "WAL streaming did not resume");
+   MCTF_ASSERT(!pgmoneta_tsclient_backup("primary", NULL, false, NULL, 0), cleanup, "backup after the WAL receiver was replaced failed");
+
+cleanup:
+   pgmoneta_test_basedir_cleanup();
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
