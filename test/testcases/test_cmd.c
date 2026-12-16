@@ -40,6 +40,7 @@
 static cli_option test_options[] = {
    {"c", "config", true},
    {"q", "quiet", false},
+   {"RD", "databases", true},
 };
 
 #define NUM_TEST_OPTIONS ((int)(sizeof(test_options) / sizeof(test_options[0])))
@@ -157,6 +158,81 @@ MCTF_TEST(test_cmd_parse_filename)
    n = cmd_parse(3, argv2, test_options, NUM_TEST_OPTIONS, results, NUM_TEST_OPTIONS, true, &filename, &optind);
    MCTF_ASSERT_INT_EQ(n, 0, cleanup, "expected no options");
    MCTF_ASSERT(filename == NULL, cleanup, "filename should not be set for two positionals");
+
+cleanup:
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_cmd_parse_equals_argument)
+{
+   char a0[] = "prog";
+   char a1[] = "--config=/tmp/x.conf";
+   char a2[] = "file.yaml";
+   char* argv1[] = {a0, a1, a2};
+   char b0[] = "prog";
+   char b1[] = "-c=/tmp/y.conf";
+   char* argv2[] = {b0, b1};
+   char c0[] = "prog";
+   char c1[] = "--quiet=yes";
+   char* argv3[] = {c0, c1};
+   char d0[] = "prog";
+   char d1[] = "--configx=/tmp/z.conf";
+   char* argv4[] = {d0, d1};
+   cli_result results[NUM_TEST_OPTIONS];
+   char* filename = NULL;
+   int optind = 0;
+   int n;
+
+   pgmoneta_test_setup();
+
+   /* --option=value */
+   n = cmd_parse(3, argv1, test_options, NUM_TEST_OPTIONS, results, NUM_TEST_OPTIONS, true, &filename, &optind);
+   MCTF_ASSERT_INT_EQ(n, 1, cleanup, "--config=value should parse");
+   MCTF_ASSERT_STR_EQ(results[0].option_name, "config", cleanup, "wrong option name");
+   MCTF_ASSERT_STR_EQ(results[0].argument, "/tmp/x.conf", cleanup, "wrong argument for --config=");
+   MCTF_ASSERT(filename != NULL, cleanup, "filename not set");
+   MCTF_ASSERT_STR_EQ(filename, "file.yaml", cleanup, "wrong filename");
+
+   /* -o=value */
+   filename = NULL;
+   n = cmd_parse(2, argv2, test_options, NUM_TEST_OPTIONS, results, NUM_TEST_OPTIONS, false, &filename, &optind);
+   MCTF_ASSERT_INT_EQ(n, 1, cleanup, "-c=value should parse");
+   MCTF_ASSERT_STR_EQ(results[0].option_name, "c", cleanup, "wrong option name");
+   MCTF_ASSERT_STR_EQ(results[0].argument, "/tmp/y.conf", cleanup, "wrong argument for -c=");
+
+   /* A flag given a value is an error */
+   n = cmd_parse(2, argv3, test_options, NUM_TEST_OPTIONS, results, NUM_TEST_OPTIONS, false, &filename, &optind);
+   MCTF_ASSERT_INT_EQ(n, -1, cleanup, "--quiet=yes should fail");
+
+   /* Only the exact name matches, not a prefix */
+   n = cmd_parse(2, argv4, test_options, NUM_TEST_OPTIONS, results, NUM_TEST_OPTIONS, false, &filename, &optind);
+   MCTF_ASSERT_INT_EQ(n, -1, cleanup, "--configx=value should fail");
+
+cleanup:
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_cmd_parse_equals_multichar_short)
+{
+   char a0[] = "prog";
+   char a1[] = "-RD=db1";
+   char a2[] = "file.wal";
+   char* argv[] = {a0, a1, a2};
+   cli_result results[NUM_TEST_OPTIONS];
+   char* filename = NULL;
+   int optind = 0;
+   int n;
+
+   pgmoneta_test_setup();
+
+   n = cmd_parse(3, argv, test_options, NUM_TEST_OPTIONS, results, NUM_TEST_OPTIONS, true, &filename, &optind);
+   MCTF_ASSERT_INT_EQ(n, 1, cleanup, "-RD=value should parse");
+   MCTF_ASSERT_STR_EQ(results[0].option_name, "RD", cleanup, "wrong option name");
+   MCTF_ASSERT_STR_EQ(results[0].argument, "db1", cleanup, "wrong argument for -RD=");
+   MCTF_ASSERT(filename != NULL, cleanup, "filename not set");
+   MCTF_ASSERT_STR_EQ(filename, "file.wal", cleanup, "wrong filename");
 
 cleanup:
    pgmoneta_test_teardown();
