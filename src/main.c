@@ -3035,7 +3035,7 @@ wait_for_children(void)
    return error;
 }
 
-/* A process that exits holding a repository lock or an async job, e.g. killed by a signal, can't release them */
+/* A process that exits holding a repository lock, an async job or WAL streaming, e.g. killed by a signal, can't release them */
 static void
 child_cb(struct ev_loop* loop __attribute__((unused)), struct ev_child* w, int revents __attribute__((unused)))
 {
@@ -3052,6 +3052,23 @@ child_cb(struct ev_loop* loop __attribute__((unused)), struct ev_child* w, int r
 
    for (int i = 0; i < config->common.number_of_servers; i++)
    {
+      /* wal_streaming_cb() starts a new WAL receiver */
+      if (config->common.servers[i].wal_streaming == pid)
+      {
+         if (WIFSIGNALED(status))
+         {
+            pgmoneta_log_warn("WAL streaming of %s stopped: process %d was killed by signal %d",
+                              config->common.servers[i].name, pid, WTERMSIG(status));
+         }
+         else
+         {
+            pgmoneta_log_warn("WAL streaming of %s stopped: process %d exited with code %d",
+                              config->common.servers[i].name, pid, WEXITSTATUS(status));
+         }
+
+         config->common.servers[i].wal_streaming = -1;
+      }
+
       if (config->common.servers[i].repository_pid != pid)
       {
          continue;

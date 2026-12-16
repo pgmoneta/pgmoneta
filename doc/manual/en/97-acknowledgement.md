@@ -86,6 +86,7 @@ Anant Kumar <170962632+antcybersec@users.noreply.github.com>
 Kartik Jarali <kartikjarali@gmail.com>
 Ahmed Elsherbiny <ahmedelsherbiny7474@gmail.com>
 Seeya Vhora <seeyavhora5557@gmail.com>
+Rounak Dey <tech@rounakd.simplelogin.com>
 Abdulrahman Nader <a0xnader.oss@outlook.com>
 Saad Hassan <shgit29@gmail.com>
 Hitesh Patil <hitesh.200711@gmail.com>
