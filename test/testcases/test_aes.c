@@ -45,6 +45,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <openssl/evp.h>
+#include <workers.h>
 
 static void
 setup_test_salt(void)
@@ -1174,6 +1175,77 @@ cleanup:
    remove(from);
    remove(encrypted);
    remove(decrypted);
+   pgmoneta_test_teardown_encryption_env(&env);
+   MCTF_FINISH();
+}
+
+/**
+ * Test: Directory encrypt/decrypt round-trip with 4 workers.
+ */
+MCTF_TEST(test_aes_directory_roundtrip_workers)
+{
+   struct test_encryption_env env;
+   struct workers* workers = NULL;
+   char dir_path[MAX_PATH] = {0};
+   char plain_path[MAX_PATH] = {0};
+   char aes_path[MAX_PATH] = {0};
+   char expected[64] = {0};
+   char actual[64] = {0};
+   const int num_files = 200;
+   FILE* f = NULL;
+
+   MCTF_ASSERT(pgmoneta_test_setup_encryption_env(&env) == 0, cleanup, "Failed to setup mock environment");
+
+   pgmoneta_snprintf(dir_path, sizeof(dir_path), "%s/dir_roundtrip", env.test_home);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(dir_path), 0, cleanup, "Failed to create test directory");
+
+   for (int i = 0; i < num_files; i++)
+   {
+      pgmoneta_snprintf(plain_path, sizeof(plain_path), "%s/file_%d.dat", dir_path, i);
+      pgmoneta_snprintf(expected, sizeof(expected), "pgmoneta-dir-test-%d", i);
+      MCTF_ASSERT_INT_EQ(write_test_file(plain_path, expected, strlen(expected)), 0, cleanup, "could not write %s", plain_path);
+   }
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_workers_initialize(4, &workers), 0, cleanup, "Failed to initialize workers");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_encrypt_directory(-1, dir_path, workers, NULL), 0, cleanup, "pgmoneta_encrypt_directory failed");
+   pgmoneta_workers_wait(workers);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_decrypt_directory(-1, dir_path, workers, NULL), 0, cleanup, "pgmoneta_decrypt_directory failed");
+   pgmoneta_workers_wait(workers);
+
+   for (int i = 0; i < num_files; i++)
+   {
+      pgmoneta_snprintf(plain_path, sizeof(plain_path), "%s/file_%d.dat", dir_path, i);
+      pgmoneta_snprintf(aes_path, sizeof(aes_path), "%s/file_%d.dat.aes", dir_path, i);
+      pgmoneta_snprintf(expected, sizeof(expected), "pgmoneta-dir-test-%d", i);
+
+      MCTF_ASSERT(pgmoneta_exists(plain_path), cleanup, "Decrypted file %s should exist", plain_path);
+      MCTF_ASSERT(!pgmoneta_exists(aes_path), cleanup, "Encrypted file %s should not remain", aes_path);
+
+      memset(actual, 0, sizeof(actual));
+      f = fopen(plain_path, "rb");
+      MCTF_ASSERT_PTR_NONNULL(f, cleanup, "Failed to open %s", plain_path);
+      MCTF_ASSERT(fread(actual, 1, sizeof(actual) - 1, f) == strlen(expected), cleanup, "wrong decrypted size for %s", plain_path);
+      fclose(f);
+      f = NULL;
+
+      MCTF_ASSERT_STR_EQ(actual, expected, cleanup, "decrypted content mismatch for %s", plain_path);
+   }
+
+cleanup:
+   if (f)
+   {
+      fclose(f);
+   }
+   if (workers != NULL)
+   {
+      pgmoneta_workers_destroy(workers);
+   }
+   if (dir_path[0] != '\0')
+   {
+      pgmoneta_delete_directory(dir_path);
+   }
    pgmoneta_test_teardown_encryption_env(&env);
    MCTF_FINISH();
 }
