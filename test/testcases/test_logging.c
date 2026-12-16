@@ -35,13 +35,16 @@
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-static pid_t start_holder(struct main_configuration* config);
+static unsigned long long identity(pid_t pid, uint32_t start_time);
+static pid_t start_holder(struct main_configuration* config, uint32_t start_time);
 static bool can_log(void);
+static bool finishes(pid_t pid);
 static void stop(pid_t pid);
 
 MCTF_TEST(test_logging_lock_holder_killed)
@@ -55,7 +58,7 @@ MCTF_TEST(test_logging_lock_holder_killed)
    MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration is null");
 
    /* Killed but not reaped yet: the holder is a zombie */
-   holder = start_holder(config);
+   holder = start_holder(config, 0);
    MCTF_ASSERT(holder > 0, cleanup, "could not start the lock holder");
    kill(holder, SIGKILL);
    MCTF_ASSERT(can_log(), cleanup, "logging is stuck while the killed holder is a zombie");
@@ -63,7 +66,7 @@ MCTF_TEST(test_logging_lock_holder_killed)
    holder = -1;
 
    /* Killed and reaped: the holder is gone */
-   holder = start_holder(config);
+   holder = start_holder(config, 0);
    MCTF_ASSERT(holder > 0, cleanup, "could not start the lock holder");
    stop(holder);
    holder = -1;
@@ -85,9 +88,112 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_logging_lock_pid_reused)
+{
+   struct main_configuration* config = NULL;
+   pid_t holder = -1;
+   pid_t pid = -1;
+
+   pgmoneta_test_setup();
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration is null");
+
+   /* The pid is running, but it did not start when the holder did */
+   holder = start_holder(config, 1);
+   MCTF_ASSERT(holder > 0, cleanup, "could not start the lock holder");
+   MCTF_ASSERT(can_log(), cleanup, "logging is stuck when another process has the pid of the holder");
+   stop(holder);
+   holder = -1;
+
+   /* The process that logs has the pid of the holder itself */
+   pid = fork();
+   if (pid == 0)
+   {
+      atomic_store(&config->common.log_lock, identity(getpid(), 1));
+      pgmoneta_log_info("test_logging_lock_pid_reused: logging with the pid of the holder");
+      _exit(0);
+   }
+   MCTF_ASSERT(pid > 0, cleanup, "could not fork");
+   MCTF_ASSERT(finishes(pid), cleanup, "logging is stuck when this process has the pid of the holder");
+
+cleanup:
+   if (holder > 0)
+   {
+      stop(holder);
+   }
+   if (config != NULL)
+   {
+      /* Don't leave the lock held for the following tests */
+      atomic_store(&config->common.log_lock, STATE_FREE);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_logging_lock_holder_running)
+{
+   struct main_configuration* config = NULL;
+   pid_t holder = -1;
+   unsigned long long owner = STATE_FREE;
+
+   pgmoneta_test_setup();
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration is null");
+
+   /* This process has logged, but the holder must not use its identity */
+   pgmoneta_log_info("test_logging_lock_holder_running: logging before the fork");
+
+   /* Get the value that a logging process stores in the lock */
+   holder = fork();
+   if (holder == 0)
+   {
+      while (true)
+      {
+         pgmoneta_log_info("test_logging_lock_holder_running: logging");
+      }
+   }
+   MCTF_ASSERT(holder > 0, cleanup, "could not fork");
+   for (int i = 0; i < 50000000 && owner == STATE_FREE; i++)
+   {
+      owner = atomic_load(&config->common.log_lock);
+   }
+   kill(holder, SIGSTOP);
+   MCTF_ASSERT(owner >> 32 == (unsigned long long)holder, cleanup, "the holder did not take the lock");
+
+   /* The holder is stopped, but it is running, so the lock is still its own */
+   atomic_store(&config->common.log_lock, owner);
+   MCTF_ASSERT(!can_log(), cleanup, "the lock was taken over from a running holder");
+
+   stop(holder);
+   holder = -1;
+   MCTF_ASSERT(can_log(), cleanup, "logging is stuck after the holder was killed");
+
+cleanup:
+   if (holder > 0)
+   {
+      stop(holder);
+   }
+   if (config != NULL)
+   {
+      /* Don't leave the lock held for the following tests */
+      atomic_store(&config->common.log_lock, STATE_FREE);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+/* The value of the log lock: the pid and the start time of the holder */
+static unsigned long long
+identity(pid_t pid, uint32_t start_time)
+{
+   return ((unsigned long long)pid << 32) | start_time;
+}
+
 /* Fork a process that takes the log lock and never releases it */
 static pid_t
-start_holder(struct main_configuration* config)
+start_holder(struct main_configuration* config, uint32_t start_time)
 {
    pid_t pid;
    int waits = 0;
@@ -95,9 +201,9 @@ start_holder(struct main_configuration* config)
    pid = fork();
    if (pid == 0)
    {
-      int expected = STATE_FREE;
+      unsigned long long expected = STATE_FREE;
 
-      while (!atomic_compare_exchange_strong(&config->common.log_lock, &expected, (int)getpid()))
+      while (!atomic_compare_exchange_strong(&config->common.log_lock, &expected, identity(getpid(), start_time)))
       {
          expected = STATE_FREE;
          usleep(1000);
@@ -114,7 +220,7 @@ start_holder(struct main_configuration* config)
       return -1;
    }
 
-   while (atomic_load(&config->common.log_lock) != (int)pid)
+   while (atomic_load(&config->common.log_lock) != identity(pid, start_time))
    {
       if (waits++ >= 5000)
       {
@@ -132,19 +238,22 @@ static bool
 can_log(void)
 {
    pid_t pid;
-   int status = 0;
 
    pid = fork();
    if (pid == 0)
    {
-      pgmoneta_log_info("test_logging_lock_holder_killed: logging after the holder was killed");
+      pgmoneta_log_info("test_logging: logging while the lock is held");
       _exit(0);
    }
 
-   if (pid < 0)
-   {
-      return false;
-   }
+   return pid > 0 && finishes(pid);
+}
+
+/* Does the process exit with 0 within 5 seconds, otherwise kill it */
+static bool
+finishes(pid_t pid)
+{
+   int status = 0;
 
    for (int i = 0; i < 500; i++)
    {
