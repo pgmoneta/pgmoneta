@@ -1584,6 +1584,90 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_zstd_string_roundtrip)
+{
+   char input[4097];
+   unsigned char* compressed = NULL;
+   size_t compressed_size = 0;
+   char* output = NULL;
+   size_t lengths[] = {0, 1, 99, 100, 101, sizeof(input) - 1};
+
+   for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++)
+   {
+      for (size_t j = 0; j < lengths[i]; j++)
+      {
+         input[j] = (char)(1 + (j * 73 + j / 7) % 127);
+      }
+      input[lengths[i]] = '\0';
+
+      /* compress */
+      MCTF_ASSERT_INT_EQ(pgmoneta_zstdc_string(input, &compressed, &compressed_size), 0, cleanup, "compression failed");
+      MCTF_ASSERT_PTR_NONNULL(compressed, cleanup, "missing compressed data");
+      MCTF_ASSERT(compressed_size > 0, cleanup, "invalid compressed size");
+
+      /* decompress with pgmoneta's own function */
+      MCTF_ASSERT_INT_EQ(pgmoneta_zstdd_string(compressed, compressed_size, &output), 0, cleanup, "decompression failed");
+      MCTF_ASSERT_PTR_NONNULL(output, cleanup, "missing decompressed data");
+
+      /* same length and same contents as the original */
+      MCTF_ASSERT_INT_EQ(strlen(output), lengths[i], cleanup, "roundtrip length changed");
+      MCTF_ASSERT(memcmp(input, output, lengths[i]) == 0, cleanup, "roundtrip contents changed");
+
+      /* free before the next size */
+      free(compressed);
+      compressed = NULL;
+      free(output);
+      output = NULL;
+   }
+
+cleanup:
+   free(compressed);
+   free(output);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_lz4_string_roundtrip)
+{
+   char input[4097];
+   unsigned char* compressed = NULL;
+   size_t compressed_size = 0;
+   char* output = NULL;
+   size_t lengths[] = {0, 1, 99, 100, 101, sizeof(input) - 1};
+
+   for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++)
+   {
+      for (size_t j = 0; j < lengths[i]; j++)
+      {
+         input[j] = (char)(1 + (j * 73 + j / 7) % 127);
+      }
+      input[lengths[i]] = '\0';
+
+      /* compress */
+      MCTF_ASSERT_INT_EQ(pgmoneta_lz4c_string(input, &compressed, &compressed_size), 0, cleanup, "compression failed");
+      MCTF_ASSERT_PTR_NONNULL(compressed, cleanup, "missing compressed data");
+      MCTF_ASSERT(compressed_size > 0, cleanup, "invalid compressed size");
+
+      /* decompress with pgmoneta's own function */
+      MCTF_ASSERT_INT_EQ(pgmoneta_lz4d_string(compressed, compressed_size, &output), 0, cleanup, "decompression failed");
+      MCTF_ASSERT_PTR_NONNULL(output, cleanup, "missing decompressed data");
+
+      /* same length and same contents as the original */
+      MCTF_ASSERT_INT_EQ(strlen(output), lengths[i], cleanup, "roundtrip length changed");
+      MCTF_ASSERT(memcmp(input, output, lengths[i]) == 0, cleanup, "roundtrip contents changed");
+
+      /* free before the next size */
+      free(compressed);
+      compressed = NULL;
+      free(output);
+      output = NULL;
+   }
+
+cleanup:
+   free(compressed);
+   free(output);
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_compression_bzip2_string_roundtrip_and_expansion)
 {
    unsigned char* bz = NULL;
