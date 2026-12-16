@@ -27,19 +27,78 @@
  *
  */
 #include <pgmoneta.h>
+#include <art.h>
+#include <deque.h>
 #include <mctf.h>
 #include <prometheus.h>
+#include <prometheus_client.h>
 #include <tscommon.h>
 #include <utils.h>
 
+#include <arpa/inet.h>
 #include <errno.h>
+#include <netinet/in.h>
 #include <openssl/ssl.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+struct mock_metrics_server
+{
+   int listen_fd;
+   const char* body;
+};
+
+static void*
+mock_metrics_server_thread(void* arg)
+{
+   struct mock_metrics_server* srv = (struct mock_metrics_server*)arg;
+   int client_fd = -1;
+   char req_buf[1024];
+   char header[256];
+   size_t body_len = 0;
+   size_t req_len = 0;
+
+   client_fd = accept(srv->listen_fd, NULL, NULL);
+   if (client_fd < 0)
+   {
+      return NULL;
+   }
+
+   while (req_len < sizeof(req_buf) - 1)
+   {
+      ssize_t n = recv(client_fd, req_buf + req_len, sizeof(req_buf) - 1 - req_len, 0);
+      if (n <= 0)
+      {
+         break;
+      }
+      req_len += (size_t)n;
+      req_buf[req_len] = '\0';
+      if (strstr(req_buf, "\r\n\r\n") != NULL)
+      {
+         break;
+      }
+   }
+
+   body_len = strlen(srv->body);
+   pgmoneta_snprintf(header, sizeof(header),
+                     "HTTP/1.1 200 OK\r\n"
+                     "Content-Type: text/plain; version=0.0.4\r\n"
+                     "Content-Length: %zu\r\n"
+                     "Connection: close\r\n\r\n",
+                     body_len);
+
+   send(client_fd, header, strlen(header), 0);
+   send(client_fd, srv->body, body_len, 0);
+
+   close(client_fd);
+   return NULL;
+}
 
 MCTF_TEST(test_prometheus_plain_redirect_unterminated_buffer)
 {
@@ -174,6 +233,118 @@ cleanup:
    if (ctx != NULL)
    {
       SSL_CTX_free(ctx);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_prometheus_client_subset_labels)
+{
+   struct main_configuration* config = NULL;
+   char saved_host[MISC_LENGTH];
+   int saved_metrics = 0;
+   char saved_cert[MAX_PATH];
+   char saved_key[MAX_PATH];
+   bool have_saved_config = false;
+   int listen_fd = -1;
+   struct sockaddr_in addr;
+   socklen_t addr_len = sizeof(addr);
+   pthread_t thread;
+   bool thread_started = false;
+   struct mock_metrics_server srv;
+   struct prometheus_bridge* bridge = NULL;
+   struct prometheus_metric* metric = NULL;
+   struct deque_iterator* iter = NULL;
+   const char* values[3] = {"10", "20", "30"};
+   uint32_t expected_attrs[3] = {3, 2, 1};
+   int idx = 0;
+   const char* body =
+      "# HELP test_metric A test metric\n"
+      "# TYPE test_metric gauge\n"
+      "test_metric{server=\"primary\",db=\"app\"} 10\n"
+      "test_metric{server=\"primary\"} 20\n"
+      "test_metric 30\n";
+
+   pgmoneta_test_setup();
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "shmem config is NULL");
+
+   memcpy(saved_host, config->host, sizeof(saved_host));
+   saved_metrics = config->metrics;
+   memcpy(saved_cert, config->metrics_cert_file, sizeof(saved_cert));
+   memcpy(saved_key, config->metrics_key_file, sizeof(saved_key));
+   have_saved_config = true;
+
+   listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+   MCTF_ASSERT(listen_fd >= 0, cleanup, "socket failed");
+
+   memset(&addr, 0, sizeof(addr));
+   addr.sin_family = AF_INET;
+   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   addr.sin_port = 0;
+
+   MCTF_ASSERT_INT_EQ(bind(listen_fd, (struct sockaddr*)&addr, sizeof(addr)), 0, cleanup, "bind failed");
+   MCTF_ASSERT_INT_EQ(listen(listen_fd, 1), 0, cleanup, "listen failed");
+   MCTF_ASSERT_INT_EQ(getsockname(listen_fd, (struct sockaddr*)&addr, &addr_len), 0, cleanup, "getsockname failed");
+
+   pgmoneta_snprintf(config->host, sizeof(config->host), "127.0.0.1");
+   config->metrics = ntohs(addr.sin_port);
+   config->metrics_cert_file[0] = '\0';
+   config->metrics_key_file[0] = '\0';
+
+   srv.listen_fd = listen_fd;
+   srv.body = body;
+   MCTF_ASSERT_INT_EQ(pthread_create(&thread, NULL, mock_metrics_server_thread, &srv), 0, cleanup, "pthread_create failed");
+   thread_started = true;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_prometheus_client_create_bridge(&bridge), 0, cleanup, "create bridge failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_prometheus_client_get(config->metrics, bridge), 0, cleanup, "prometheus client get failed");
+
+   pthread_join(thread, NULL);
+   thread_started = false;
+
+   metric = (struct prometheus_metric*)pgmoneta_art_search(bridge->metrics, (char*)"test_metric");
+   MCTF_ASSERT_PTR_NONNULL(metric, cleanup, "test_metric not found in bridge");
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_deque_size(metric->definitions), 3, cleanup, "expected 3 distinct label definitions");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_iterator_create(metric->definitions, &iter), 0, cleanup, "iterator create failed");
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      struct prometheus_attributes* attrs = (struct prometheus_attributes*)iter->value->data;
+      struct prometheus_value* val = NULL;
+
+      MCTF_ASSERT(idx < 3, cleanup, "unexpected extra definition");
+      MCTF_ASSERT_INT_EQ((int)pgmoneta_deque_size(attrs->attributes), (int)expected_attrs[idx], cleanup, "unexpected attribute count");
+      MCTF_ASSERT_INT_EQ((int)pgmoneta_deque_size(attrs->values), 1, cleanup, "expected 1 value per definition");
+
+      val = (struct prometheus_value*)pgmoneta_deque_peek(attrs->values, NULL);
+      MCTF_ASSERT_PTR_NONNULL(val, cleanup, "missing value");
+      MCTF_ASSERT(pgmoneta_compare_string(val->value, (char*)values[idx]), cleanup, "unexpected sample value");
+      idx++;
+   }
+
+cleanup:
+   pgmoneta_deque_iterator_destroy(iter);
+   if (thread_started)
+   {
+      if (listen_fd >= 0)
+      {
+         shutdown(listen_fd, SHUT_RDWR);
+      }
+      pthread_join(thread, NULL);
+   }
+   if (listen_fd >= 0)
+   {
+      close(listen_fd);
+   }
+   pgmoneta_prometheus_client_destroy_bridge(bridge);
+   if (have_saved_config && config != NULL)
+   {
+      memcpy(config->host, saved_host, sizeof(config->host));
+      config->metrics = saved_metrics;
+      memcpy(config->metrics_cert_file, saved_cert, sizeof(config->metrics_cert_file));
+      memcpy(config->metrics_key_file, saved_key, sizeof(config->metrics_key_file));
    }
    pgmoneta_test_teardown();
    MCTF_FINISH();
