@@ -19,7 +19,7 @@ pgmoneta-muse currently supports migrating file level incremental backups and fu
 - PgBackRest manages backups at stanza level, while pgmoneta is at server level. As a result, backups under one stanza will be migrated under one designated server.
 - pgmoneta does not support incremental backup branching, so only one backup and its direct ancestors will be migrated at a time. We currently do not support multiple chains in one directory. 
 - pgmoneta-muse currently does not migrate the master key vault automatically. If you wish to encrypt the migrated backup, first configure the master key using `pgmoneta-admin master-key` command.
-- pgmoneta-muse never changes the backups and WAL that are already in `base_dir`. A migration is refused when a backup with the same label is already there, and only WAL segments that are missing are added. If a migration fails, only what it wrote is removed, and if it is killed, pgmoneta removes the incomplete backups at its next start. Stop pgmoneta while pgmoneta-muse runs, since its retention could otherwise remove a backup that is still being written.
+- pgmoneta-muse never changes the backups and WAL that are already in `base_dir`, and only WAL segments that are missing are added. A backup it migrated before from the same pgBackRest backup of the same database system, with the same `compression` and `encryption`, is reused, so an incremental can be migrated after its full and a migration can be run again. Any other backup with the same label makes the migration fail, which includes backups migrated by an older pgmoneta-muse, as they don't record their pgBackRest backup. If a migration fails, only what it wrote is removed. If it is killed, the next run migrates its incomplete backups again, or pgmoneta removes them at its next start. Only one pgmoneta-muse can migrate into a `base_dir` at a time, a second one is refused. Stop pgmoneta while pgmoneta-muse runs, since its retention could otherwise remove a backup that is still being written.
 
 ## Usage
 Before you run, chown your archive directory to `pgmoneta` user. Below is an example command to migrate a chain of backups that ends at `20260621-223831F_20260621-224309I` to server `primary`.
@@ -27,7 +27,7 @@ Before you run, chown your archive directory to `pgmoneta` user. Below is an exa
 pgmoneta-muse -s primary -b 20260621-223831F_20260621-224309I -c ~/workspace/pgmoneta.conf
 ```
 
-Add `-d` (`--dry-run`) to check that the backup can be migrated without writing anything.
+Add `-d` (`--dry-run`) to check that the backup can be migrated, and which backups would be reused, without writing anything.
 
 The configuration file `pgmoneta.conf` is your main configuration file and can be used by pgmoneta core. Configure the muse with a dedicated `muse` section. You do not need to configure the server part at migration time. An example is shown below.
 

@@ -46,10 +46,13 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <libgen.h>
 #include <stdio.h>
 #include <time.h>
+#include <unistd.h>
+#include <sys/file.h>
 
 #define PGBACKREST_BACKUP_INFO      "backup.info"
 #define PGBACKREST_BACKUP_MANIFEST  "backup.manifest"
@@ -61,6 +64,14 @@
 #define PGBACKREST_WAL_CHECKSUM_LEN 40
 #define PG_WAL_DIR                  "pg_wal/"
 #define HISTORY_SUFFIX              ".history"
+#define MUSE_SOURCE_KEY             "pgbackrest"
+#define MUSE_SYSTEM_KEY             "pgbackrest_system_id"
+
+enum label_action {
+   LABEL_MIGRATE,
+   LABEL_REDO,  /* left by a migration that didn't finish */
+   LABEL_REUSE, /* migrated before from the same pgBackRest backup */
+};
 
 struct pgbackrest_backup_info
 {
@@ -72,10 +83,13 @@ struct pgbackrest_backup_info
    char* target_backup_id;
    char** backup_chain; // from oldest to newest
    int backup_chain_size;
+   enum label_action action;
    char* backup_parent;
    size_t restore_size;
    time_t start_time;
    int type;
+   int db_id;
+   uint64_t db_system_id;
 };
 
 struct pgbackrest_manifest
@@ -104,7 +118,13 @@ struct timeline_history
 static int load_backup_info(char* source_dir, char* workspace, char** password, struct art** backups);
 static int load_archive_password(char* source_wal_dir, char* workspace_dir, char** password);
 static void build_target_dir(char* source_dir, char* server, char** target_data_dir, char** target_wal_dir);
-static int check_target_labels(struct art* backups, struct pgbackrest_backup_info* bck, char* target_data_dir);
+static struct pgbackrest_backup_info* chain_backup(struct art* backups, struct pgbackrest_backup_info* bck, int i);
+static int plan_target_labels(struct art* backups, struct pgbackrest_backup_info* bck, char* target_data_dir);
+static int check_reusable(struct pgbackrest_backup_info* b, char* target_data_dir);
+static bool has_comment(char* comments, char* expected);
+static void report_plan(struct art* backups, struct pgbackrest_backup_info* bck);
+static int remove_left_over(struct pgbackrest_backup_info* b, char* target_data_dir);
+static int load_migrated_manifest(struct art* manifests, struct pgbackrest_backup_info* b, char* target_data_dir);
 static int get_existing_wal(char* target_wal_dir, struct art** existing);
 static int publish_wal(char* staging_wal_dir, char* target_wal_dir, struct art* created_wal);
 static int compress_encrypt_wal(struct art** created_wal);
@@ -156,6 +176,7 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
    char* target_wal_dir = NULL;
    char* staging_wal_dir = NULL;
    char* password = NULL;
+   int lock_fd = -1;
    struct art* backups = NULL;
    struct art* manifests = NULL;
    struct art* created_backups = NULL;
@@ -192,14 +213,45 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
       pgmoneta_log_info("Found backup info of %s, backup start time %ld", backup_id, bck->start_time);
    }
 
-   if (check_target_labels(backups, bck, target_data_dir))
+   /* Another run could be writing a backup that still has its marker, so it must not
+    * be taken for one left by a run that died */
+   if (!dry_run)
+   {
+      if (pgmoneta_mkdir(target_base_dir) ||
+          (lock_fd = open(target_base_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1)
+      {
+         pgmoneta_log_error("Failed to open %s: %s", target_base_dir, strerror(errno));
+         goto error;
+      }
+      if (flock(lock_fd, LOCK_EX | LOCK_NB) == -1)
+      {
+         if (errno == EWOULDBLOCK)
+         {
+            pgmoneta_log_error("Another pgmoneta-muse is migrating into %s", target_base_dir);
+         }
+         else
+         {
+            pgmoneta_log_error("Failed to lock %s: %s", target_base_dir, strerror(errno));
+         }
+         goto error;
+      }
+   }
+
+   if (plan_target_labels(backups, bck, target_data_dir))
    {
       goto error;
    }
 
+   if (bck->action == LABEL_REUSE)
+   {
+      printf("Backup %s is already migrated as %s, nothing to do\n", backup_id, bck->target_backup_id);
+      pgmoneta_log_info("Backup %s is already migrated as %s%s, nothing to do", backup_id, target_data_dir, bck->target_backup_id);
+      goto done;
+   }
+
    if (dry_run)
    {
-      pgmoneta_log_info("Dry run: %s and %d parent backup(s) can be migrated to %s", backup_id, bck->backup_chain_size, target_data_dir);
+      report_plan(backups, bck);
       goto done;
    }
 
@@ -214,6 +266,14 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
    {
       pgmoneta_log_error("Failed to create target wal directory at %s", target_wal_dir);
       goto error;
+   }
+
+   for (int i = 0; i <= bck->backup_chain_size; i++)
+   {
+      if (remove_left_over(chain_backup(backups, bck, i), target_data_dir))
+      {
+         goto error;
+      }
    }
 
    /* The backups take their WAL from here, and only what pgmoneta doesn't have yet goes to the archive */
@@ -240,6 +300,17 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
       {
          pgmoneta_log_error("Failed to find parent backup %s", parent_backup_id);
          goto error;
+      }
+      if (b->action == LABEL_REUSE)
+      {
+         if (load_migrated_manifest(manifests, b, target_data_dir))
+         {
+            goto error;
+         }
+         prev_backup = b;
+         printf("Reusing backup %s, migrated before as %s\n", parent_backup_id, b->target_backup_id);
+         pgmoneta_log_info("Reusing parent backup %s, migrated before as %s", parent_backup_id, b->target_backup_id);
+         continue;
       }
       if (migrate_pgbackrest_backup(manifests, prev_backup, b, password, workspace, source_data_dir, target_data_dir, staging_wal_dir, created_backups, markers))
       {
@@ -289,6 +360,10 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
    iter = NULL;
 
 done:
+   if (lock_fd != -1)
+   {
+      close(lock_fd);
+   }
    free(password);
    free(target_data_dir);
    free(target_wal_dir);
@@ -306,6 +381,10 @@ error:
    delete_created(created_wal, false);
    delete_created(created_backups, true);
    delete_created(markers, false);
+   if (lock_fd != -1)
+   {
+      close(lock_fd);
+   }
    free(target_data_dir);
    free(target_wal_dir);
    free(staging_wal_dir);
@@ -318,17 +397,29 @@ error:
    return 1;
 }
 
+static struct pgbackrest_backup_info*
+chain_backup(struct art* backups, struct pgbackrest_backup_info* bck, int i)
+{
+   if (i == bck->backup_chain_size)
+   {
+      return bck;
+   }
+
+   return (struct pgbackrest_backup_info*)pgmoneta_art_search(backups, bck->backup_chain[i]);
+}
+
 static int
-check_target_labels(struct art* backups, struct pgbackrest_backup_info* bck, char* target_data_dir)
+plan_target_labels(struct art* backups, struct pgbackrest_backup_info* bck, char* target_data_dir)
 {
    char* label = NULL;
    char* path = NULL;
    char* marker = NULL;
+   char* first_migrated = NULL;
    struct pgbackrest_backup_info* b = NULL;
 
    for (int i = 0; i <= bck->backup_chain_size; i++)
    {
-      b = i < bck->backup_chain_size ? (struct pgbackrest_backup_info*)pgmoneta_art_search(backups, bck->backup_chain[i]) : bck;
+      b = chain_backup(backups, bck, i);
       if (b == NULL)
       {
          pgmoneta_log_error("Failed to find parent backup %s", bck->backup_chain[i]);
@@ -343,10 +434,32 @@ check_target_labels(struct art* backups, struct pgbackrest_backup_info* bck, cha
          goto error;
       }
 
-      if (pgmoneta_exists(path) || pgmoneta_exists(marker))
+      if (pgmoneta_exists(marker))
       {
-         pgmoneta_log_error("Backup %s already exists in %s, so %s can't be migrated", label, target_data_dir, b->backup_id);
-         goto error;
+         b->action = LABEL_REDO;
+      }
+      else if (pgmoneta_exists(path))
+      {
+         /* A backup is linked to the one before it, so it can only be reused if that one is too */
+         if (first_migrated != NULL)
+         {
+            pgmoneta_log_error("Backup %s already exists in %s, but %s before it has to be migrated, so %s can't be migrated", label, target_data_dir, first_migrated, b->backup_id);
+            goto error;
+         }
+         if (check_reusable(b, target_data_dir))
+         {
+            goto error;
+         }
+         b->action = LABEL_REUSE;
+      }
+      else
+      {
+         b->action = LABEL_MIGRATE;
+      }
+
+      if (b->action != LABEL_REUSE && first_migrated == NULL)
+      {
+         first_migrated = b->backup_id;
       }
 
       free(path);
@@ -360,6 +473,204 @@ check_target_labels(struct art* backups, struct pgbackrest_backup_info* bck, cha
 error:
    free(path);
    free(marker);
+   return 1;
+}
+
+static int
+check_reusable(struct pgbackrest_backup_info* b, char* target_data_dir)
+{
+   char* info_path = NULL;
+   char source[MAX_COMMENT];
+   char system[MAX_COMMENT];
+   struct backup* existing = NULL;
+   struct main_configuration* conf = NULL;
+
+   conf = (struct main_configuration*)shmem;
+
+   info_path = pgmoneta_format_and_append(NULL, "%s%s/backup.info", target_data_dir, b->target_backup_id);
+   if (info_path == NULL)
+   {
+      goto error;
+   }
+
+   if (!pgmoneta_exists(info_path))
+   {
+      pgmoneta_log_error("Backup %s already exists in %s without a backup.info, so %s can't be migrated", b->target_backup_id, target_data_dir, b->backup_id);
+      goto error;
+   }
+
+   if (pgmoneta_load_info_file(info_path, &existing))
+   {
+      pgmoneta_log_error("Failed to read %s, so %s can't be migrated", info_path, b->backup_id);
+      goto error;
+   }
+
+   /* A pgBackRest backup id is only a timestamp, so another cluster can have the same one */
+   pgmoneta_snprintf(source, sizeof(source), "%s|%s", MUSE_SOURCE_KEY, b->backup_id);
+   pgmoneta_snprintf(system, sizeof(system), "%s|%" PRIu64, MUSE_SYSTEM_KEY, b->db_system_id);
+   if (!has_comment(existing->comments, source) || !has_comment(existing->comments, system))
+   {
+      pgmoneta_log_error("Backup %s already exists in %s and wasn't migrated from %s of database system %" PRIu64 ", so it can't be migrated", b->target_backup_id, target_data_dir, b->backup_id, b->db_system_id);
+      goto error;
+   }
+
+   if (existing->valid != VALID_TRUE)
+   {
+      pgmoneta_log_error("Backup %s in %s, migrated from %s, isn't valid, so it can't be reused", b->target_backup_id, target_data_dir, b->backup_id);
+      goto error;
+   }
+
+   if (existing->compression != conf->compression_type || existing->encryption != conf->common.encryption)
+   {
+      pgmoneta_log_error("Backup %s in %s, migrated from %s, has another compression or encryption than the configuration, so it can't be reused", b->target_backup_id, target_data_dir, b->backup_id);
+      goto error;
+   }
+
+   free(info_path);
+   free(existing);
+   return 0;
+
+error:
+   free(info_path);
+   free(existing);
+   return 1;
+}
+
+static bool
+has_comment(char* comments, char* expected)
+{
+   size_t length = strlen(expected);
+   char* p = comments;
+
+   /* Comments are key|value pairs separated by commas */
+   while (p != NULL && *p != '\0')
+   {
+      char* end = strchr(p, ',');
+      size_t n = end != NULL ? (size_t)(end - p) : strlen(p);
+
+      if (n == length && strncmp(p, expected, length) == 0)
+      {
+         return true;
+      }
+
+      p = end != NULL ? end + 1 : NULL;
+   }
+
+   return false;
+}
+
+static void
+report_plan(struct art* backups, struct pgbackrest_backup_info* bck)
+{
+   struct pgbackrest_backup_info* b = NULL;
+   char* what = NULL;
+
+   for (int i = 0; i <= bck->backup_chain_size; i++)
+   {
+      b = chain_backup(backups, bck, i);
+      what = b->action == LABEL_REUSE  ? "would be reused, migrated before"
+             : b->action == LABEL_REDO ? "would be migrated again"
+                                       : "would be migrated";
+
+      printf("%s: %s as %s\n", b->backup_id, what, b->target_backup_id);
+      pgmoneta_log_info("%s: %s as %s", b->backup_id, what, b->target_backup_id);
+   }
+}
+
+static int
+remove_left_over(struct pgbackrest_backup_info* b, char* target_data_dir)
+{
+   char* path = NULL;
+   char* marker = NULL;
+
+   if (b->action != LABEL_REDO)
+   {
+      return 0;
+   }
+
+   path = pgmoneta_format_and_append(NULL, "%s%s", target_data_dir, b->target_backup_id);
+   marker = pgmoneta_format_and_append(NULL, "%s%s%s", target_data_dir, b->target_backup_id, BACKUP_INCOMPLETE_SUFFIX);
+   if (path == NULL || marker == NULL)
+   {
+      goto error;
+   }
+
+   /* The marker goes last, so the directory is never left without it */
+   pgmoneta_log_warn("Removing %s, left by a migration that didn't finish", path);
+   if (pgmoneta_exists(path) && pgmoneta_delete_directory(path))
+   {
+      pgmoneta_log_error("Failed to remove %s", path);
+      goto error;
+   }
+   pgmoneta_delete_file(marker, NULL);
+   if (pgmoneta_exists(marker))
+   {
+      pgmoneta_log_error("Failed to remove %s", marker);
+      goto error;
+   }
+
+   free(path);
+   free(marker);
+   return 0;
+
+error:
+   free(path);
+   free(marker);
+   return 1;
+}
+
+static int
+load_migrated_manifest(struct art* manifests, struct pgbackrest_backup_info* b, char* target_data_dir)
+{
+   char* path = NULL;
+   struct json* manifest = NULL;
+   struct json* files = NULL;
+   struct json* cached = NULL;
+   struct json* copy = NULL;
+   struct json_iterator* iter = NULL;
+
+   /* backup_manifest is never compressed or encrypted */
+   path = pgmoneta_format_and_append(NULL, "%s%s/data/backup_manifest", target_data_dir, b->target_backup_id);
+   if (path == NULL || pgmoneta_json_read_file(path, &manifest))
+   {
+      pgmoneta_log_error("Failed to read the manifest of backup %s", b->target_backup_id);
+      goto error;
+   }
+
+   files = (struct json*)pgmoneta_json_get(manifest, MANIFEST_KEY_FILES);
+   if (files == NULL)
+   {
+      pgmoneta_log_error("No files in %s", path);
+      goto error;
+   }
+
+   if (insert_manifest_files(manifests, b->backup_id, &cached) ||
+       pgmoneta_json_iterator_create(files, &iter))
+   {
+      goto error;
+   }
+
+   while (pgmoneta_json_iterator_next(iter))
+   {
+      if (pgmoneta_json_clone((struct json*)pgmoneta_value_data(iter->value), &copy) ||
+          pgmoneta_json_append(cached, (uintptr_t)copy, ValueJSON))
+      {
+         pgmoneta_log_error("Failed to load the manifest of backup %s", b->target_backup_id);
+         goto error;
+      }
+      copy = NULL;
+   }
+
+   pgmoneta_json_iterator_destroy(iter);
+   pgmoneta_json_destroy(manifest);
+   free(path);
+   return 0;
+
+error:
+   pgmoneta_json_destroy(copy);
+   pgmoneta_json_iterator_destroy(iter);
+   pgmoneta_json_destroy(manifest);
+   free(path);
    return 1;
 }
 
@@ -833,15 +1144,22 @@ parse_pgbackrest_backup_info(char* path, char** password, struct art** backups)
    struct art* dict = NULL;
    struct json* backup_data = NULL;
    struct pgbackrest_backup_info* bck = NULL;
+   struct art* system_ids = NULL;
+   struct art_iterator* iter = NULL;
+   struct json* db = NULL;
    char* pass = NULL;
    char buffer[INFO_BUFFER_SIZE];
    char section[128];
+   char db_id[MISC_LENGTH];
    FILE* file = NULL;
 
    *password = NULL;
    *backups = NULL;
 
-   pgmoneta_art_create(&dict);
+   if (pgmoneta_art_create(&dict) || pgmoneta_art_create(&system_ids))
+   {
+      goto error;
+   }
 
    if (pgmoneta_fopen_secure(path, "r", &file))
    {
@@ -910,6 +1228,17 @@ parse_pgbackrest_backup_info(char* path, char** password, struct art** backups)
          pgmoneta_json_destroy(backup_data);
          backup_data = NULL;
       }
+      else if (pgmoneta_compare_string(section, "[db:history]"))
+      {
+         if (pgmoneta_json_parse_string(value, &db) ||
+             pgmoneta_art_insert(system_ids, key, (uintptr_t)pgmoneta_json_get(db, "db-system-id"), ValueUInt64))
+         {
+            pgmoneta_log_error("unable to parse database history %s", value);
+            goto error;
+         }
+         pgmoneta_json_destroy(db);
+         db = NULL;
+      }
       else if (pgmoneta_compare_string(PGBACKREST_PASSWORD_KEY, &key[0]))
       {
          // remove the double quotes
@@ -917,6 +1246,27 @@ parse_pgbackrest_backup_info(char* path, char** password, struct art** backups)
          pass = pgmoneta_append(pass, &value[1]);
       }
    }
+
+   /* A backup names its cluster by db-id, [db:history] has the system identifier of each */
+   if (pgmoneta_art_iterator_create(dict, &iter))
+   {
+      goto error;
+   }
+   while (pgmoneta_art_iterator_next(iter))
+   {
+      bck = (struct pgbackrest_backup_info*)pgmoneta_value_data(iter->value);
+      pgmoneta_snprintf(db_id, sizeof(db_id), "%d", bck->db_id);
+      if (!pgmoneta_art_contains_key(system_ids, db_id))
+      {
+         pgmoneta_log_error("No database history %s for backup %s", db_id, bck->backup_id);
+         bck = NULL;
+         goto error;
+      }
+      bck->db_system_id = (uint64_t)pgmoneta_art_search(system_ids, db_id);
+   }
+   bck = NULL;
+   pgmoneta_art_iterator_destroy(iter);
+   pgmoneta_art_destroy(system_ids);
 
    if (file != NULL)
    {
@@ -935,8 +1285,11 @@ error:
    }
 
    free(pass);
+   pgmoneta_art_iterator_destroy(iter);
+   pgmoneta_art_destroy(system_ids);
    pgmoneta_art_destroy(dict);
    pgmoneta_json_destroy(backup_data);
+   pgmoneta_json_destroy(db);
    pgbackrest_backup_info_destroy(bck);
    return 1;
 }
@@ -976,6 +1329,7 @@ pgbackrest_backup_info_create(char* backup_id, struct json* info, struct pgbackr
    b->lsn_stop = pgmoneta_append(b->lsn_stop, (char*)pgmoneta_json_get(info, "backup-lsn-stop"));
    b->restore_size = (size_t)pgmoneta_json_get(info, "backup-info-size");
    b->start_time = (time_t)pgmoneta_json_get(info, "backup-timestamp-start");
+   b->db_id = (int)pgmoneta_json_get(info, "db-id");
    assert(b->restore_size != 0 && b->start_time != 0);
 
    type = (char*)pgmoneta_json_get(info, "backup-type");
@@ -2346,6 +2700,8 @@ set_backup_info(char* target_backup_data_path, struct pgbackrest_backup_info* ba
    bck->compression = conf->compression_type;
    bck->encryption = conf->common.encryption;
    memcpy(bck->label, backup_info->target_backup_id, strlen(backup_info->target_backup_id));
+   /* Lets a later migration of the same chain reuse this backup */
+   pgmoneta_snprintf(bck->comments, sizeof(bck->comments), "%s|%s,%s|%" PRIu64, MUSE_SOURCE_KEY, backup_info->backup_id, MUSE_SYSTEM_KEY, backup_info->db_system_id);
    if (pgmoneta_read_wal(target_backup_data_path, &wal))
    {
       pgmoneta_log_error("Failed to get wal from %spg_wal/", target_backup_data_path);

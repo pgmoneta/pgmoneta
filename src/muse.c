@@ -225,11 +225,11 @@ main(int argc, char** argv)
    free(workspace);
    if (dry_run)
    {
-      printf("pgmoneta-muse: %s can be migrated, nothing was written\n", backup_id);
+      printf("pgmoneta-muse: Dry run of %s passed, nothing was written\n", backup_id);
    }
    else
    {
-      printf("pgmoneta-muse: Successfully migrated source backup(s) from %s, see logs for more details\n", backup_id);
+      printf("pgmoneta-muse: %s and the backups before it are in pgmoneta, see logs for more details\n", backup_id);
    }
    return 0;
 
@@ -268,8 +268,8 @@ usage(void)
    printf("\n");
    printf("Options:\n");
    printf("  -c, --config CONFIG_FILE  Set the path to the pgmoneta_muse.conf file\n");
-   printf("  -d, --dry-run             Check that the backup can be migrated, without writing anything\n");
-   printf("  -b, --backup-id BACKUP_ID Set the final backup in the backup chain, all backups in the chain will be migrated\n");
+   printf("  -d, --dry-run             Check that the backup can be migrated, and which backups would be reused, without writing anything\n");
+   printf("  -b, --backup-id BACKUP_ID Set the final backup in the backup chain, all backups in the chain will be migrated, or reused when they were migrated before\n");
    printf("  -L, --logfile FILE        Set the log file\n");
    printf("  -s, --server SERVER       Set the target server name the backups correspond to post migration\n");
    printf("  -V, --version             Display version information\n");
