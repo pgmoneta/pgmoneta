@@ -36,8 +36,15 @@
 #include <err.h>
 
 static void
+version(void)
+{
+   printf("pgmoneta-walbridge %s\n", VERSION);
+}
+
+static void
 usage(void)
 {
+   printf("pgmoneta-walbridge %s\n", VERSION);
    printf("  WAL protocol proxy from upstream Postgres to a durable local WAL store\n");
    printf("\n");
    printf("Usage:\n");
@@ -46,7 +53,11 @@ usage(void)
    printf("Options:\n");
    printf("  -c, --config CONFIG_FILE  Set the path to the pgmoneta.conf file\n");
    printf("  -u, --users USERS_FILE    Set the path to the pgmoneta_users.conf file\n");
+   printf("  -V, --version             Display version information\n");
    printf("  -?, --help                Display help\n");
+   printf("\n");
+   printf("pgmoneta: %s\n", PGMONETA_HOMEPAGE);
+   printf("Report bugs: %s\n", PGMONETA_ISSUES);
 }
 
 int
@@ -62,6 +73,7 @@ main(int argc, char** argv)
    cli_option options[] = {
       {"c", "config", true},
       {"u", "users", true},
+      {"V", "version", false},
       {"?", "help", false},
    };
    cli_result* results = NULL;
@@ -92,6 +104,11 @@ main(int argc, char** argv)
       else if (pgmoneta_compare_string(optname, "u") || pgmoneta_compare_string(optname, "users"))
       {
          users_arg = optarg;
+      }
+      else if (pgmoneta_compare_string(optname, "V") || pgmoneta_compare_string(optname, "version"))
+      {
+         version();
+         exit(0);
       }
       else if (pgmoneta_compare_string(optname, "?") || pgmoneta_compare_string(optname, "help"))
       {
