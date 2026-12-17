@@ -41,6 +41,7 @@
 #include <value.h>
 #include <walfile.h>
 #include <walfile/pg_control.h>
+#include <walfile/relpath.h>
 #include <walfile/rmgr.h>
 #include <walbridge/wal_store.h>
 #include <mctf.h>
@@ -1025,6 +1026,56 @@ cleanup:
       unlink(path);
       free(path);
    }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_wal_tablespace_version_directory)
+{
+   struct server* saved_server_config = server_config;
+   struct server srv;
+   char* version_dir = NULL;
+   char* version_dir_18 = NULL;
+   char* version_dir_19 = NULL;
+   char* rel_path = NULL;
+   char* unsupported_dir = NULL;
+
+   pgmoneta_test_setup();
+
+   memset(&srv, 0, sizeof(srv));
+   srv.version = 16;
+   server_config = &srv;
+
+   version_dir = pgmoneta_wal_get_tablespace_version_directory();
+   MCTF_ASSERT_PTR_NONNULL(version_dir, cleanup, "tablespace version directory should not be NULL");
+   MCTF_ASSERT_STR_EQ(version_dir, "PG_16_202307071", cleanup, "unexpected tablespace version directory");
+
+   rel_path = pgmoneta_wal_get_relation_path(16384, 16385, 16386, INVALID_BACKEND_ID, MAIN_FORKNUM);
+   MCTF_ASSERT_PTR_NONNULL(rel_path, cleanup, "custom tablespace relation path should not be NULL");
+   MCTF_ASSERT_STR_EQ(rel_path, "pg_tblspc/16385/PG_16_202307071/16384/16386", cleanup,
+                      "unexpected custom tablespace relation path");
+
+   srv.version = 18;
+   version_dir_18 = pgmoneta_wal_get_tablespace_version_directory();
+   MCTF_ASSERT_PTR_NONNULL(version_dir_18, cleanup, "tablespace version directory for 18 should not be NULL");
+   MCTF_ASSERT_STR_EQ(version_dir_18, "PG_18_202506291", cleanup, "unexpected tablespace version directory for 18");
+
+   srv.version = 19;
+   version_dir_19 = pgmoneta_wal_get_tablespace_version_directory();
+   MCTF_ASSERT_PTR_NONNULL(version_dir_19, cleanup, "tablespace version directory for 19 should not be NULL");
+   MCTF_ASSERT_STR_EQ(version_dir_19, "PG_19_202610061", cleanup, "unexpected tablespace version directory for 19");
+
+   srv.version = 99;
+   unsupported_dir = pgmoneta_wal_get_tablespace_version_directory();
+   MCTF_ASSERT_PTR_NULL(unsupported_dir, cleanup, "unsupported version should return NULL");
+
+cleanup:
+   server_config = saved_server_config;
+   free(version_dir);
+   free(version_dir_18);
+   free(version_dir_19);
+   free(rel_path);
+   free(unsupported_dir);
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }

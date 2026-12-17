@@ -164,19 +164,15 @@ pgmoneta_wal_get_tablespace_version_directory(void)
       goto error;
    }
 
-   result = (char*)malloc(MAX_VERSION_DIR_SIZE);
-   if (!result)
-   {
-      goto error;
-   }
-
+   catalog_version = pgmoneta_wal_get_catalog_version_number();
    if (!catalog_version)
    {
       goto error;
    }
 
-   if (!pgmoneta_format_and_append(result, "PG_%d_%s",
-                                   server_config->version, catalog_version))
+   result = pgmoneta_format_and_append(result, "PG_%d_%s",
+                                       server_config->version, catalog_version);
+   if (!result)
    {
       goto error;
    }
@@ -194,15 +190,19 @@ pgmoneta_wal_get_catalog_version_number(void)
    switch (server_config->version)
    {
       case 13:
-         return "202004022";
+         return "202007201";
       case 14:
-         return "202104081";
+         return "202107181";
       case 15:
-         return "202204062";
+         return "202209061";
       case 16:
-         return "202303311";
+         return "202307071";
       case 17:
-         return "202407111";
+         return "202406281";
+      case 18:
+         return "202506291";
+      case 19:
+         return "202610061";
       default:
          return NULL;
    }
