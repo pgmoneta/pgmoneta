@@ -208,6 +208,8 @@ pgmoneta_delete_wal(int srv)
 
       free(wal_shipping);
       wal_shipping = NULL;
+
+      pgmoneta_storage_remote_wal_delete_older_than(srv, srv_wal);
    }
 
    for (int i = 0; i < number_of_backups; i++)

@@ -199,3 +199,70 @@ MCTF_INTEGRATION_TEST(test_remote_second_backup_succeeds)
 cleanup:
    MCTF_FINISH();
 }
+
+/* Completed WAL segments must ship to SSH, S3, and Azure when all are enabled. */
+MCTF_INTEGRATION_TEST(test_remote_wal_shipping_all_backends)
+{
+   const struct mctf_se* s3_ctx = NULL;
+   const struct mctf_se* ssh_ctx = NULL;
+   char wal_seg[64] = {0};
+   char s3_cmd[MAX_PATH];
+   char ssh_cmd[MAX_PATH];
+   char azure_blob[MAX_PATH];
+   bool s3_found = false;
+   bool azure_found = false;
+   bool ssh_found = false;
+
+   if (storage_status == MCTF_SKIPPED)
+   {
+      MCTF_SKIP("no container engine / test environment");
+   }
+   MCTF_ASSERT(storage_status == MCTF_OK, cleanup, "storage backend setup failed");
+
+   s3_ctx = mctf_se_context_for(MCTF_BACKEND_VERSITYGW);
+   ssh_ctx = mctf_se_context_for(MCTF_BACKEND_SSH);
+   MCTF_ASSERT_PTR_NONNULL(s3_ctx, cleanup, "no S3 backend context");
+   MCTF_ASSERT_PTR_NONNULL(ssh_ctx, cleanup, "no SSH backend context");
+
+   MCTF_ASSERT(mctf_se_emit_wal_name(wal_seg, sizeof(wal_seg)) == MCTF_OK,
+               cleanup, "failed to emit WAL record and query filename");
+   MCTF_ASSERT(mctf_se_switch_wal() == MCTF_OK, cleanup, "pg_switch_wal failed");
+
+   pgmoneta_snprintf(s3_cmd, sizeof(s3_cmd),
+                     "test -s /tmp/versitygw/data/%s/primary/wal/%s",
+                     s3_ctx->bucket, wal_seg);
+   pgmoneta_snprintf(ssh_cmd, sizeof(ssh_cmd),
+                     "test -s /home/pgmoneta/upload/primary/wal/%s",
+                     wal_seg);
+   pgmoneta_snprintf(azure_blob, sizeof(azure_blob),
+                     "pgmoneta/primary/wal/%s",
+                     wal_seg);
+
+   for (int i = 0; i < 30; i++)
+   {
+      if (!s3_found && mctf_container_exec((struct mctf_container*)&s3_ctx->container, s3_cmd, NULL) == 0)
+      {
+         s3_found = true;
+      }
+      if (!azure_found && mctf_se_azure_blob_exists(azure_blob))
+      {
+         azure_found = true;
+      }
+      if (!ssh_found && mctf_container_exec((struct mctf_container*)&ssh_ctx->container, ssh_cmd, NULL) == 0)
+      {
+         ssh_found = true;
+      }
+      if (s3_found && azure_found && ssh_found)
+      {
+         break;
+      }
+      sleep(1);
+   }
+
+   MCTF_ASSERT(s3_found, cleanup, "WAL segment %s missing on S3", wal_seg);
+   MCTF_ASSERT(azure_found, cleanup, "WAL segment %s missing on Azure", wal_seg);
+   MCTF_ASSERT(ssh_found, cleanup, "WAL segment %s missing on SSH", wal_seg);
+
+cleanup:
+   MCTF_FINISH();
+}
