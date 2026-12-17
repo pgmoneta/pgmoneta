@@ -69,7 +69,6 @@ pgmoneta_wal_get_current_magic(void)
 }
 
 static int decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlog_record* record, uint32_t block_size, uint16_t magic_value, xlog_rec_ptr lsn);
-static void record_json(struct decoded_xlog_record* record, uint16_t magic_value, struct xid_timestamp_map* xid_ts_map, struct value** value);
 static bool get_record_block_tag_extended(struct decoded_xlog_record* pRecord, int id, struct rel_file_locator* pLocator, enum fork_number* pNumber, block_number* pInt, buffer* pVoid);
 static int magic_value_to_postgres_version(uint16_t magic_value);
 static int compare_xid_timestamp_entries(struct value* a, struct value* b);
@@ -1902,7 +1901,7 @@ pgmoneta_wal_record_display(struct decoded_xlog_record* record, uint16_t magic_v
    char* end_lsn_string = NULL;
    char* enhanced_desc = NULL;
    char* timestamp_str = NULL;
-   struct value* record_serialized = NULL;
+   struct json* record_serialized = NULL;
    char* value_str = NULL;
    uint32_t rec_len = 0;
    uint32_t fpi_len = 0;
@@ -1966,10 +1965,10 @@ pgmoneta_wal_record_display(struct decoded_xlog_record* record, uint16_t magic_v
          {
             fprintf(out, ",\n{\"Record\": ");
          }
-         record_json(record, magic_value, xid_ts_map, &record_serialized);
-         value_str = pgmoneta_value_to_string(record_serialized, FORMAT_JSON_COMPACT, NULL, 0);
+         record_serialized = pgmoneta_wal_record_json(record, magic_value, xid_ts_map);
+         value_str = pgmoneta_json_to_string(record_serialized, FORMAT_JSON_COMPACT, NULL, 0);
          fprintf(out, "%s}", value_str);
-         pgmoneta_value_destroy(record_serialized);
+         pgmoneta_json_destroy(record_serialized);
          record_serialized = NULL;
          free(value_str);
          value_str = NULL;
@@ -2053,7 +2052,7 @@ cleanup:
    free(value_str);
    if (record_serialized != NULL)
    {
-      pgmoneta_value_destroy(record_serialized);
+      pgmoneta_json_destroy(record_serialized);
    }
 }
 
@@ -2399,8 +2398,8 @@ no:
    return false;
 }
 
-static void
-record_json(struct decoded_xlog_record* record, uint16_t magic_value, struct xid_timestamp_map* xid_ts_map, struct value** value)
+struct json*
+pgmoneta_wal_record_json(struct decoded_xlog_record* record, uint16_t magic_value, struct xid_timestamp_map* xid_ts_map)
 {
    char* rm_desc = NULL;
    char* backup_str = NULL;
@@ -2408,7 +2407,10 @@ record_json(struct decoded_xlog_record* record, uint16_t magic_value, struct xid
    uint32_t rec_len;
    uint32_t fpi_len;
 
-   pgmoneta_json_create(&record_json);
+   if (pgmoneta_json_create(&record_json))
+   {
+      return NULL;
+   }
 
    if (record->partial)
    {
@@ -2417,6 +2419,7 @@ record_json(struct decoded_xlog_record* record, uint16_t magic_value, struct xid
    }
 
    get_record_length(record, &rec_len, &fpi_len);
+   pgmoneta_wal_set_current_magic(magic_value);
 
    if (rmgr_table[record->header.xl_rmid].rm_desc != NULL)
    {
@@ -2461,9 +2464,9 @@ record_json(struct decoded_xlog_record* record, uint16_t magic_value, struct xid
    pgmoneta_json_put(record_json, "Description", (uintptr_t)backup_str, ValueString);
 
 finish:
-   pgmoneta_value_create(ValueJSON, (uintptr_t)record_json, value);
    free(rm_desc);
    free(backup_str);
+   return record_json;
 }
 
 static bool
