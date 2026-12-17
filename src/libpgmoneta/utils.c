@@ -3465,8 +3465,6 @@ pgmoneta_symlink_at_file(char* from, char* to)
    int ret;
    char* from_copy = NULL;
    char* dir_path;
-   char* ret_path;
-   char absolute_path[MAX_PATH];
 
    if (pgmoneta_copy_string(from, &from_copy))
    {
@@ -3484,20 +3482,15 @@ pgmoneta_symlink_at_file(char* from, char* to)
    {
       pgmoneta_log_debug("Could not open parent directory: %s (%s)", dir_path, strerror(errno));
       errno = 0;
-      ret = 1;
+      free(from_copy);
+      return 1;
    }
 
    if (!pgmoneta_starts_with(from, "/"))
    {
-      memset(absolute_path, 0, sizeof(absolute_path));
-      ret_path = realpath(from, absolute_path);
-      if (ret_path == NULL)
-      {
-         free(from_copy);
-         return 1;
-      }
-
-      ret = symlinkat(to, dirfd, absolute_path);
+      const char* slash = strrchr(from, '/');
+      const char* link_name = (slash != NULL) ? slash + 1 : from;
+      ret = symlinkat(to, dirfd, link_name);
    }
    else
    {

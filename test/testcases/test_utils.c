@@ -47,6 +47,7 @@
 #include <time.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <deque.h>
 #include <message.h>
@@ -1366,6 +1367,63 @@ cleanup:
       free(link_target);
       link_target = NULL;
    }
+   pgmoneta_delete_directory(base);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_utils_symlink_at_file)
+{
+   char base[MAX_PATH];
+   char* target = "test_symlink_at/target.txt";
+   char* slink = "test_symlink_at/link.txt";
+   FILE* f = NULL;
+   char* link_target = NULL;
+   int fd_before = -1;
+   int fd_after = -1;
+   struct stat st;
+
+   strcpy(base, "test_symlink_at");
+   memset(&st, 0, sizeof(st));
+
+   pgmoneta_delete_directory(base);
+   pgmoneta_mkdir(base);
+
+   f = fopen(target, "w");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to create target file");
+   fprintf(f, "target content");
+   fflush(f);
+   fclose(f);
+   f = NULL;
+
+   fd_before = open("/dev/null", O_RDONLY);
+   MCTF_ASSERT(fd_before >= 0, cleanup, "failed to open /dev/null");
+   close(fd_before);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_symlink_at_file(slink, "target.txt"), 0, cleanup,
+                      "pgmoneta_symlink_at_file failed for relative path");
+   MCTF_ASSERT(pgmoneta_is_symlink(slink), cleanup, "symlink_at did not create symlink");
+   MCTF_ASSERT_INT_EQ(stat(slink, &st), 0, cleanup, "symlink_at created broken symlink");
+
+   link_target = pgmoneta_get_symlink(slink);
+   MCTF_ASSERT_PTR_NONNULL(link_target, cleanup, "get_symlink returned null");
+   MCTF_ASSERT_STR_EQ(link_target, "target.txt", cleanup, "symlink target mismatch");
+
+   fd_after = open("/dev/null", O_RDONLY);
+   MCTF_ASSERT(fd_after >= 0, cleanup, "failed to open /dev/null after symlink_at");
+   close(fd_after);
+   MCTF_ASSERT_INT_EQ(fd_after, fd_before, cleanup, "pgmoneta_symlink_at_file leaked a file descriptor");
+
+   MCTF_ASSERT(pgmoneta_symlink_at_file("/nonexistent_parent_pgmoneta_test/link.txt", "target.txt") != 0,
+               cleanup, "pgmoneta_symlink_at_file should fail when parent directory does not exist");
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+      f = NULL;
+   }
+   free(link_target);
+   link_target = NULL;
    pgmoneta_delete_directory(base);
    MCTF_FINISH();
 }
