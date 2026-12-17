@@ -824,3 +824,207 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_wal_encode_block_image_and_data)
+{
+   char* path = NULL;
+   struct decoded_xlog_record orig;
+   uint8_t image_buf[64];
+   uint8_t data_buf[32];
+   char main_buf[4] = {'m', 'a', 'i', 'n'};
+   char* encoded = NULL;
+   uint32_t tot_len = 0;
+   struct walfile* read_wf = NULL;
+   struct deque_iterator* iter = NULL;
+   struct decoded_xlog_record* decoded = NULL;
+   struct partial_xlog_record* test_partial_record = NULL;
+   struct partial_xlog_record* saved_partial_record = partial_record;
+
+   pgmoneta_test_setup();
+
+   memset(&orig, 0, sizeof(orig));
+   memset(image_buf, 0xAA, sizeof(image_buf));
+   memset(data_buf, 0xBB, sizeof(data_buf));
+
+   path = create_synthetic_wal_path();
+   MCTF_ASSERT_PTR_NONNULL(path, cleanup, "failed to create synthetic WAL path");
+
+   orig.header.xl_xid = 42;
+   orig.header.xl_rmid = RM_HEAP_ID;
+   orig.header.xl_info = 0;
+   orig.record_origin = INVALID_REP_ORIGIN_ID;
+   orig.toplevel_xid = INVALID_TRANSACTION_ID;
+   orig.max_block_id = 0;
+   orig.blocks[0].in_use = true;
+   orig.blocks[0].forknum = MAIN_FORKNUM;
+   orig.blocks[0].flags = MAIN_FORKNUM | BKPBLOCK_HAS_IMAGE | BKPBLOCK_HAS_DATA;
+   orig.blocks[0].has_image = true;
+   orig.blocks[0].bimg_len = sizeof(image_buf);
+   orig.blocks[0].hole_offset = 32;
+   orig.blocks[0].hole_length = 8192 - sizeof(image_buf);
+   orig.blocks[0].bimg_info = BKPIMAGE_HAS_HOLE;
+   orig.blocks[0].bkp_image = (char*)image_buf;
+   orig.blocks[0].has_data = true;
+   orig.blocks[0].data_len = sizeof(data_buf);
+   orig.blocks[0].data = (char*)data_buf;
+   orig.blocks[0].rlocator.spcOid = 1663;
+   orig.blocks[0].rlocator.dbOid = 16384;
+   orig.blocks[0].rlocator.relNumber = 16385;
+   orig.blocks[0].blkno = 7;
+   orig.main_data_len = sizeof(main_buf);
+   orig.main_data = main_buf;
+
+   encoded = pgmoneta_wal_encode_xlog_record(&orig, WAL_MAGIC_V17, NULL);
+   MCTF_ASSERT_PTR_NONNULL(encoded, cleanup, "failed to encode WAL record");
+
+   tot_len = ((struct xlog_record*)encoded)->xl_tot_len;
+   ((struct xlog_record*)encoded)->xl_crc = pgmoneta_wal_store_compute_crc(encoded, tot_len);
+
+   MCTF_ASSERT_INT_EQ(write_synthetic_wal_record(path, (const uint8_t*)encoded, tot_len), 0, cleanup, "failed to write synthetic WAL record");
+
+   test_partial_record = calloc(1, sizeof(struct partial_xlog_record));
+   MCTF_ASSERT_PTR_NONNULL(test_partial_record, cleanup, "failed to allocate partial_record");
+   partial_record = test_partial_record;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_walfile(0, path, &read_wf), 0, cleanup, "failed to read encoded WAL record");
+   MCTF_ASSERT_PTR_NONNULL(read_wf, cleanup, "read_wf is NULL");
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_iterator_create(read_wf->records, &iter), 0, cleanup, "failed to create record iterator");
+   MCTF_ASSERT(pgmoneta_deque_iterator_next(iter), cleanup, "expected one decoded WAL record");
+
+   decoded = (struct decoded_xlog_record*)iter->value->data;
+   MCTF_ASSERT_PTR_NONNULL(decoded, cleanup, "decoded record is NULL");
+   MCTF_ASSERT_INT_EQ(decoded->max_block_id, 0, cleanup, "max_block_id mismatch");
+   MCTF_ASSERT(decoded->blocks[0].in_use, cleanup, "block 0 should be in use");
+   MCTF_ASSERT(decoded->blocks[0].has_image, cleanup, "block 0 should have backup image");
+   MCTF_ASSERT_INT_EQ(decoded->blocks[0].bimg_len, (int)sizeof(image_buf), cleanup, "bimg_len mismatch");
+   MCTF_ASSERT_PTR_NONNULL(decoded->blocks[0].bkp_image, cleanup, "bkp_image is NULL");
+   MCTF_ASSERT(memcmp(decoded->blocks[0].bkp_image, image_buf, sizeof(image_buf)) == 0, cleanup, "bkp_image payload corrupted");
+   MCTF_ASSERT(decoded->blocks[0].has_data, cleanup, "block 0 should have block data");
+   MCTF_ASSERT_INT_EQ(decoded->blocks[0].data_len, (int)sizeof(data_buf), cleanup, "data_len mismatch");
+   MCTF_ASSERT_PTR_NONNULL(decoded->blocks[0].data, cleanup, "block data is NULL");
+   MCTF_ASSERT(memcmp(decoded->blocks[0].data, data_buf, sizeof(data_buf)) == 0, cleanup, "block data payload corrupted");
+   MCTF_ASSERT_INT_EQ((int)decoded->main_data_len, (int)sizeof(main_buf), cleanup, "main_data_len mismatch");
+   MCTF_ASSERT(memcmp(decoded->main_data, main_buf, sizeof(main_buf)) == 0, cleanup, "main_data payload mismatch");
+
+cleanup:
+   pgmoneta_deque_iterator_destroy(iter);
+   destroy_walfile(read_wf);
+   free(encoded);
+   if (test_partial_record != NULL)
+   {
+      free(test_partial_record->xlog_record);
+      free(test_partial_record->data_buffer);
+      free(test_partial_record);
+   }
+   partial_record = saved_partial_record;
+   if (path != NULL)
+   {
+      unlink(path);
+      free(path);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_wal_encode_skips_unused_block_slot)
+{
+   char* path = NULL;
+   struct decoded_xlog_record orig;
+   char blk0_data[8] = {'b', 'l', 'k', '0', 'd', 'a', 't', 'a'};
+   char stale_data[16];
+   char blk2_data[8] = {'b', 'l', 'k', '2', 'd', 'a', 't', 'a'};
+   char* encoded = NULL;
+   uint32_t tot_len = 0;
+   struct walfile* read_wf = NULL;
+   struct deque_iterator* iter = NULL;
+   struct decoded_xlog_record* decoded = NULL;
+   struct partial_xlog_record* test_partial_record = NULL;
+   struct partial_xlog_record* saved_partial_record = partial_record;
+
+   pgmoneta_test_setup();
+
+   memset(&orig, 0, sizeof(orig));
+   memset(stale_data, 0xCC, sizeof(stale_data));
+
+   path = create_synthetic_wal_path();
+   MCTF_ASSERT_PTR_NONNULL(path, cleanup, "failed to create synthetic WAL path");
+
+   orig.header.xl_xid = 99;
+   orig.header.xl_rmid = RM_HEAP_ID;
+   orig.header.xl_info = 0;
+   orig.record_origin = INVALID_REP_ORIGIN_ID;
+   orig.toplevel_xid = INVALID_TRANSACTION_ID;
+   orig.max_block_id = 2;
+
+   orig.blocks[0].in_use = true;
+   orig.blocks[0].forknum = MAIN_FORKNUM;
+   orig.blocks[0].flags = MAIN_FORKNUM | BKPBLOCK_HAS_DATA;
+   orig.blocks[0].has_data = true;
+   orig.blocks[0].data_len = sizeof(blk0_data);
+   orig.blocks[0].data = blk0_data;
+   orig.blocks[0].rlocator.spcOid = 1663;
+   orig.blocks[0].rlocator.dbOid = 16384;
+   orig.blocks[0].rlocator.relNumber = 16385;
+   orig.blocks[0].blkno = 1;
+
+   orig.blocks[1].in_use = false;
+   orig.blocks[1].has_data = true;
+   orig.blocks[1].data_len = sizeof(stale_data);
+   orig.blocks[1].data = stale_data;
+
+   orig.blocks[2].in_use = true;
+   orig.blocks[2].forknum = MAIN_FORKNUM;
+   orig.blocks[2].flags = MAIN_FORKNUM | BKPBLOCK_HAS_DATA;
+   orig.blocks[2].has_data = true;
+   orig.blocks[2].data_len = sizeof(blk2_data);
+   orig.blocks[2].data = blk2_data;
+   orig.blocks[2].rlocator.spcOid = 1663;
+   orig.blocks[2].rlocator.dbOid = 16384;
+   orig.blocks[2].rlocator.relNumber = 16385;
+   orig.blocks[2].blkno = 2;
+
+   encoded = pgmoneta_wal_encode_xlog_record(&orig, WAL_MAGIC_V17, NULL);
+   MCTF_ASSERT_PTR_NONNULL(encoded, cleanup, "failed to encode sparse WAL record");
+
+   tot_len = ((struct xlog_record*)encoded)->xl_tot_len;
+   ((struct xlog_record*)encoded)->xl_crc = pgmoneta_wal_store_compute_crc(encoded, tot_len);
+
+   MCTF_ASSERT_INT_EQ(write_synthetic_wal_record(path, (const uint8_t*)encoded, tot_len), 0, cleanup, "failed to write sparse WAL record");
+
+   test_partial_record = calloc(1, sizeof(struct partial_xlog_record));
+   MCTF_ASSERT_PTR_NONNULL(test_partial_record, cleanup, "failed to allocate partial_record");
+   partial_record = test_partial_record;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_walfile(0, path, &read_wf), 0, cleanup, "failed to read sparse WAL record");
+   MCTF_ASSERT_PTR_NONNULL(read_wf, cleanup, "read_wf is NULL");
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_iterator_create(read_wf->records, &iter), 0, cleanup, "failed to create record iterator");
+   MCTF_ASSERT(pgmoneta_deque_iterator_next(iter), cleanup, "expected one decoded WAL record");
+
+   decoded = (struct decoded_xlog_record*)iter->value->data;
+   MCTF_ASSERT_PTR_NONNULL(decoded, cleanup, "decoded record is NULL");
+   MCTF_ASSERT_INT_EQ(decoded->max_block_id, 2, cleanup, "max_block_id mismatch");
+   MCTF_ASSERT(decoded->blocks[0].in_use, cleanup, "block 0 should be in use");
+   MCTF_ASSERT(!decoded->blocks[1].in_use, cleanup, "block 1 should not be in use");
+   MCTF_ASSERT(decoded->blocks[2].in_use, cleanup, "block 2 should be in use");
+   MCTF_ASSERT(memcmp(decoded->blocks[0].data, blk0_data, sizeof(blk0_data)) == 0, cleanup, "block 0 data mismatch");
+   MCTF_ASSERT(memcmp(decoded->blocks[2].data, blk2_data, sizeof(blk2_data)) == 0, cleanup, "block 2 data mismatch");
+
+cleanup:
+   pgmoneta_deque_iterator_destroy(iter);
+   destroy_walfile(read_wf);
+   free(encoded);
+   if (test_partial_record != NULL)
+   {
+      free(test_partial_record->xlog_record);
+      free(test_partial_record->data_buffer);
+      free(test_partial_record);
+   }
+   partial_record = saved_partial_record;
+   if (path != NULL)
+   {
+      unlink(path);
+      free(path);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
