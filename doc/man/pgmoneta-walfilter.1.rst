@@ -32,6 +32,18 @@ ARGUMENTS
 *yaml_config_file*
   Path to the YAML configuration file that specifies source and target directories and settings.
 
+OPTIONS
+=======
+
+-c, --config CONFIG_PATH
+  Override the configuration file path from the YAML file
+
+-V, --version
+  Display version information
+
+-?, --help
+  Display help
+
 CONFIGURATION
 =============
 

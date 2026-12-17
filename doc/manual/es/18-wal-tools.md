@@ -283,7 +283,12 @@ La herramienta admite dos tipos de reglas de filtrado:
 ### Uso
 
 ```bash
-pgmoneta-walfilter <yaml_config_file>
+pgmoneta-walfilter [OPTIONS] <yaml_config_file>
+
+Options:
+  -c, --config CONFIG_PATH  Override configuration file path from YAML
+  -V, --version             Display version information
+  -?, --help                Display help
 ```
 
 ### Configuración

@@ -95,6 +95,12 @@ static int track_filtered_record(struct filtered_tuples* tracked, struct decoded
 static int check_filter_conflicts(struct filtered_tuples* tracked, int file_count, struct walfile** walfiles);
 
 static void
+version(void)
+{
+   printf("pgmoneta-walfilter %s\n", VERSION);
+}
+
+static void
 usage(void)
 {
    printf("pgmoneta-walfilter %s\n", VERSION);
@@ -106,6 +112,8 @@ usage(void)
    printf("\n");
    printf("Options:\n");
    printf("  -c, --config CONFIG_PATH  Override configuration file path from YAML\n");
+   printf("  -V, --version             Display version information\n");
+   printf("  -?, --help                Display help\n");
    printf("\n");
    printf("pgmoneta: %s\n", PGMONETA_HOMEPAGE);
    printf("Report bugs: %s\n", PGMONETA_ISSUES);
@@ -1001,7 +1009,8 @@ main(int argc, char* argv[])
 
    cli_option options[] = {
       {"c", "config", true},
-      {"q", "quiet", false},
+      {"V", "version", false},
+      {"?", "help", false},
    };
 
    num_options = sizeof(options) / sizeof(options[0]);
@@ -1033,6 +1042,16 @@ main(int argc, char* argv[])
       else if (pgmoneta_compare_string(optname, "c") || pgmoneta_compare_string(optname, "config"))
       {
          configuration_path = optarg;
+      }
+      else if (pgmoneta_compare_string(optname, "V") || pgmoneta_compare_string(optname, "version"))
+      {
+         version();
+         exit(0);
+      }
+      else if (pgmoneta_compare_string(optname, "?") || pgmoneta_compare_string(optname, "help"))
+      {
+         usage();
+         exit(0);
       }
    }
 

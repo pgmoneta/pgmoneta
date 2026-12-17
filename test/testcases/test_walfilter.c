@@ -488,3 +488,41 @@ CONFLICT_TEST(test_walfilter_delete_without_conflict_passes, WALFILTER_LATER_NON
 /* Filtering by XID has the same problem */
 CONFLICT_TEST(test_walfilter_xid_then_prune_fails, WALFILTER_LATER_PRUNE_SAME, true, true)
 CONFLICT_TEST(test_walfilter_xid_without_conflict_passes, WALFILTER_LATER_NONE, true, false)
+
+MCTF_TEST(test_walfilter_cli_version_flag)
+{
+   char* output = NULL;
+   int exit_code = 1;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walfilter_cli(NULL, "-V", &output, &exit_code), 0,
+                      cleanup, "Failed to execute walfilter CLI with -V");
+   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walfilter -V should exit successfully, output: %s", output ? output : "<null>");
+   MCTF_ASSERT(output != NULL && strstr(output, "pgmoneta-walfilter") != NULL, cleanup, "Expected tool name in version output");
+   MCTF_ASSERT(strstr(output, VERSION) != NULL, cleanup, "Expected version string in output");
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walfilter_cli_help_flag)
+{
+   char* output = NULL;
+   int exit_code = 1;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walfilter_cli(NULL, "--help", &output, &exit_code), 0,
+                      cleanup, "Failed to execute walfilter CLI with --help");
+   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walfilter --help should exit successfully, output: %s", output ? output : "<null>");
+   MCTF_ASSERT(output != NULL && strstr(output, "Usage:") != NULL, cleanup, "Expected usage in help output");
+   MCTF_ASSERT(strstr(output, "--version") != NULL, cleanup, "Expected --version in help output");
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
