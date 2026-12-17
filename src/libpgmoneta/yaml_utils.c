@@ -72,6 +72,7 @@ pgmoneta_parse_yaml_config(const char* filename, config_t* config)
       if (!yaml_parser_parse(&parser, &event))
       {
          fprintf(stderr, "Parser error %d\n", parser.error);
+         rc = -1;
          break;
       }
 
