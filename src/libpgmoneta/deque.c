@@ -470,6 +470,10 @@ pgmoneta_deque_iterator_create(struct deque* deque, struct deque_iterator** iter
       return 1;
    }
    i = malloc(sizeof(struct deque_iterator));
+   if (i == NULL)
+   {
+      return 1;
+   }
    i->deque = deque;
    i->cur = deque->start;
    i->tag = NULL;

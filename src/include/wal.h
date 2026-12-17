@@ -224,6 +224,14 @@ pgmoneta_get_relation_oid(char* name, char** oid);
 void
 pgmoneta_wal_server_compress_encrypt(int srv, char** argv, char* wal_file);
 
+/** Scan recent archived WAL records for a server into a newest-first JSON array. */
+int
+pgmoneta_walinfo_scan(int srv, struct json** records, bool* truncated);
+
+/** Serve a management request for recent archived WAL records. */
+void
+pgmoneta_walinfo_request(int client_fd, uint8_t compression, uint8_t encryption, struct json* payload);
+
 #ifdef __cplusplus
 }
 #endif

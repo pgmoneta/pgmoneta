@@ -234,6 +234,9 @@ pgmoneta_tsclient_status(int expected_error);
 int
 pgmoneta_tsclient_status_details(int expected_error);
 
+int
+pgmoneta_tsclient_walinfo(char* server, int expected_error, struct json** response);
+
 /**
  * Query the server's status details and report whether any server has WAL streaming active.
  * @param ready set to true if at least one server has an active WAL receiver, false otherwise
