@@ -3032,20 +3032,24 @@ pgmoneta_wal_encode_xlog_record(struct decoded_xlog_record* decoded, uint16_t ma
       }
    }
 
-   /* Write actual block data and images */
+   /* Write actual block images and data */
    for (block_id = 0; block_id <= decoded->max_block_id; block_id++)
    {
       blk = &decoded->blocks[block_id];
-      if (blk->has_data)
+      if (!blk->in_use)
       {
-         memcpy(ptr, blk->data, blk->data_len);
-         ptr += blk->data_len;
+         continue;
       }
       /* Write backup image if present */
       if (blk->has_image)
       {
          memcpy(ptr, blk->bkp_image, blk->bimg_len);
          ptr += blk->bimg_len;
+      }
+      if (blk->has_data)
+      {
+         memcpy(ptr, blk->data, blk->data_len);
+         ptr += blk->data_len;
       }
    }
 
