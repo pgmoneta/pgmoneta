@@ -470,11 +470,26 @@ pgmoneta_deque_iterator_create(struct deque* deque, struct deque_iterator** iter
       return 1;
    }
    i = malloc(sizeof(struct deque_iterator));
+   if (i == NULL)
+   {
+      return 1;
+   }
    i->deque = deque;
    i->cur = deque->start;
    i->tag = NULL;
    i->value = NULL;
    *iter = i;
+   return 0;
+}
+
+int
+pgmoneta_deque_iterator_create_reverse(struct deque* deque, struct deque_iterator** iter)
+{
+   if (pgmoneta_deque_iterator_create(deque, iter))
+   {
+      return 1;
+   }
+   (*iter)->cur = deque->end;
    return 0;
 }
 
@@ -522,6 +537,29 @@ pgmoneta_deque_iterator_next(struct deque_iterator* iter)
    }
    iter->value = iter->cur->data;
    iter->tag = iter->cur->tag;
+   return true;
+}
+
+bool
+pgmoneta_deque_iterator_prev(struct deque_iterator* iter)
+{
+   if (iter == NULL || iter->cur == NULL || iter->cur == iter->deque->start)
+   {
+      return false;
+   }
+
+   struct deque_node* previous = iter->cur->prev;
+   if (previous == iter->deque->start)
+   {
+      iter->cur = NULL;
+      iter->value = NULL;
+      iter->tag = NULL;
+      return false;
+   }
+
+   iter->cur = previous;
+   iter->value = previous->data;
+   iter->tag = previous->tag;
    return true;
 }
 

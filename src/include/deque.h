@@ -212,12 +212,29 @@ int
 pgmoneta_deque_iterator_create(struct deque* deque, struct deque_iterator** iter);
 
 /**
+ * Create an iterator at the end of the deque for reverse traversal.
+ * @param deque The deque
+ * @param iter [out] The iterator
+ * @return 0 on success, 1 otherwise
+ */
+int
+pgmoneta_deque_iterator_create_reverse(struct deque* deque, struct deque_iterator** iter);
+
+/**
  * Get the next deque value
  * @param iter The iterator
  * @return true if has next, false if otherwise
  */
 bool
 pgmoneta_deque_iterator_next(struct deque_iterator* iter);
+
+/**
+ * Get the previous deque value.
+ * @param iter The iterator
+ * @return true if positioned on a value, otherwise false
+ */
+bool
+pgmoneta_deque_iterator_prev(struct deque_iterator* iter);
 
 /**
  * Check if iterator has next value without advancing it
