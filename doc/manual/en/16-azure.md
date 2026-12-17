@@ -87,3 +87,7 @@ pgmoneta-cli azure restore primary <label> [position] <directory>
 ```
 
 Standard commands (`backup`, `restore`, `archive`, `list-backup`, `delete`, `retain`, `expunge`, and `verify`) also work with `storage_engine = azure`. Both full and incremental backup chains are staged automatically from Azure when local backup data has been pruned.
+
+## WAL Shipping
+
+When `azure` is enabled in `storage_engine`, completed WAL segments and timeline `.history` files are shipped to Azure Blob Storage under `[<azure_base_dir>/]<server>/wal/`. During a graceful shutdown mid-segment, the active `.partial` segment is also uploaded and later removed once the completed segment finishes. Retention and `pgmoneta-cli delete` clean up old remote WAL blobs alongside local WAL cleanup.
