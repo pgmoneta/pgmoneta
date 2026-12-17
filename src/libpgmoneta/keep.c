@@ -43,7 +43,7 @@
 #define NAME "keep"
 
 static void keep(char* prefix, SSL* ssl, int client_fd, int srv, bool k, uint8_t compression, uint8_t encryption, struct json* payload);
-static void keep_backup(int srv, char* label, bool k);
+static int keep_backup(int srv, char* label, bool k);
 
 void
 pgmoneta_retain_backup(SSL* ssl, int client_fd, int server, uint8_t compression, uint8_t encryption, struct json* payload)
@@ -159,7 +159,11 @@ keep(char* prefix, SSL* ssl, int client_fd, int srv, bool k, uint8_t compression
 
    if (pgmoneta_is_backup_struct_valid(srv, backups[backup_index]))
    {
-      keep_backup(srv, backups[backup_index]->label, k);
+      if (keep_backup(srv, backups[backup_index]->label, k))
+      {
+         ec = k ? MANAGEMENT_ERROR_RETAIN_ERROR : MANAGEMENT_ERROR_EXPUNGE_ERROR;
+         goto error;
+      }
       pgmoneta_json_append(bcks, (uintptr_t)backups[backup_index]->label, ValueString);
       kr = k;
    }
@@ -181,7 +185,11 @@ keep(char* prefix, SSL* ssl, int client_fd, int srv, bool k, uint8_t compression
 
             if (pgmoneta_is_backup_struct_valid(srv, bck))
             {
-               keep_backup(srv, bck->label, k);
+               if (keep_backup(srv, bck->label, k))
+               {
+                  ec = k ? MANAGEMENT_ERROR_RETAIN_ERROR : MANAGEMENT_ERROR_EXPUNGE_ERROR;
+                  goto error;
+               }
                pgmoneta_json_append(bcks, (uintptr_t)bck->label, ValueString);
             }
          }
@@ -266,7 +274,7 @@ error:
    exit(1);
 }
 
-static void
+static int
 keep_backup(int srv, char* label, bool k)
 {
    char* d = NULL;
@@ -277,15 +285,24 @@ keep_backup(int srv, char* label, bool k)
    if (pgmoneta_load_info(d, label, &backup))
    {
       pgmoneta_log_error("Unable to get backup for directory %s", d);
-      return;
+      goto error;
    }
    backup->keep = k;
    if (pgmoneta_save_info(d, backup))
    {
       pgmoneta_log_error("Unable to save backup info for directory %s", d);
-      return;
+      goto error;
    }
 
    free(d);
    free(backup);
+
+   return 0;
+
+error:
+
+   free(d);
+   free(backup);
+
+   return 1;
 }

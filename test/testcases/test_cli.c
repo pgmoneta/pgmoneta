@@ -50,6 +50,7 @@ static int configure_aes_zstd_in_config(const char* path);
 static int enable_aes_zstd_configuration(void);
 static int assert_backup_contains_aes_zstd_artifacts(char* backup_data_dir);
 static int assert_restored_output_is_plaintext(char* restore_path);
+static int get_newest_backup_label(char** label);
 
 /* Basic CLI Tests */
 
@@ -550,6 +551,105 @@ MCTF_TEST(test_cli_expunge)
    MCTF_ASSERT(pgmoneta_tsclient_expunge("primary", "newest", false, 0) == 0, cleanup, "Expunge newest failed");
 
 cleanup:
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_cli_retain_save_failure)
+{
+   char blocker[MAX_PATH];
+   char* label = NULL;
+   char* backup_dir = NULL;
+   struct backup* backup_info = NULL;
+
+   memset(blocker, 0, sizeof(blocker));
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "backup failed during setup - check server is online and backup configuration");
+   MCTF_ASSERT(get_newest_backup_label(&label) == 0, cleanup, "could not get the newest backup label");
+
+   backup_dir = pgmoneta_get_server_backup(PRIMARY_SERVER);
+   MCTF_ASSERT_PTR_NONNULL(backup_dir, cleanup, "backup directory null");
+
+   /* A directory where backup.info.new goes makes pgmoneta_save_info() fail */
+   pgmoneta_snprintf(blocker, sizeof(blocker), "%s%s/backup.info.new", backup_dir, label);
+   MCTF_ASSERT_INT_EQ(mkdir(blocker, 0700), 0, cleanup, "could not create %s", blocker);
+
+   MCTF_ASSERT(pgmoneta_tsclient_retain("primary", "newest", false, MANAGEMENT_ERROR_RETAIN_ERROR) == 0, cleanup,
+               "Retain should fail when backup.info can not be saved");
+
+   rmdir(blocker);
+   memset(blocker, 0, sizeof(blocker));
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_load_info(backup_dir, label, &backup_info), 0, cleanup, "load_info failed");
+   MCTF_ASSERT(!backup_info->keep, cleanup, "backup must not be retained after a failed retain");
+   free(backup_info);
+   backup_info = NULL;
+
+   MCTF_ASSERT(pgmoneta_tsclient_retain("primary", "newest", false, 0) == 0, cleanup, "Retain newest failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_load_info(backup_dir, label, &backup_info), 0, cleanup, "load_info failed");
+   MCTF_ASSERT(backup_info->keep, cleanup, "backup must be retained");
+
+cleanup:
+   if (strlen(blocker) > 0)
+   {
+      rmdir(blocker);
+   }
+   free(backup_info);
+   free(backup_dir);
+   free(label);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_cli_expunge_save_failure)
+{
+   char blocker[MAX_PATH];
+   char* label = NULL;
+   char* backup_dir = NULL;
+   struct backup* backup_info = NULL;
+
+   memset(blocker, 0, sizeof(blocker));
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "backup failed during setup - check server is online and backup configuration");
+   MCTF_ASSERT(get_newest_backup_label(&label) == 0, cleanup, "could not get the newest backup label");
+   MCTF_ASSERT(pgmoneta_tsclient_retain("primary", "newest", false, 0) == 0, cleanup, "Retain newest failed");
+
+   backup_dir = pgmoneta_get_server_backup(PRIMARY_SERVER);
+   MCTF_ASSERT_PTR_NONNULL(backup_dir, cleanup, "backup directory null");
+
+   /* A directory where backup.info.new goes makes pgmoneta_save_info() fail */
+   pgmoneta_snprintf(blocker, sizeof(blocker), "%s%s/backup.info.new", backup_dir, label);
+   MCTF_ASSERT_INT_EQ(mkdir(blocker, 0700), 0, cleanup, "could not create %s", blocker);
+
+   MCTF_ASSERT(pgmoneta_tsclient_expunge("primary", "newest", false, MANAGEMENT_ERROR_EXPUNGE_ERROR) == 0, cleanup,
+               "Expunge should fail when backup.info can not be saved");
+
+   rmdir(blocker);
+   memset(blocker, 0, sizeof(blocker));
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_load_info(backup_dir, label, &backup_info), 0, cleanup, "load_info failed");
+   MCTF_ASSERT(backup_info->keep, cleanup, "backup must stay retained after a failed expunge");
+   free(backup_info);
+   backup_info = NULL;
+
+   MCTF_ASSERT(pgmoneta_tsclient_expunge("primary", "newest", false, 0) == 0, cleanup, "Expunge newest failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_load_info(backup_dir, label, &backup_info), 0, cleanup, "load_info failed");
+   MCTF_ASSERT(!backup_info->keep, cleanup, "backup must not be retained after expunge");
+
+cleanup:
+   if (strlen(blocker) > 0)
+   {
+      rmdir(blocker);
+   }
+   free(backup_info);
+   free(backup_dir);
+   free(label);
    pgmoneta_test_basedir_cleanup();
    MCTF_FINISH();
 }
@@ -1177,4 +1277,49 @@ assert_restored_output_is_plaintext(char* restore_path)
    }
 
    return 0;
+}
+
+static int
+get_newest_backup_label(char** label)
+{
+   struct json* response = NULL;
+   struct json* backup = NULL;
+   char* l = NULL;
+   int count = 0;
+
+   *label = NULL;
+
+   if (pgmoneta_tsclient_list_backup("primary", NULL, &response, 0))
+   {
+      goto error;
+   }
+
+   count = pgmoneta_tsclient_get_backup_count(response);
+   if (count <= 0)
+   {
+      goto error;
+   }
+
+   backup = pgmoneta_tsclient_get_backup(response, count - 1);
+   l = pgmoneta_tsclient_get_backup_label(backup);
+   if (l == NULL)
+   {
+      goto error;
+   }
+
+   *label = strdup(l);
+   if (*label == NULL)
+   {
+      goto error;
+   }
+
+   pgmoneta_json_destroy(response);
+
+   return 0;
+
+error:
+
+   pgmoneta_json_destroy(response);
+
+   return 1;
 }
