@@ -6660,3 +6660,64 @@ cleanup:
    wb_lt_teardown(&lt);
    MCTF_FINISH();
 }
+
+static int
+walbridge_cli(const char* arguments, char** output, int* exit_code)
+{
+   char walbridge_bin[MAX_PATH];
+   char* command = NULL;
+   int ret = 1;
+
+   if (pgmoneta_test_resolve_binary_path("pgmoneta-walbridge", walbridge_bin))
+   {
+      return 1;
+   }
+
+   command = pgmoneta_format_and_append(command, "\"%s\" %s", walbridge_bin, arguments);
+   if (command == NULL)
+   {
+      return 1;
+   }
+
+   ret = pgmoneta_test_exec_command(command, output, exit_code);
+   free(command);
+   return ret;
+}
+
+MCTF_TEST(test_walbridge_cli_version_flag)
+{
+   char* output = NULL;
+   int exit_code = 1;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(walbridge_cli("-V", &output, &exit_code), 0, cleanup, "Failed to execute walbridge CLI with -V");
+   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walbridge -V should exit successfully, output: %s", output ? output : "<null>");
+   MCTF_ASSERT(output != NULL && strstr(output, "pgmoneta-walbridge") != NULL, cleanup, "Expected tool name in version output");
+   MCTF_ASSERT(strstr(output, VERSION) != NULL, cleanup, "Expected version string in output");
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_cli_help_flag)
+{
+   char* output = NULL;
+   int exit_code = 1;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(walbridge_cli("-?", &output, &exit_code), 0, cleanup, "Failed to execute walbridge CLI with -?");
+   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walbridge -? should exit successfully, output: %s", output ? output : "<null>");
+   MCTF_ASSERT(output != NULL && strstr(output, "pgmoneta-walbridge") != NULL, cleanup, "Expected tool name in help output");
+   MCTF_ASSERT(strstr(output, "Usage:") != NULL, cleanup, "Expected usage in help output");
+   MCTF_ASSERT(strstr(output, "--version") != NULL, cleanup, "Expected --version in help output");
+   MCTF_ASSERT(strstr(output, "Report bugs") != NULL, cleanup, "Expected report-bugs line in help output");
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
