@@ -193,6 +193,11 @@ jobs:
       - name: Install PostgreSQL v${{ matrix.pg_version }}
         run: |
           dnf install -y https://download.postgresql.org/pub/repos/yum/reporpms/EL-10-x86_64/pgdg-redhat-repo-latest.noarch.rpm
+          if [ "${{ matrix.pg_version }}" = "14" ]; then
+            printf '%s\n' '[pgdg14]' 'name=PostgreSQL 14' \
+              'baseurl=https://download.postgresql.org/pub/repos/yum/14/redhat/rhel-$releasever-$basearch' \
+              'enabled=1' 'gpgcheck=1' 'gpgkey=file:///etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-RHEL' > /etc/yum.repos.d/pgdg14.repo
+          fi
           dnf -qy module disable postgresql 2>/dev/null || true
           dnf install -y postgresql${{ matrix.pg_version }} postgresql${{ matrix.pg_version }}-server postgresql${{ matrix.pg_version }}-contrib postgresql${{ matrix.pg_version }}-libs postgresql${{ matrix.pg_version }}-devel
 
