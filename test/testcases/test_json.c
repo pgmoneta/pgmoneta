@@ -743,3 +743,147 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+static int
+write_temp_json(char* path, const char* text)
+{
+   FILE* file = NULL;
+   int fd = -1;
+
+   fd = mkstemp(path);
+   if (fd == -1)
+   {
+      return 1;
+   }
+   file = fdopen(fd, "w");
+   if (file == NULL)
+   {
+      close(fd);
+      unlink(path);
+      return 1;
+   }
+   fputs(text, file);
+   fclose(file);
+   return 0;
+}
+
+MCTF_TEST(test_json_reader_escaped_string)
+{
+   char path[] = "/tmp/pgmoneta_json_reader_XXXXXX";
+   char* key_path[1] = {"Files"};
+   struct json_reader* reader = NULL;
+   struct json* item = NULL;
+   char* value = NULL;
+   bool created = false;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(write_temp_json(path,
+                                      "{ \"Label\": \"x\\\"y\", \"Version\": 1,\n\"Files\": [\n"
+                                      "{ \"Path\": \"a\\\"b\\\\c\\u0009d\", \"Size\": 1 },\n"
+                                      "{ \"Path\": \"e\", \"Size\": 2, \"Note\": \"x\\\"}]\", \"q\\\"k\": \"v\" }\n"
+                                      "],\n\"Manifest-Checksum\": \"00\"}\n"),
+                      0, cleanup, "could not write the json file");
+   created = true;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_reader_init(path, &reader), 0, cleanup, "json_reader_init failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_locate(reader, key_path, 1), 0, cleanup, "could not locate Files");
+
+   MCTF_ASSERT(pgmoneta_json_next_array_item(reader, &item), cleanup, "expected the first item");
+   value = (char*)pgmoneta_json_get(item, "Path");
+   MCTF_ASSERT_PTR_NONNULL(value, cleanup, "first Path is NULL");
+   MCTF_ASSERT_STR_EQ(value, "a\"b\\c\td", cleanup, "first Path not unescaped");
+   pgmoneta_json_destroy(item);
+   item = NULL;
+
+   MCTF_ASSERT(pgmoneta_json_next_array_item(reader, &item), cleanup, "expected the item after the escaped quote");
+   value = (char*)pgmoneta_json_get(item, "Path");
+   MCTF_ASSERT_PTR_NONNULL(value, cleanup, "second Path is NULL");
+   MCTF_ASSERT_STR_EQ(value, "e", cleanup, "second Path mismatch");
+   MCTF_ASSERT_INT_EQ((int64_t)pgmoneta_json_get(item, "Size"), 2, cleanup, "second Size mismatch");
+   value = (char*)pgmoneta_json_get(item, "Note");
+   MCTF_ASSERT_PTR_NONNULL(value, cleanup, "second Note is NULL");
+   MCTF_ASSERT_STR_EQ(value, "x\"}]", cleanup, "second Note not unescaped");
+   value = (char*)pgmoneta_json_get(item, "q\"k");
+   MCTF_ASSERT_PTR_NONNULL(value, cleanup, "key with an escaped quote not found");
+   MCTF_ASSERT_STR_EQ(value, "v", cleanup, "value of the key with an escaped quote mismatch");
+   pgmoneta_json_destroy(item);
+   item = NULL;
+
+   MCTF_ASSERT(!pgmoneta_json_next_array_item(reader, &item), cleanup, "expected the end of the array");
+   MCTF_ASSERT_INT_EQ(reader->state, ArrayEnd, cleanup, "the end of the array must not look like an error");
+   MCTF_ASSERT(!pgmoneta_json_next_array_item(reader, &item), cleanup, "expected no item after the end");
+   MCTF_ASSERT_INT_EQ(reader->state, ArrayEnd, cleanup, "the reader must stay at the end of the array");
+
+cleanup:
+   pgmoneta_json_destroy(item);
+   pgmoneta_json_reader_close(reader);
+   if (created)
+   {
+      unlink(path);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+static int
+count_items_before_stop(const char* text, int* items, enum parse_state* state)
+{
+   char path[] = "/tmp/pgmoneta_json_reader_XXXXXX";
+   char* key_path[1] = {"Files"};
+   struct json_reader* reader = NULL;
+   struct json* item = NULL;
+   int ret = 1;
+
+   *items = 0;
+   if (write_temp_json(path, text))
+   {
+      return 1;
+   }
+   if (pgmoneta_json_reader_init(path, &reader) == 0 && pgmoneta_json_locate(reader, key_path, 1) == 0)
+   {
+      /* bounded, so a reader that never stops fails the test instead of hanging it */
+      while (*items < 10 && pgmoneta_json_next_array_item(reader, &item))
+      {
+         (*items)++;
+         pgmoneta_json_destroy(item);
+         item = NULL;
+      }
+      *state = reader->state;
+      ret = 0;
+   }
+   pgmoneta_json_destroy(item);
+   pgmoneta_json_reader_close(reader);
+   unlink(path);
+   return ret;
+}
+
+MCTF_TEST(test_json_reader_truncated_array)
+{
+   int items = 0;
+   enum parse_state state = ArrayStart;
+
+   pgmoneta_test_setup();
+
+   /* cut right after a complete item */
+   MCTF_ASSERT_INT_EQ(count_items_before_stop("{\"Files\": [\n{ \"Path\": \"a\", \"Size\": 1 },\n", &items, &state),
+                      0, cleanup, "reader setup failed");
+   MCTF_ASSERT_INT_EQ(items, 1, cleanup, "cut after an item: expected 1 item, got %d", items);
+   MCTF_ASSERT_INT_EQ(state, InvalidState, cleanup, "cut after an item must be an error");
+
+   /* cut inside the second item */
+   MCTF_ASSERT_INT_EQ(count_items_before_stop("{\"Files\": [\n{ \"Path\": \"a\", \"Size\": 1 },\n{ \"Path\": \"b\", \"Si", &items, &state),
+                      0, cleanup, "reader setup failed");
+   MCTF_ASSERT_INT_EQ(items, 1, cleanup, "cut inside an item: expected 1 item, got %d", items);
+   MCTF_ASSERT_INT_EQ(state, InvalidState, cleanup, "cut inside an item must be an error");
+
+   /* cut inside an escape */
+   MCTF_ASSERT_INT_EQ(count_items_before_stop("{\"Files\": [\n{ \"Path\": \"a\\", &items, &state),
+                      0, cleanup, "reader setup failed");
+   MCTF_ASSERT_INT_EQ(items, 0, cleanup, "cut inside an escape: expected 0 items, got %d", items);
+   MCTF_ASSERT_INT_EQ(state, InvalidState, cleanup, "cut inside an escape must be an error");
+
+cleanup:
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}

@@ -118,6 +118,11 @@ pgmoneta_manifest_checksum_verify(char* root, struct art* file_checksums, struct
       pgmoneta_json_destroy(file);
       file = NULL;
    }
+   if (reader->state != ArrayEnd)
+   {
+      pgmoneta_log_error("Could not read the files array in manifest %s", manifest_path);
+      goto error;
+   }
    pgmoneta_json_reader_close(reader);
    pgmoneta_json_destroy(file);
    return 0;

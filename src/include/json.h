@@ -208,7 +208,8 @@ pgmoneta_json_append(struct json* array, uintptr_t entry, enum value_type type);
  * Return the next item in the found array
  * @param reader The json reader
  * @param item The item in the array, parsed into json structure, all array and nested items will be ignored currently
- * @return true if has next item, false if no next item, or the array hasn't been found
+ * @return true if has next item, false if no next item, or the array hasn't been found.
+ * After false, the reader state is ArrayEnd at the end of the array, and InvalidState on an error
  */
 bool
 pgmoneta_json_next_array_item(struct json_reader* reader, struct json** item);

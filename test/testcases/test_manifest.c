@@ -41,6 +41,7 @@
 #include <storage.h>
 #include <tscommon.h>
 #include <utils.h>
+#include <value.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -916,6 +917,83 @@ cleanup:
    else if (!shmem_locally_allocated && shmem != NULL)
    {
       pgmoneta_test_config_restore();
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+static int
+verify_manifest_sizes(char* dir, size_t c_size)
+{
+   struct art* sizes = NULL;
+   struct art* checksums = NULL;
+   int ret = 1;
+
+   if (pgmoneta_art_create(&sizes) || pgmoneta_art_create(&checksums))
+   {
+      goto done;
+   }
+   pgmoneta_art_insert(sizes, "a", 3, ValueUInt64);
+   pgmoneta_art_insert(sizes, "notes\"v2.txt", 5, ValueUInt64);
+   pgmoneta_art_insert(sizes, "c", (uintptr_t)c_size, ValueUInt64);
+   pgmoneta_art_insert(checksums, "a", (uintptr_t)"aaaaaaaa", ValueString);
+   pgmoneta_art_insert(checksums, "notes\"v2.txt", (uintptr_t)"bbbbbbbb", ValueString);
+   pgmoneta_art_insert(checksums, "c", (uintptr_t)"cccccccc", ValueString);
+
+   ret = pgmoneta_manifest_checksum_verify(dir, checksums, sizes);
+
+done:
+   pgmoneta_art_destroy(sizes);
+   pgmoneta_art_destroy(checksums);
+   return ret;
+}
+
+MCTF_TEST_NEGATIVE(test_manifest_checksum_verify_escaped_path)
+{
+   char dir[] = "/tmp/pgmoneta_manifest_XXXXXX";
+   char path[MAX_PATH] = {0};
+   FILE* file = NULL;
+   bool created = false;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(dir), cleanup, "could not create a temporary directory");
+   created = true;
+   pgmoneta_snprintf(path, sizeof(path), "%s/backup_manifest", dir);
+   file = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "could not create backup_manifest");
+   fputs("{ \"PostgreSQL-Backup-Manifest-Version\": 1,\n\"Files\": [\n"
+         "{ \"Path\": \"a\", \"Size\": 3, \"Checksum-Algorithm\": \"CRC32C\", \"Checksum\": \"aaaaaaaa\" },\n"
+         "{ \"Path\": \"notes\\\"v2.txt\", \"Size\": 5, \"Checksum-Algorithm\": \"CRC32C\", \"Checksum\": \"bbbbbbbb\" },\n"
+         "{ \"Path\": \"c\", \"Size\": 7, \"Checksum-Algorithm\": \"CRC32C\", \"Checksum\": \"cccccccc\" }\n"
+         "],\n\"Manifest-Checksum\": \"00\"}\n",
+         file);
+   fclose(file);
+   file = NULL;
+
+   MCTF_ASSERT_INT_EQ(verify_manifest_sizes(dir, 7), 0, cleanup, "matching files must verify");
+   MCTF_ASSERT_INT_EQ(verify_manifest_sizes(dir, 8), 1, cleanup,
+                      "a file after a path with an escaped quote must still be checked");
+
+   /* a manifest cut off after a complete entry must fail, not pass or loop */
+   file = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "could not rewrite backup_manifest");
+   fputs("{ \"PostgreSQL-Backup-Manifest-Version\": 1,\n\"Files\": [\n"
+         "{ \"Path\": \"a\", \"Size\": 3, \"Checksum-Algorithm\": \"CRC32C\", \"Checksum\": \"aaaaaaaa\" },\n",
+         file);
+   fclose(file);
+   file = NULL;
+   MCTF_ASSERT_INT_EQ(verify_manifest_sizes(dir, 7), 1, cleanup, "a cut-off manifest must not verify");
+
+cleanup:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   if (created)
+   {
+      unlink(path);
+      rmdir(dir);
    }
    pgmoneta_test_teardown();
    MCTF_FINISH();

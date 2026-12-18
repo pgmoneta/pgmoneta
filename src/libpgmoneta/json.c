@@ -48,6 +48,7 @@ static int json_read(struct json_reader* reader);
 static bool json_next_char(struct json_reader* reader, char* next);
 static bool json_peek_next_char(struct json_reader* reader, char* next);
 static int json_fast_forward_value(struct json_reader* reader, char ch);
+static int json_stream_read_escape(struct json_reader* reader, char* ch);
 static int json_stream_parse_item(struct json_reader* reader, struct json** item);
 static bool type_allowed(enum value_type type);
 static char* item_to_string(struct json* item, int32_t format, char* tag, int indent);
@@ -321,11 +322,15 @@ bool
 pgmoneta_json_next_array_item(struct json_reader* reader, struct json** item)
 {
    char ch = 0;
+   if (reader->state == ArrayEnd)
+   {
+      return false;
+   }
    if (reader->state != ArrayStart)
    {
       goto done;
    }
-   if (json_peek_next_char(reader, &ch) && ch != '{')
+   if (!json_peek_next_char(reader, &ch) || ch != '{')
    {
       goto done;
    }
@@ -336,12 +341,13 @@ pgmoneta_json_next_array_item(struct json_reader* reader, struct json** item)
    {
       goto done;
    }
-   reader->state = ArrayStart;
+   reader->state = InvalidState;
    // fast-forward to the next item
    while (json_peek_next_char(reader, &ch))
    {
       if (ch == '{')
       {
+         reader->state = ArrayStart;
          break;
       }
       else if (ch == ']')
@@ -352,6 +358,7 @@ pgmoneta_json_next_array_item(struct json_reader* reader, struct json** item)
       }
       json_next_char(reader, &ch);
    }
+   // if the input ends before the array does, the next call fails
    return true;
 done:
    reader->state = InvalidState;
@@ -1318,14 +1325,23 @@ json_fast_forward_value(struct json_reader* reader, char ch)
    }
    else if (ch == '"')
    {
+      bool closed = false;
       while (json_next_char(reader, &ch))
       {
-         if (ch == '"')
+         if (ch == '\\')
          {
+            if (!json_next_char(reader, &ch))
+            {
+               break;
+            }
+         }
+         else if (ch == '"')
+         {
+            closed = true;
             break;
          }
       }
-      if (ch != '"')
+      if (!closed)
       {
          goto error;
       }
@@ -1391,6 +1407,10 @@ json_stream_parse_item(struct json_reader* reader, struct json** item)
       {
          if (reader->state == KeyStart)
          {
+            if (ch == '\\' && json_stream_read_escape(reader, &ch))
+            {
+               goto error;
+            }
             key = pgmoneta_append_char(key, ch);
          }
          continue;
@@ -1448,11 +1468,21 @@ json_stream_parse_item(struct json_reader* reader, struct json** item)
             if (ch == '"')
             {
                char* str = NULL;
-               while (json_next_char(reader, &ch) && ch != '"')
+               bool closed = false;
+               while (json_next_char(reader, &ch))
                {
+                  if (ch == '"')
+                  {
+                     closed = true;
+                     break;
+                  }
+                  if (ch == '\\' && json_stream_read_escape(reader, &ch))
+                  {
+                     break;
+                  }
                   str = pgmoneta_append_char(str, ch);
                }
-               if (ch != '"')
+               if (!closed)
                {
                   free(str);
                   goto error;
@@ -1543,12 +1573,74 @@ json_stream_parse_item(struct json_reader* reader, struct json** item)
          goto error;
       }
    }
+   if (reader->state != ItemEnd)
+   {
+      goto error;
+   }
    *item = i;
    return 0;
 error:
    pgmoneta_json_destroy(i);
    free(key);
    return 1;
+}
+
+static int
+json_stream_read_escape(struct json_reader* reader, char* ch)
+{
+   char c = 0;
+   char digits[5] = {0};
+   long value = 0;
+
+   if (!json_next_char(reader, &c))
+   {
+      return 1;
+   }
+   switch (c)
+   {
+      case '\"':
+      case '\\':
+         *ch = c;
+         break;
+      case 'b':
+         *ch = '\b';
+         break;
+      case 'f':
+         *ch = '\f';
+         break;
+      case 'n':
+         *ch = '\n';
+         break;
+      case 't':
+         *ch = '\t';
+         break;
+      case 'r':
+         *ch = '\r';
+         break;
+      case 'u':
+         /* Decode the non-NUL ASCII control escapes, like handle_escape_char() */
+         for (int i = 0; i < 4; i++)
+         {
+            if (!json_next_char(reader, &digits[i]) || !isxdigit((unsigned char)digits[i]))
+            {
+               return 1;
+            }
+         }
+         if (digits[0] != '0' || digits[1] != '0')
+         {
+            return 1;
+         }
+         value = strtol(digits, NULL, 16);
+         if (value == 0 || value >= 0x20)
+         {
+            return 1;
+         }
+         *ch = (char)value;
+         break;
+      default:
+         return 1;
+   }
+   return 0;
 }
 
 int

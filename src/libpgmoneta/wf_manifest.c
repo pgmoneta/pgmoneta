@@ -159,6 +159,7 @@ manifest_execute(char* name __attribute__((unused)), struct art* nodes)
       }
 
       pgmoneta_json_destroy(m);
+      m = NULL;
    }
 
    if (pgmoneta_csv_writer_init(manifest, &writer))
@@ -187,6 +188,11 @@ manifest_execute(char* name __attribute__((unused)), struct art* nodes)
       pgmoneta_csv_write(writer, MANIFEST_COLUMN_COUNT, info);
       pgmoneta_json_destroy(entry);
       entry = NULL;
+   }
+   if (reader->state != ArrayEnd)
+   {
+      pgmoneta_log_error("Could not read the files array in manifest %s", manifest_orig);
+      goto error;
    }
 
    files = (struct deque*)pgmoneta_art_search(nodes, NODE_CONFIGURATION_FILES);
