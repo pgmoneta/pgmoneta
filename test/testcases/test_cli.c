@@ -38,6 +38,7 @@
 
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <signal.h>
@@ -62,6 +63,27 @@ MCTF_TEST(test_cli_ping)
 
 cleanup:
    pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+/* A remote connection that fails must exit with 1, not crash on cleanup */
+MCTF_TEST(test_cli_remote_unreachable_exit_code)
+{
+   char cli_bin[MAX_PATH];
+   char cmd[2 * MAX_PATH];
+   int status = 0;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_test_resolve_binary_path("pgmoneta-cli", cli_bin), 0, cleanup,
+                      "pgmoneta-cli not found");
+
+   /* Nothing listens on port 1; -P puts the password in argv, which must not be freed */
+   pgmoneta_snprintf(cmd, sizeof(cmd), "%s -h localhost -p 1 -U nobody -P secret ping < /dev/null > /dev/null 2>&1",
+                     cli_bin);
+   status = system(cmd);
+   MCTF_ASSERT(status != -1 && WIFEXITED(status), cleanup, "pgmoneta-cli did not exit normally");
+   MCTF_ASSERT_INT_EQ(WEXITSTATUS(status), 1, cleanup, "pgmoneta-cli should exit with 1 when the server is unreachable");
+
+cleanup:
    MCTF_FINISH();
 }
 
