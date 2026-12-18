@@ -164,7 +164,9 @@ MCTF_TEST(test_xact_prepare_oversized_gid)
       struct decoded_xlog_record record;
       uint64_t data[64];
       char* buf = (char*)data;
-      size_t hdr_size = MAXALIGN(sizeof(struct xl_xact_prepare));
+      /* The GID follows PostgreSQL's on-disk header, not pgmoneta's wrapper structure */
+      size_t hdr_size = versions[i] == 14 ? MAXALIGN(sizeof(struct xl_xact_prepare_v14))
+                                          : MAXALIGN(sizeof(struct xl_xact_prepare_v15));
       uint16_t gidlen = 216;
 
       memset(&srv, 0, sizeof(srv));
