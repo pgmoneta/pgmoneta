@@ -113,6 +113,9 @@ bzip2_execute_compress(char* name __attribute__((unused)), struct art* nodes)
 
    server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
    label = (char*)pgmoneta_art_search(nodes, NODE_LABEL);
+   backup = (struct backup*)pgmoneta_art_search(nodes, NODE_BACKUP);
+   backup_base = (char*)pgmoneta_art_search(nodes, NODE_BACKUP_BASE);
+   server_backup = (char*)pgmoneta_art_search(nodes, NODE_SERVER_BACKUP);
 
    pgmoneta_log_debug("BZip2 (compress): %s/%s", config->common.servers[server].name, label);
 
@@ -131,9 +134,6 @@ bzip2_execute_compress(char* name __attribute__((unused)), struct art* nodes)
       {
          pgmoneta_workers_initialize(number_of_workers, &workers);
       }
-
-      backup_base = (char*)pgmoneta_art_search(nodes, NODE_BACKUP_BASE);
-      server_backup = (char*)pgmoneta_art_search(nodes, NODE_SERVER_BACKUP);
 
       if (pgmoneta_deque_create(true, &excludes))
       {
@@ -209,7 +209,6 @@ bzip2_execute_compress(char* name __attribute__((unused)), struct art* nodes)
    sprintf(&elapsed[0], "%02i:%02i:%.4f", hours, minutes, seconds);
 
    pgmoneta_log_debug("Compression: %s/%s (Elapsed: %s)", config->common.servers[server].name, label, &elapsed[0]);
-   backup = (struct backup*)pgmoneta_art_search(nodes, NODE_BACKUP);
 
    backup->compression_bzip2_elapsed_time = compression_bzip2_elapsed_time;
    if (pgmoneta_save_info(server_backup, backup))
