@@ -60,6 +60,7 @@
 #define BACKUP_ID_SIZE              15
 #define PG_DATA_PREFIX_LEN          strlen("pg_data/")
 #define PGBACKREST_FILE_REFERENCE   "reference"
+#define PGBACKREST_FILE_CHECKSUM    "checksum"
 #define PGBACKREST_PASSWORD_KEY     "cipher-pass"
 #define PGBACKREST_WAL_CHECKSUM_LEN 40
 #define PG_WAL_DIR                  "pg_wal/"
@@ -1978,6 +1979,8 @@ migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* ba
    char* workspace_file_path = NULL;
    struct json* file_info = NULL;
    char* reference_backup_id = NULL;
+   char* expected_checksum = NULL;
+   char* actual_checksum = NULL;
 
    source_file_path = pgmoneta_format_and_append(source_file_path, "%s%s", source_root_dir, relative_path);
    target_file_path = pgmoneta_format_and_append(target_file_path, "%s%s", target_root_dir, relative_path);
@@ -2040,6 +2043,28 @@ migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* ba
          pgmoneta_log_error("Failed to decompress %s -> %s", workspace_file_path, target_file_path);
          goto error;
       }
+
+      if (pgmoneta_json_contains_key(file_info, PGBACKREST_FILE_CHECKSUM))
+      {
+         expected_checksum = (char*)pgmoneta_json_get(file_info, PGBACKREST_FILE_CHECKSUM);
+         if (expected_checksum == NULL || strlen(expected_checksum) == 0)
+         {
+            pgmoneta_log_error("Invalid checksum in pgBackRest manifest for %s", relative_path);
+            goto error;
+         }
+         if (pgmoneta_create_sha1_file(target_file_path, &actual_checksum))
+         {
+            pgmoneta_log_error("Failed to compute SHA1 checksum for %s", target_file_path);
+            goto error;
+         }
+         if (!pgmoneta_compare_string(actual_checksum, expected_checksum))
+         {
+            pgmoneta_log_error("Checksum mismatch for %s: expected %s, got %s", relative_path, expected_checksum, actual_checksum);
+            goto error;
+         }
+         free(actual_checksum);
+         actual_checksum = NULL;
+      }
    }
    else
    {
@@ -2067,6 +2092,7 @@ migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* ba
    free(workspace_file_path);
    return 0;
 error:
+   free(actual_checksum);
    free(source_file_path);
    free(target_file_path);
    free(workspace_file_path);

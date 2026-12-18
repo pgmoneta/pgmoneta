@@ -29,6 +29,7 @@
 
 #include <pgmoneta.h>
 #include <mctf.h>
+#include <security.h>
 #include <tscommon.h>
 #include <utils.h>
 
@@ -460,6 +461,85 @@ MCTF_TEST(test_muse_already_migrated_writes_nothing)
    MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "pgmoneta-muse wrote into the target");
 
 cleanup:
+   free(output);
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_rejects_checksum_mismatch)
+{
+   char conf[MAX_PATH];
+   char label[MISC_LENGTH];
+   char path[MAX_PATH];
+   char info[MAX_PATH];
+   char log_path[MAX_PATH];
+   char file_path[MAX_PATH];
+   char content[4 * MAX_PATH];
+   char* sha1 = NULL;
+   char* output = NULL;
+   FILE* log_file = NULL;
+   char log_buf[16384];
+   size_t n = 0;
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), true), cleanup, "could not prepare the migration");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/archive.info", muse_dir);
+   MCTF_ASSERT(!write_file(path,
+                           "[db]\n"
+                           "db-id=1\n"
+                           "db-system-id=" MUSE_SYSTEM_ID "\n"
+                           "db-version=\"17\"\n"),
+               cleanup, "could not create archive.info");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/pg_data", muse_dir, MUSE_BACKUP_ID);
+   MCTF_ASSERT(!pgmoneta_mkdir(path), cleanup, "could not create pg_data directory");
+
+   pgmoneta_snprintf(file_path, sizeof(file_path), "%s/PG_VERSION", path);
+   MCTF_ASSERT(!write_file(file_path, "17\n"), cleanup, "could not create PG_VERSION");
+   MCTF_ASSERT(!pgmoneta_create_sha1_file(file_path, &sha1), cleanup, "could not compute PG_VERSION checksum");
+
+   /* Corrupt the file in the repo after recording the expected checksum */
+   MCTF_ASSERT(!write_file(file_path, "18\n"), cleanup, "could not corrupt PG_VERSION");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/backup.manifest", muse_dir, MUSE_BACKUP_ID);
+   pgmoneta_snprintf(content, sizeof(content),
+                     "[backup:db]\n"
+                     "db-system-id=" MUSE_SYSTEM_ID "\n"
+                     "db-version=\"17\"\n"
+                     "\n[backup:option]\n"
+                     "option-compress-type=\"none\"\n"
+                     "\n[target:file]\n"
+                     "pg_data/PG_VERSION={\"checksum\":\"%s\",\"size\":3,\"timestamp\":%d}\n",
+                     sha1, MUSE_FULL_START);
+   MCTF_ASSERT(!write_file(path, content), cleanup, "could not create backup.manifest");
+
+   MCTF_ASSERT(!run_muse(conf, &exit_code), cleanup, "could not run pgmoneta-muse");
+   MCTF_ASSERT(exit_code != 0, cleanup, "pgmoneta-muse succeeded despite checksum mismatch");
+
+   label_of(MUSE_FULL_START, label, sizeof(label));
+   pgmoneta_snprintf(info, sizeof(info), "%s/target/primary/backup/%s/backup.info", muse_dir, label);
+   MCTF_ASSERT(!pgmoneta_exists(info), cleanup, "pgmoneta-muse wrote backup.info despite checksum mismatch");
+
+   pgmoneta_snprintf(log_path, sizeof(log_path), "%s/pgmoneta_muse.log", muse_dir);
+   log_file = fopen(log_path, "r");
+   MCTF_ASSERT_PTR_NONNULL(log_file, cleanup, "could not open pgmoneta_muse.log");
+   n = fread(log_buf, 1, sizeof(log_buf) - 1, log_file);
+   log_buf[n] = '\0';
+   fclose(log_file);
+   log_file = NULL;
+
+   MCTF_ASSERT(strstr(log_buf, "Checksum mismatch for PG_VERSION") != NULL, cleanup, "pgmoneta_muse.log did not name the mismatched file");
+
+cleanup:
+   if (log_file != NULL)
+   {
+      fclose(log_file);
+   }
+   free(sha1);
    free(output);
    pgmoneta_delete_directory(muse_dir);
    pgmoneta_test_basedir_cleanup();

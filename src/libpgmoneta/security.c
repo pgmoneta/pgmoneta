@@ -3034,7 +3034,11 @@ create_hash_file(char* filename, char* algorithm, char** hash)
       goto error;
    }
 
-   if (pgmoneta_compare_string("SHA224", algorithm))
+   if (pgmoneta_compare_string("SHA1", algorithm))
+   {
+      hash_len = 41;
+   }
+   else if (pgmoneta_compare_string("SHA224", algorithm))
    {
       hash_len = 57;
    }
@@ -3129,6 +3133,12 @@ error:
    }
 
    return 1;
+}
+
+int
+pgmoneta_create_sha1_file(char* filename, char** sha1)
+{
+   return create_hash_file(filename, "SHA1", sha1);
 }
 
 int
@@ -3551,7 +3561,11 @@ pgmoneta_hasher_create(char* algorithm, struct hasher** hasher)
       goto error;
    }
 
-   if (pgmoneta_compare_string("SHA224", algorithm))
+   if (pgmoneta_compare_string("SHA1", algorithm))
+   {
+      hash_len = 41;
+   }
+   else if (pgmoneta_compare_string("SHA224", algorithm))
    {
       hash_len = 57;
    }
