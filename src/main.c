@@ -2440,6 +2440,21 @@ accept_mgt_cb(struct ev_loop* loop, struct ev_io* watcher, int revents)
          pgmoneta_progress(NULL, client_fd, compression, encryption, pyl);
       }
    }
+   else if (id == MANAGEMENT_WALINFO)
+   {
+      pid = fork_child_process();
+      if (pid == -1)
+      {
+         pgmoneta_management_response_error(NULL, client_fd, NULL, MANAGEMENT_ERROR_WALINFO_NOFORK, NAME, compression, encryption, payload);
+         goto error;
+      }
+      if (pid == 0)
+      {
+         shutdown_ports(false);
+         pgmoneta_set_proc_title(1, ai->argv, "walinfo", NULL);
+         pgmoneta_walinfo_request(client_fd, compression, encryption, payload);
+      }
+   }
    else if (id == MANAGEMENT_JOB)
    {
       pid = fork_child_process();

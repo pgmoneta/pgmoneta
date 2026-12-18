@@ -34,6 +34,7 @@
 #include <configuration.h>
 #include <deque.h>
 #include <logging.h>
+#include <management.h>
 #include <network.h>
 #include <security.h>
 #include <server.h>
@@ -255,6 +256,120 @@ cleanup:
       free(wal_dir);
       wal_dir = NULL;
    }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_management_walinfo_recent_records)
+{
+   SSL* replication_ssl = NULL;
+   SSL* user_ssl = NULL;
+   int replication_socket = -1;
+   int user_socket = -1;
+   int replication_user = -1;
+   struct main_configuration* config = NULL;
+   struct query_response* query = NULL;
+   struct json* reply = NULL;
+   struct json* response = NULL;
+   struct json* records = NULL;
+   struct json_iterator* iter = NULL;
+   uint64_t marker[2] = {0};
+   bool seen_newest = false;
+   bool seen_older = false;
+   bool ordered = true;
+   uint64_t previous_lsn = UINT64_MAX;
+   char* inserts[] = {
+      "INSERT INTO mcp_walinfo_test SELECT generate_series(1, 4000);",
+      "INSERT INTO mcp_walinfo_test VALUES (4002);"};
+
+   pgmoneta_test_setup();
+   MCTF_ASSERT(pgmoneta_tsclient_walinfo("invalid_server", MANAGEMENT_ERROR_WALINFO_NOSERVER, NULL) == 0,
+               cleanup, "walinfo should reject an unknown server");
+   config = (struct main_configuration*)shmem;
+   for (int i = 0; i < config->common.number_of_users; i++)
+   {
+      if (!strcmp(config->common.servers[PRIMARY_SERVER].username, config->common.users[i].username))
+      {
+         replication_user = i;
+         break;
+      }
+   }
+   MCTF_ASSERT(replication_user >= 0, cleanup, "replication user is missing");
+   MCTF_ASSERT(pgmoneta_server_authenticate(PRIMARY_SERVER, "postgres", config->common.users[replication_user].username,
+                                            config->common.users[replication_user].password, false,
+                                            &replication_ssl, &replication_socket) == 0,
+               cleanup, "replication user authentication failed");
+   MCTF_ASSERT(pgmoneta_test_connect_user(&user_ssl, &user_socket) == 0, cleanup, "test user authentication failed");
+   MCTF_ASSERT(pgmoneta_test_execute_query(PRIMARY_SERVER, user_ssl, user_socket,
+                                           "CREATE TABLE IF NOT EXISTS mcp_walinfo_test (id int);", &query) == 0,
+               cleanup, "could not create the WAL fixture table");
+   pgmoneta_test_cleanup_query_response(&query);
+   MCTF_ASSERT(pgmoneta_test_execute_query(PRIMARY_SERVER, replication_ssl, replication_socket,
+                                           "SELECT pg_switch_wal();", &query) == 0,
+               cleanup, "could not start a fresh WAL segment");
+   pgmoneta_test_cleanup_query_response(&query);
+
+   for (int i = 0; i < 2; i++)
+   {
+      MCTF_ASSERT(pgmoneta_test_execute_query(PRIMARY_SERVER, user_ssl, user_socket, inserts[i], &query) == 0,
+                  cleanup, "could not generate WAL records");
+      pgmoneta_test_cleanup_query_response(&query);
+      MCTF_ASSERT(pgmoneta_test_execute_query(PRIMARY_SERVER, user_ssl, user_socket,
+                                              "INSERT INTO mcp_walinfo_test VALUES (0) RETURNING pg_current_xact_id();",
+                                              &query) == 0,
+                  cleanup, "could not write the transaction marker");
+      char* xid = pgmoneta_query_response_get_data(query, 0);
+      MCTF_ASSERT_PTR_NONNULL(xid, cleanup, "missing transaction marker");
+      marker[i] = strtoull(xid, NULL, 10) & UINT32_MAX;
+      pgmoneta_test_cleanup_query_response(&query);
+      MCTF_ASSERT(pgmoneta_test_execute_query(PRIMARY_SERVER, replication_ssl, replication_socket,
+                                              "SELECT pg_switch_wal();", &query) == 0,
+                  cleanup, "could not finish the WAL segment");
+      pgmoneta_test_cleanup_query_response(&query);
+   }
+
+   for (int attempt = 0; attempt < 60 && !seen_newest; attempt++)
+   {
+      MCTF_ASSERT(pgmoneta_tsclient_walinfo("primary", 0, &reply) == 0, cleanup, "walinfo request failed");
+      response = (struct json*)pgmoneta_json_get(reply, MANAGEMENT_CATEGORY_RESPONSE);
+      records = (struct json*)pgmoneta_json_get(response, "WAL");
+      MCTF_ASSERT(pgmoneta_json_iterator_create(records, &iter) == 0, cleanup, "missing WAL record array");
+      seen_older = false;
+      ordered = true;
+      previous_lsn = UINT64_MAX;
+      while (pgmoneta_json_iterator_next(iter))
+      {
+         struct json* entry = (struct json*)pgmoneta_json_get((struct json*)iter->value->data, "Record");
+         uint64_t lsn = pgmoneta_json_get(entry, "EndLSN");
+         uint64_t xid = pgmoneta_json_get(entry, "Xid");
+         if (lsn != 0)
+         {
+            ordered = ordered && lsn < previous_lsn;
+            previous_lsn = lsn;
+         }
+         seen_newest = seen_newest || xid == marker[1];
+         seen_older = seen_older || xid == marker[0];
+      }
+      pgmoneta_json_iterator_destroy(iter);
+      iter = NULL;
+      if (!seen_newest)
+      {
+         pgmoneta_json_destroy(reply);
+         reply = NULL;
+         SLEEP(500000000L);
+      }
+   }
+   MCTF_ASSERT(seen_newest, cleanup, "walinfo did not see the latest archived transaction");
+   MCTF_ASSERT(seen_older, cleanup, "the newest record in the older segment was dropped");
+   MCTF_ASSERT(ordered, cleanup, "WAL records should be ordered newest first");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_array_length(records), 2000, cleanup, "unexpected WAL record count");
+   MCTF_ASSERT(pgmoneta_json_get(response, "Truncated"), cleanup, "a limited WAL response should be marked truncated");
+
+cleanup:
+   pgmoneta_json_iterator_destroy(iter);
+   pgmoneta_json_destroy(reply);
+   pgmoneta_test_cleanup_query_response(&query);
+   cleanup_connections(&replication_ssl, &replication_socket, &user_ssl, &user_socket);
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
