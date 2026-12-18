@@ -95,9 +95,29 @@ int
 pgmoneta_object_restore_directories(const struct object_storage_ops* ops, char* local_root);
 
 /**
- * Download a full backup into local_root and publish its metadata there
+ * Check if local_root has a local data/backup_manifest
+ * @param local_root The local backup directory
+ * @return true if data/backup_manifest exists, otherwise false
+ */
+bool
+pgmoneta_object_has_backup_manifest(char* local_root);
+
+/**
+ * Download a single file from object storage to local_path
+ * @param ops The backend operations
+ * @param root The remote base path of the backup
+ * @param server The server index
+ * @param relative_path The backup-relative object path
+ * @param local_path The local destination file path
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_object_download_file(const struct object_storage_ops* ops, char* root, int server,
+                              char* relative_path, char* local_path);
+
+/**
+ * Stage a full or incremental backup into local_root and publish its metadata there
  *
- * Incremental backups are refused, since their parent chain is not downloaded.
  * On failure local_root may hold partial files; the caller removes it.
  *
  * @param ops The backend operations

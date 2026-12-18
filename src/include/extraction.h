@@ -60,14 +60,9 @@ int
 pgmoneta_extract_file(char* file_path, uint32_t type, bool copy, struct deque* failures, char** destination);
 
 /**
- * Extract a file from a backup to a target location.
- * Wrapper around pgmoneta_extract_file for backup-relative paths.
- *
- * Builds the source path from backup data directory + relative_file_path,
- * and the destination from workspace/label/ + relative_file_path.
- * Then calls pgmoneta_extract_file(from, 0, true, &to).
- *
+ * Extract a backup file to workspace, falling back to staged_root when absent locally.
  * @param server The server index
+ * @param staged_root Optional staging root directory, or NULL
  * @param label The backup label
  * @param relative_file_path The file path relative to the backup data directory
  * @param failures The failure deque
@@ -75,7 +70,7 @@ pgmoneta_extract_file(char* file_path, uint32_t type, bool copy, struct deque* f
  * @return 0 upon success, otherwise 1
  */
 int
-pgmoneta_extract_backup_file(int server, char* label, char* relative_file_path, struct deque* failures, char** target_file);
+pgmoneta_extract_backup_file(int server, const char* staged_root, char* label, char* relative_file_path, struct deque* failures, char** target_file);
 
 #ifdef __cplusplus
 }

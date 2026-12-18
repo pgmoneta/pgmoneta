@@ -117,6 +117,8 @@ pgmoneta-cli backup primary
 The backup's data and metadata files are uploaded to the configured bucket
 under `<gcs_base_dir>/<server>/backup/<label>/`.
 
+When `storage_engine = gcs` is configured without `local`, standard `restore`, `archive`, `verify`, incremental `backup`, and `delete` rollup operations automatically stage missing backups into `workspace` and remove the temporary staging directory afterward.
+
 ## Per-Server Configuration
 
 All GCS configuration settings can be specified within a server's configuration section. This allows you to use different GCS buckets or credentials for different PostgreSQL servers.

@@ -237,6 +237,8 @@ since. The command fails if any file does not verify.
 For an incremental backup the backups it is built on are checked against their hashes too,
 and their failed files are listed with the others.
 
+When `storage_engine` excludes `local` and uses a downloadable remote backend (`s3`, `azure`, or `gcs`), missing backup data along the verified chain is automatically staged into `workspace` and removed afterward.
+
 Command
 
 ```sh
@@ -251,7 +253,7 @@ pgmoneta-cli verify primary oldest /tmp
 
 ## archive
 
-Archive a backup from a server
+Archive a backup from a server. If `storage_engine` excludes `local` and uses a downloadable remote backend (`s3`, `azure`, or `gcs`), missing backup data (including incremental parent chains) is automatically staged into `workspace` and cleaned up afterward.
 
 Command
 
@@ -267,7 +269,7 @@ pgmoneta-cli archive primary newest current /tmp
 
 ## delete
 
-Delete a backup from a server
+Delete a backup from a server. Deleting a parent backup that has an incremental child rolls the child forward; when `local` storage is disabled, missing parent/child backups are staged from a downloadable remote backend (`s3`, `azure`, or `gcs`), stale objects under the child's remote prefix are removed, and the combined backup is uploaded before cleaning up the staging directory.
 
 Command
 
