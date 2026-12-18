@@ -326,6 +326,317 @@ cleanup:
    MCTF_FINISH();
 }
 
+/* The invalidation message ids and the subtransaction XIDs are checked as text */
+#define PREPARE_STRINGIFY(x)       #x
+#define PREPARE_AS_STRING(x)       PREPARE_STRINGIFY(x)
+
+#define PREPARE_EXPECTED_SUBXACTS  "subxacts: " PREPARE_AS_STRING(PREPARE_SUBXACT_FIRST) " " PREPARE_AS_STRING(PREPARE_SUBXACT_SECOND)
+#define PREPARE_EXPECTED_INVALMSGS "inval msgs: catcache " PREPARE_AS_STRING(PREPARE_INVAL_FIRST) " catcache " PREPARE_AS_STRING(PREPARE_INVAL_SECOND)
+#define PREPARE_EXPECTED_RELCACHE  "relcache init file inval db_id " PREPARE_AS_STRING(PREPARE_DB) " ts_id 0"
+
+/**
+ * Writes a generated walfile, describes it, and destroys it.
+ * @param wf The walfile to take over, or NULL when the generator failed
+ * @param output Where the description is stored; the caller frees it
+ * @return 0 on success, 1 on failure
+ */
+static int
+describe_prepare_wal(struct walfile* wf, char** output)
+{
+   char path[MAX_PATH];
+   int ret = 1;
+
+   if (wf == NULL || output == NULL)
+   {
+      pgmoneta_destroy_walfile(wf);
+      return 1;
+   }
+
+   memset(path, 0, sizeof(path));
+
+   if (prepare_wal_test_path(path, sizeof(path)) == 0 &&
+       pgmoneta_write_walfile(wf, -1, path) == 0 &&
+       pgmoneta_tswalinfo_describe(path, output) == 0 && *output != NULL)
+   {
+      ret = 0;
+   }
+
+   if (path[0] != '\0' && pgmoneta_exists(path))
+   {
+      unlink(path);
+   }
+
+   pgmoneta_destroy_walfile(wf);
+
+   return ret;
+}
+
+/*
+ * The GID, both relation lists, the subtransactions and the invalidation messages all
+ * follow the on-disk PREPARE header, so reading them from the wrong offset shifts every
+ * one of them. Returns the first field a well-formed record describes wrong, or NULL.
+ */
+static char*
+first_wrong_prepare_field(char* output, bool initfileinval)
+{
+   if (strstr(output, "gid " PREPARE_GID) == NULL)
+   {
+      return "gid";
+   }
+   if (strstr(output, "rels(commit): " PREPARE_COMMIT_RELPATHS) == NULL)
+   {
+      return "rels(commit)";
+   }
+   if (strstr(output, "rels(abort): " PREPARE_ABORT_RELPATHS) == NULL)
+   {
+      return "rels(abort)";
+   }
+   if (strstr(output, PREPARE_EXPECTED_SUBXACTS) == NULL)
+   {
+      return "subxacts";
+   }
+   if (strstr(output, PREPARE_EXPECTED_INVALMSGS) == NULL)
+   {
+      return "inval msgs";
+   }
+   if (initfileinval && strstr(output, PREPARE_EXPECTED_RELCACHE) == NULL)
+   {
+      return "missing relcache init file inval";
+   }
+   if (!initfileinval && strstr(output, "relcache init file inval") != NULL)
+   {
+      return "spurious relcache init file inval";
+   }
+
+   return NULL;
+}
+
+#define MCTF_ASSERT_PREPARE_DESCRIBED(output, initfileinval)                           \
+   MCTF_ASSERT_PTR_NULL(first_wrong_prepare_field((output), (initfileinval)), cleanup, \
+                        "PREPARE record is described wrong (%s): %s",                  \
+                        first_wrong_prepare_field((output), (initfileinval)), (output))
+
+/*
+ * A record that cannot be described is skipped, so the description holds the record
+ * type and nothing of its contents.
+ */
+#define MCTF_ASSERT_PREPARE_SKIPPED(output)                                                      \
+   do                                                                                            \
+   {                                                                                             \
+      MCTF_ASSERT(strstr((output), "PREPARE") != NULL, cleanup, "Missing record: %s", (output)); \
+      MCTF_ASSERT(strstr((output), PREPARE_GID) == NULL, cleanup,                                \
+                  "A record that cannot be described was read: %s", (output));                   \
+      MCTF_ASSERT(strstr((output), "rels(") == NULL, cleanup,                                    \
+                  "A record that cannot be described was read: %s", (output));                   \
+      MCTF_ASSERT(strstr((output), "inval msgs") == NULL, cleanup,                               \
+                  "A record that cannot be described was read: %s", (output));                   \
+   }                                                                                             \
+   while (0)
+
+MCTF_TEST(test_walinfo_describe_prepare_v15)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v17(PREPARE_SHAPE_WELL_FORMED),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_DESCRIBED(output, false);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walinfo_describe_prepare_v14)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v14(PREPARE_SHAPE_WELL_FORMED),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_DESCRIBED(output, false);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+/* The dropped-stats arrays sit between the relations and the invalidation messages */
+MCTF_TEST(test_walinfo_describe_prepare_dropped_stats)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v17(PREPARE_SHAPE_DROPPED_STATS),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_DESCRIBED(output, false);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walinfo_describe_prepare_initfileinval_v15)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v17(PREPARE_SHAPE_INITFILEINVAL),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_DESCRIBED(output, true);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walinfo_describe_prepare_initfileinval_v14)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v14(PREPARE_SHAPE_INITFILEINVAL),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_DESCRIBED(output, true);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+/*
+ * The shapes below are records that a truncated segment or a corrupted header could
+ * present. None of them may be read outside the record, which the Debug build's
+ * AddressSanitizer checks.
+ */
+MCTF_TEST(test_walinfo_describe_prepare_count_past_end)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v17(PREPARE_SHAPE_COUNT_PAST_END),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_SKIPPED(output);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walinfo_describe_prepare_negative_count)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v17(PREPARE_SHAPE_NEGATIVE_COUNT),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_SKIPPED(output);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walinfo_describe_prepare_gid_past_end)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v17(PREPARE_SHAPE_GID_PAST_END),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_SKIPPED(output);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walinfo_describe_prepare_gid_padding_past_end)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v17(PREPARE_SHAPE_GID_PADDING_PAST_END),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_SKIPPED(output);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walinfo_describe_prepare_short_record_v15)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v17(PREPARE_SHAPE_SHORT_RECORD),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_SKIPPED(output);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walinfo_describe_prepare_short_record_v14)
+{
+   char* output = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT_INT_EQ(describe_prepare_wal(pgmoneta_test_generate_prepare_wal_v14(PREPARE_SHAPE_SHORT_RECORD),
+                                           &output),
+                      0, cleanup, "Failed to describe the PREPARE WAL file");
+
+   MCTF_ASSERT_PREPARE_SKIPPED(output);
+
+cleanup:
+   free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_walinfo_describe_null_path)
 {
    char* output = NULL;

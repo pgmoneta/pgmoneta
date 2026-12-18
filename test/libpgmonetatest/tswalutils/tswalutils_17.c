@@ -34,7 +34,9 @@
 #include <walfile/pg_control.h>
 #include <walfile/rm_btree.h>
 #include <walfile/rm_heap.h>
+#include <walfile/rm_xact.h>
 #include <walfile/rmgr.h>
+#include <walfile/sinval.h>
 #include <utils.h>
 #include <value.h>
 #include <tsclient.h>
@@ -547,4 +549,119 @@ error:
    free_record(rec);
    pgmoneta_destroy_walfile(wf);
    return NULL;
+}
+
+/* Appends one array at a MAXALIGN'ed cursor, the way PostgreSQL lays out a PREPARE record */
+static uint32_t
+append_prepare_array(char* payload, uint32_t offset, const void* src, size_t len)
+{
+   memcpy(payload + offset, src, len);
+
+   return offset + (uint32_t)MAXALIGN(len);
+}
+
+struct walfile*
+pgmoneta_test_generate_prepare_wal_v17(enum prepare_shape shape)
+{
+   struct walfile* wf = NULL;
+   struct decoded_xlog_record* rec = NULL;
+   struct xl_xact_prepare_v15 hdr;
+   struct rel_file_node commit_rels[PREPARE_COMMIT_RELS] = {
+      { PREPARE_SPC, PREPARE_DB, 16384 },
+      { PREPARE_SPC, PREPARE_DB, 16385 }
+   };
+   struct rel_file_node abort_rels[PREPARE_ABORT_RELS] = {
+      { PREPARE_SPC, PREPARE_DB, 16386 },
+      { PREPARE_SPC, PREPARE_DB, 16387 }
+   };
+   transaction_id subxacts[PREPARE_SUBXACTS] = { PREPARE_SUBXACT_FIRST, PREPARE_SUBXACT_SECOND };
+   union shared_invalidation_message msgs[PREPARE_INVALMSGS];
+   struct xl_xact_stats_item commit_stat = { 2, PREPARE_DB, 16384 };
+   struct xl_xact_stats_item abort_stat = { 2, PREPARE_DB, 16386 };
+   uint16_t gidlen = (uint16_t)strlen(PREPARE_GID) + 1;
+   char payload[512];
+   uint32_t len = 0;
+
+   memset(msgs, 0, sizeof(msgs));
+   msgs[0].cc.id = PREPARE_INVAL_FIRST;
+   msgs[0].cc.db_id = PREPARE_DB;
+   msgs[1].cc.id = PREPARE_INVAL_SECOND;
+   msgs[1].cc.db_id = PREPARE_DB;
+
+   memset(&hdr, 0, sizeof(hdr));
+   hdr.xid = PREPARE_XID;
+   hdr.database = PREPARE_DB;
+   hdr.prepared_at = RANDOM_TIME;
+   hdr.nsubxacts = PREPARE_SUBXACTS;
+   hdr.ncommitrels = PREPARE_COMMIT_RELS;
+   hdr.nabortrels = PREPARE_ABORT_RELS;
+   hdr.ninvalmsgs = PREPARE_INVALMSGS;
+   hdr.gidlen = gidlen;
+
+   if (shape == PREPARE_SHAPE_DROPPED_STATS)
+   {
+      hdr.ncommitstats = 1;
+      hdr.nabortstats = 1;
+   }
+   else if (shape == PREPARE_SHAPE_INITFILEINVAL)
+   {
+      hdr.initfileinval = true;
+   }
+   else if (shape == PREPARE_SHAPE_COUNT_PAST_END)
+   {
+      hdr.ninvalmsgs = PREPARE_BAD_INVALMSGS;
+   }
+   else if (shape == PREPARE_SHAPE_NEGATIVE_COUNT)
+   {
+      hdr.nsubxacts = -1;
+      hdr.ninvalmsgs = -1;
+   }
+
+   memset(payload, 0, sizeof(payload));
+
+   len = append_prepare_array(payload, len, &hdr, sizeof(hdr));
+   len = append_prepare_array(payload, len, PREPARE_GID, gidlen);
+   len = append_prepare_array(payload, len, subxacts, sizeof(subxacts));
+   len = append_prepare_array(payload, len, commit_rels, sizeof(commit_rels));
+   len = append_prepare_array(payload, len, abort_rels, sizeof(abort_rels));
+   if (shape == PREPARE_SHAPE_DROPPED_STATS)
+   {
+      len = append_prepare_array(payload, len, &commit_stat, sizeof(commit_stat));
+      len = append_prepare_array(payload, len, &abort_stat, sizeof(abort_stat));
+   }
+   len = append_prepare_array(payload, len, msgs, sizeof(msgs));
+
+   /* A GID that claims the whole record leaves no room for itself */
+   if (shape == PREPARE_SHAPE_GID_PAST_END)
+   {
+      hdr.gidlen = (uint16_t)len;
+   }
+
+   hdr.total_len = len;
+   memcpy(payload, &hdr, sizeof(hdr));
+
+   if (shape == PREPARE_SHAPE_SHORT_RECORD)
+   {
+      len = PREPARE_SHORT_DATALEN;
+   }
+   else if (shape == PREPARE_SHAPE_GID_PADDING_PAST_END)
+   {
+      len = (uint32_t)MAXALIGN(sizeof(struct xl_xact_prepare_v15)) + gidlen;
+   }
+
+   wf = create_walfile_shell();
+   if (wf == NULL)
+   {
+      return NULL;
+   }
+
+   rec = create_record(RM_XACT_ID, XLOG_XACT_PREPARE, PREPARE_XID, payload, len);
+   if (rec == NULL || pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      free_record(rec);
+      pgmoneta_destroy_walfile(wf);
+      return NULL;
+   }
+
+   return wf;
 }
