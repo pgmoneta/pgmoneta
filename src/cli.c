@@ -510,7 +510,7 @@ main(int argc, char** argv)
    char* password = NULL;
    bool verbose = false;
    char* logfile = NULL;
-   bool do_free = true;
+   bool do_free = false;
    int need_server_conn = 1;
    int is_server_conn = 0;
    /* Store the result from command parser*/
@@ -962,19 +962,17 @@ username:
       if (password == NULL)
       {
 password:
-         if (password != NULL)
+         if (do_free)
          {
             free(password);
-            password = NULL;
+            do_free = false;
          }
+         password = NULL;
 
          printf("Password : ");
          password = pgmoneta_get_password();
+         do_free = password != NULL;
          printf("\n");
-      }
-      else
-      {
-         do_free = false;
       }
 
       // Validate password is valid UTF-8
@@ -997,6 +995,7 @@ password:
          if (need_server_conn)
          {
             warnx("pgmoneta-cli: Authentication failed for user '%s'. Verify username and password.", username);
+            exit_code = 1;
             goto done;
          }
          else
