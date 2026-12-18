@@ -33,10 +33,12 @@
 #include <info.h>
 #include <logging.h>
 #include <security.h>
+#include <storage.h>
 #include <utils.h>
 #include <walfile/pg_control.h>
 
 static int get_controlfile_by_exact_path(int pg_version, const char* control_file_path, struct control_file_data** controldata, bool* crc_ok);
+static int stage_and_extract_control_file(int server, char* label, char* control_relative_path, char* suffix, char** staged_dir, char** control_file);
 
 int
 pgmoneta_read_control_data(int server, char* directory, struct control_file_data** controldata)
@@ -246,17 +248,68 @@ error:
    return 1;
 }
 
+static int
+stage_and_extract_control_file(int server, char* label, char* control_relative_path, char* suffix,
+                               char** staged_dir, char** control_file)
+{
+   char* rel = NULL;
+   char* staged_file = NULL;
+   char* extracted = NULL;
+   int rc = 1;
+
+   *staged_dir = NULL;
+   *control_file = NULL;
+
+   rel = pgmoneta_format_and_append(NULL, "data/%s", control_relative_path);
+   if (rel == NULL ||
+       pgmoneta_storage_remote_stage_file(server, label, rel, NULL, staged_dir, &staged_file) ||
+       *staged_dir == NULL || staged_file == NULL)
+   {
+      goto cleanup;
+   }
+
+   if (suffix == NULL)
+   {
+      *control_file = staged_file;
+      staged_file = NULL;
+   }
+   else
+   {
+      extracted = pgmoneta_format_and_append(NULL, "%spg_control%s", *staged_dir, suffix);
+      if (extracted == NULL || pgmoneta_extract_file(staged_file, 0, true, NULL, &extracted))
+      {
+         goto cleanup;
+      }
+      *control_file = extracted;
+      extracted = NULL;
+   }
+
+   rc = 0;
+
+cleanup:
+   free(rel);
+   free(staged_file);
+   free(extracted);
+   if (rc != 0 && *staged_dir != NULL)
+   {
+      pgmoneta_delete_directory(*staged_dir);
+      free(*staged_dir);
+      *staged_dir = NULL;
+   }
+   return rc;
+}
+
 int
-pgmoneta_read_backup_page_layout(int server, char* label,
+pgmoneta_read_backup_page_layout(int server, const char* staged_root, char* label,
                                  uint32_t* blcksz, uint32_t* relseg_size)
 {
    struct backup* backup = NULL;
    struct backup* root_backup = NULL;
    struct backup* control_backup = NULL;
    struct control_file_data* controldata = NULL;
-   char* backup_dir = NULL;
    char* control_file = NULL;
    char* control_relative_path = NULL;
+   char* staged_dir = NULL;
    char* suffix = NULL;
    uint32_t block_size = 0;
    uint32_t segment_size = 0;
@@ -271,10 +324,7 @@ pgmoneta_read_backup_page_layout(int server, char* label,
    *blcksz = 0;
    *relseg_size = 0;
 
-   backup_dir = pgmoneta_get_server_backup(server);
-   if (backup_dir == NULL ||
-       pgmoneta_load_info(backup_dir, label, &backup) ||
-       backup == NULL ||
+   if (pgmoneta_storage_remote_load_backup_info(server, staged_root, label, &backup) ||
        backup->major_version <= 0)
    {
       goto done;
@@ -286,7 +336,7 @@ pgmoneta_read_backup_page_layout(int server, char* label,
    }
    else
    {
-      if (pgmoneta_get_backup_root(server, backup, &root_backup) ||
+      if (pgmoneta_get_backup_root(server, staged_root, backup, &root_backup) ||
           root_backup == NULL)
       {
          goto done;
@@ -306,15 +356,22 @@ pgmoneta_read_backup_page_layout(int server, char* label,
    if (suffix != NULL)
    {
       control_relative_path = pgmoneta_append(control_relative_path, suffix);
-      free(suffix);
-      suffix = NULL;
    }
 
-   if (control_relative_path == NULL ||
-       pgmoneta_extract_backup_file(server, control_backup->label,
-                                    control_relative_path, NULL, &control_file))
+   if (control_relative_path == NULL)
    {
       goto done;
+   }
+
+   if (pgmoneta_extract_backup_file(server, staged_root, control_backup->label,
+                                    control_relative_path, NULL, &control_file))
+   {
+      if (staged_root != NULL ||
+          stage_and_extract_control_file(server, control_backup->label, control_relative_path,
+                                         suffix, &staged_dir, &control_file))
+      {
+         goto done;
+      }
    }
 
    if (get_controlfile_by_exact_path(control_backup->major_version,
@@ -352,9 +409,14 @@ done:
       free(control_file);
    }
 
+   if (staged_dir != NULL)
+   {
+      pgmoneta_delete_directory(staged_dir);
+      free(staged_dir);
+   }
+
    free(root_backup);
    free(backup);
-   free(backup_dir);
 
    return result;
 }
