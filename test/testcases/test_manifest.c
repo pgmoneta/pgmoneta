@@ -38,6 +38,7 @@
 #include <shmem.h>
 #include <mctf.h>
 #include <se_object.h>
+#include <security.h>
 #include <storage.h>
 #include <tscommon.h>
 #include <utils.h>
@@ -1101,6 +1102,124 @@ cleanup:
    pgmoneta_art_destroy(nodes);
    free(b1);
    free(b2);
+   if (base_dir[0] != '\0')
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   if (shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   else if (!shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_test_config_restore();
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_wf_verify_sequential_mismatch)
+{
+   char base_dir[MAX_PATH] = {0};
+   char server_dir[MAX_PATH] = {0};
+   char backup_dir[MAX_PATH] = {0};
+   char b_dir[MAX_PATH] = {0};
+   char b_data[MAX_PATH] = {0};
+   char good_file[MAX_PATH] = {0};
+   char bad_file[MAX_PATH] = {0};
+   char manifest_path[MAX_PATH] = {0};
+   char* good_hash = NULL;
+   FILE* fp = NULL;
+   struct main_configuration* config = NULL;
+   struct workflow* wf = NULL;
+   struct art* nodes = NULL;
+   struct deque* failed = NULL;
+   struct deque* all = NULL;
+   bool shmem_locally_allocated = false;
+
+   pgmoneta_test_setup();
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem), 0, cleanup, "Failed to allocate shmem");
+      shmem_locally_allocated = true;
+   }
+   else
+   {
+      pgmoneta_test_config_save();
+   }
+   MCTF_ASSERT_INT_EQ(pgmoneta_test_load_conf(TEST_CONF_DIR "/progress/02.conf"), 0, cleanup, "Failed to load test conf");
+   config = (struct main_configuration*)shmem;
+   config->workers = 0;
+   config->common.servers[0].workers = 0;
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s/wf_verify_test_%d", pgmoneta_get_tmpdir(), getpid());
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", base_dir);
+
+   pgmoneta_snprintf(server_dir, sizeof(server_dir), "%s/%s/", base_dir, config->common.servers[0].name);
+   pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%sbackup/", server_dir);
+   pgmoneta_snprintf(b_dir, sizeof(b_dir), "%s20260101000000", backup_dir);
+   pgmoneta_snprintf(b_data, sizeof(b_data), "%s/data", b_dir);
+   pgmoneta_snprintf(good_file, sizeof(good_file), "%s/good.bin", b_data);
+   pgmoneta_snprintf(bad_file, sizeof(bad_file), "%s/bad.bin", b_data);
+   pgmoneta_snprintf(manifest_path, sizeof(manifest_path), "%s/backup.manifest", b_dir);
+
+   pgmoneta_delete_directory(base_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(base_dir), 0, cleanup, "Failed to create base_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(server_dir), 0, cleanup, "Failed to create server_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(backup_dir), 0, cleanup, "Failed to create backup_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b_dir), 0, cleanup, "Failed to create b_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b_data), 0, cleanup, "Failed to create b_data");
+
+   fp = fopen(good_file, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create good.bin");
+   fprintf(fp, "GOOD");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(bad_file, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create bad.bin");
+   fprintf(fp, "TAMPERED");
+   fclose(fp);
+   fp = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_create_sha512_file(good_file, &good_hash), 0, cleanup, "Failed to hash good.bin");
+
+   fp = fopen(manifest_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to write backup.manifest");
+   fprintf(fp, "good.bin,%s\n", good_hash);
+   fprintf(fp, "bad.bin,%0128d\n", 0);
+   fclose(fp);
+   fp = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "Failed to create nodes ART");
+   pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32);
+   pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)"20260101000000", ValueString);
+   pgmoneta_art_insert(nodes, USER_FILES, (uintptr_t)NODE_ALL, ValueString);
+   pgmoneta_art_insert(nodes, NODE_TARGET_BASE, (uintptr_t)b_data, ValueString);
+
+   wf = pgmoneta_create_verify();
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "Failed to create verify workflow");
+   MCTF_ASSERT_INT_EQ(wf->execute(wf->name(), nodes), 0, cleanup,
+                      "Sequential verify execution should complete and populate results");
+
+   failed = (struct deque*)pgmoneta_art_search(nodes, NODE_FAILED);
+   all = (struct deque*)pgmoneta_art_search(nodes, NODE_ALL);
+   MCTF_ASSERT_PTR_NONNULL(failed, cleanup, "NODE_FAILED must be populated");
+   MCTF_ASSERT_PTR_NONNULL(all, cleanup, "NODE_ALL must be populated");
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_deque_size(failed), 1, cleanup,
+                      "Sequential verify must catch hash mismatch in NODE_FAILED");
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_deque_size(all), 1, cleanup,
+                      "Sequential verify must record valid file in NODE_ALL");
+
+cleanup:
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   free(good_hash);
+   free(wf);
+   pgmoneta_art_destroy(nodes);
    if (base_dir[0] != '\0')
    {
       pgmoneta_delete_directory(base_dir);
