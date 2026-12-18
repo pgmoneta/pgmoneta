@@ -1562,3 +1562,61 @@ cleanup:
    }
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_configuration_empty_ssh_ciphers)
+{
+   char path[] = "/tmp/pgmoneta_ssh_ciphers_XXXXXX";
+   void* saved_shmem = shmem;
+   void* local_shmem = NULL;
+   struct main_configuration* config = NULL;
+   FILE* file = NULL;
+   int fd = -1;
+
+   fd = mkstemp(path);
+   MCTF_ASSERT(fd != -1, cleanup, "could not create a temporary configuration");
+   file = fdopen(fd, "w");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "could not open the temporary configuration");
+
+   fprintf(file, "[pgmoneta]\n");
+   fprintf(file, "host = localhost\n");
+   fprintf(file, "metrics = 5001\n");
+   fprintf(file, "base_dir = /tmp\n");
+   fprintf(file, "unix_socket_dir = /tmp\n");
+   fprintf(file, "ssh_ciphers =   \n");
+   fprintf(file, "\n[primary]\n");
+   fprintf(file, "host = localhost\n");
+   fprintf(file, "port = 5432\n");
+   fprintf(file, "user = repl\n");
+   fclose(file);
+   file = NULL;
+
+   MCTF_ASSERT(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &local_shmem) == 0,
+               cleanup, "failed to create shared memory for the test configuration");
+   MCTF_ASSERT_PTR_NONNULL(local_shmem, cleanup, "shared memory pointer is NULL");
+
+   pgmoneta_init_main_configuration(local_shmem);
+   config = (struct main_configuration*)local_shmem;
+   shmem = local_shmem;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_main_configuration(local_shmem, path), 0,
+                      cleanup, "reading configuration with empty ssh_ciphers should succeed");
+   MCTF_ASSERT_STR_EQ(config->ssh_ciphers, "aes256-ctr,aes192-ctr,aes128-ctr",
+                      cleanup, "empty ssh_ciphers must fall back to default ciphers");
+
+cleanup:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   else if (fd != -1)
+   {
+      close(fd);
+   }
+   shmem = saved_shmem;
+   if (local_shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(local_shmem, sizeof(struct main_configuration));
+   }
+   unlink(path);
+   MCTF_FINISH();
+}
