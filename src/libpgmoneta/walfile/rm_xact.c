@@ -570,7 +570,7 @@ xact_desc_prepare_v14(char* buf, uint8_t info, struct xl_xact_prepare_v14* xlrec
    buf = xact_desc_subxacts(buf, parsed.nsubxacts, parsed.subxacts);
 
    buf = pgmoneta_wal_standby_desc_invalidations(buf, parsed.nmsgs, parsed.msgs, parsed.db_id,
-                                                 parsed.ts_id, xlrec);
+                                                 parsed.ts_id, xlrec->initfileinval);
    return buf;
 }
 static char*
@@ -794,11 +794,40 @@ parse_abort_record_v14(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact
    }
 }
 
+/*
+ * Advances bufptr over count items, having checked that they are inside the record.
+ * The counts come straight off disk, so a negative or an oversized one means the
+ * record cannot be described, rather than that it should be read past its end.
+ */
+static int
+prepare_take(char** bufptr, char* end, int32_t count, size_t item_size)
+{
+   size_t len;
+
+   if (count < 0)
+   {
+      return 1;
+   }
+
+   len = MAXALIGN((size_t)count * item_size);
+
+   if (len > (size_t)(end - *bufptr))
+   {
+      return 1;
+   }
+
+   *bufptr += len;
+
+   return 0;
+}
+
 int
 parse_prepare_record_v14(uint8_t info __attribute__((unused)), struct xl_xact_prepare_v14* xlrec, uint32_t data_len, xl_xact_parsed_prepare_v14* parsed)
 {
-   size_t hdr_size = MAXALIGN(sizeof(struct xl_xact_prepare));
+   /* The GID follows PostgreSQL's on-disk header, not pgmoneta's wrapper structure */
+   size_t hdr_size = MAXALIGN(sizeof(struct xl_xact_prepare_v14));
    char* bufptr;
+   char* end;
 
    memset(parsed, 0, sizeof(*parsed));
 
@@ -808,6 +837,7 @@ parse_prepare_record_v14(uint8_t info __attribute__((unused)), struct xl_xact_pr
    }
 
    bufptr = ((char*)xlrec) + hdr_size;
+   end = ((char*)xlrec) + data_len;
 
    parsed->xact_time = xlrec->prepared_at;
    parsed->origin_lsn = xlrec->origin_lsn;
@@ -823,21 +853,45 @@ parse_prepare_record_v14(uint8_t info __attribute__((unused)), struct xl_xact_pr
    {
       parsed->twophase_gid = pgmoneta_append_bytes(NULL, bufptr, xlrec->gidlen, 0);
    }
+   /* The alignment padding after the GID has to be inside the record as well */
    bufptr += MAXALIGN(xlrec->gidlen);
+   if (bufptr > end)
+   {
+      goto error;
+   }
 
    parsed->subxacts = (transaction_id*)bufptr;
-   bufptr += MAXALIGN(xlrec->nsubxacts * sizeof(transaction_id));
+   if (prepare_take(&bufptr, end, xlrec->nsubxacts, sizeof(transaction_id)))
+   {
+      goto error;
+   }
 
    parsed->xnodes = (struct rel_file_node*)bufptr;
-   bufptr += MAXALIGN(xlrec->ncommitrels * sizeof(struct rel_file_node));
+   if (prepare_take(&bufptr, end, xlrec->ncommitrels, sizeof(struct rel_file_node)))
+   {
+      goto error;
+   }
 
    parsed->abortnodes = (struct rel_file_node*)bufptr;
-   bufptr += MAXALIGN(xlrec->nabortrels * sizeof(struct rel_file_node));
+   if (prepare_take(&bufptr, end, xlrec->nabortrels, sizeof(struct rel_file_node)))
+   {
+      goto error;
+   }
 
    parsed->msgs = (union shared_invalidation_message*)bufptr;
-   bufptr += MAXALIGN(xlrec->ninvalmsgs * sizeof(union shared_invalidation_message));
+   if (prepare_take(&bufptr, end, xlrec->ninvalmsgs, sizeof(union shared_invalidation_message)))
+   {
+      goto error;
+   }
 
    return 0;
+
+error:
+
+   free(parsed->twophase_gid);
+   memset(parsed, 0, sizeof(*parsed));
+
+   return 1;
 }
 
 void
@@ -1037,8 +1091,10 @@ parse_abort_record_v15(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact
 int
 parse_prepare_record_v15(uint8_t info __attribute__((unused)), struct xl_xact_prepare_v15* xlrec, uint32_t data_len, xl_xact_parsed_prepare_v15* parsed)
 {
-   size_t hdr_size = MAXALIGN(sizeof(struct xl_xact_prepare));
+   /* The GID follows PostgreSQL's on-disk header, not pgmoneta's wrapper structure */
+   size_t hdr_size = MAXALIGN(sizeof(struct xl_xact_prepare_v15));
    char* bufptr;
+   char* end;
 
    memset(parsed, 0, sizeof(*parsed));
 
@@ -1048,6 +1104,7 @@ parse_prepare_record_v15(uint8_t info __attribute__((unused)), struct xl_xact_pr
    }
 
    bufptr = ((char*)xlrec) + hdr_size;
+   end = ((char*)xlrec) + data_len;
 
    parsed->xact_time = xlrec->prepared_at;
    parsed->origin_lsn = xlrec->origin_lsn;
@@ -1063,27 +1120,57 @@ parse_prepare_record_v15(uint8_t info __attribute__((unused)), struct xl_xact_pr
    {
       parsed->twophase_gid = pgmoneta_append_bytes(NULL, bufptr, xlrec->gidlen, 0);
    }
+   /* The alignment padding after the GID has to be inside the record as well */
    bufptr += MAXALIGN(xlrec->gidlen);
+   if (bufptr > end)
+   {
+      goto error;
+   }
 
    parsed->subxacts = (transaction_id*)bufptr;
-   bufptr += MAXALIGN(xlrec->nsubxacts * sizeof(transaction_id));
+   if (prepare_take(&bufptr, end, xlrec->nsubxacts, sizeof(transaction_id)))
+   {
+      goto error;
+   }
 
    parsed->xnodes = (struct rel_file_node*)bufptr;
-   bufptr += MAXALIGN(xlrec->ncommitrels * sizeof(struct rel_file_node));
+   if (prepare_take(&bufptr, end, xlrec->ncommitrels, sizeof(struct rel_file_node)))
+   {
+      goto error;
+   }
 
    parsed->abortnodes = (struct rel_file_node*)bufptr;
-   bufptr += MAXALIGN(xlrec->nabortrels * sizeof(struct rel_file_node));
+   if (prepare_take(&bufptr, end, xlrec->nabortrels, sizeof(struct rel_file_node)))
+   {
+      goto error;
+   }
 
    parsed->stats = (struct xl_xact_stats_item*)bufptr;
-   bufptr += MAXALIGN(xlrec->ncommitstats * xact_stats_item_size());
+   if (prepare_take(&bufptr, end, xlrec->ncommitstats, xact_stats_item_size()))
+   {
+      goto error;
+   }
 
    parsed->abortstats = (struct xl_xact_stats_item*)bufptr;
-   bufptr += MAXALIGN(xlrec->nabortstats * xact_stats_item_size());
+   if (prepare_take(&bufptr, end, xlrec->nabortstats, xact_stats_item_size()))
+   {
+      goto error;
+   }
 
    parsed->msgs = (union shared_invalidation_message*)bufptr;
-   bufptr += MAXALIGN(xlrec->ninvalmsgs * sizeof(union shared_invalidation_message));
+   if (prepare_take(&bufptr, end, xlrec->ninvalmsgs, sizeof(union shared_invalidation_message)))
+   {
+      goto error;
+   }
 
    return 0;
+
+error:
+
+   free(parsed->twophase_gid);
+   memset(parsed, 0, sizeof(*parsed));
+
+   return 1;
 }
 
 void
