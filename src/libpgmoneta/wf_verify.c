@@ -50,6 +50,7 @@ static char* verify_name(void);
 static int verify_execute(char*, struct art*);
 
 static void do_verify(struct worker_common* wc);
+static int verify_dispatch_task(struct workers* workers, struct worker_input* payload, bool* stop);
 
 /*
  * What the cluster this backup came from was built with, read from the
@@ -208,7 +209,11 @@ verify_execute(char* name __attribute__((unused)), struct art* nodes)
    number_of_workers = pgmoneta_get_number_of_workers(server);
    if (number_of_workers > 0)
    {
-      pgmoneta_workers_initialize(number_of_workers, &workers);
+      if (pgmoneta_workers_initialize(number_of_workers, &workers))
+      {
+         pgmoneta_log_warn("Verify: failed to initialize %d workers, running sequentially", number_of_workers);
+         workers = NULL;
+      }
    }
 
    if (pgmoneta_is_binary_file(manifest_file))
@@ -228,6 +233,7 @@ verify_execute(char* name __attribute__((unused)), struct art* nodes)
    {
       struct worker_input* payload = NULL;
       struct json* j = NULL;
+      bool stop = false;
 
       line_number++;
 
@@ -261,6 +267,7 @@ verify_execute(char* name __attribute__((unused)), struct art* nodes)
 
       if (pgmoneta_json_create(&j))
       {
+         free(payload);
          goto error;
       }
 
@@ -273,20 +280,18 @@ verify_execute(char* name __attribute__((unused)), struct art* nodes)
       payload->failed = failed_deque;
       payload->all = all_deque;
 
-      if (number_of_workers > 0)
+      if (verify_dispatch_task(workers, payload, &stop))
       {
-         if (pgmoneta_workers_outcome_ok(workers))
-         {
-            pgmoneta_workers_add(workers, do_verify, (struct worker_common*)payload);
-         }
-      }
-      else
-      {
-         do_verify((struct worker_common*)payload);
+         goto error;
       }
 
       free(columns);
       columns = NULL;
+
+      if (stop)
+      {
+         break;
+      }
    }
 
    pgmoneta_workers_wait(workers);
@@ -296,6 +301,7 @@ verify_execute(char* name __attribute__((unused)), struct art* nodes)
       goto error;
    }
    pgmoneta_workers_destroy(workers);
+   workers = NULL;
 
    pgmoneta_deque_list(failed_deque);
    pgmoneta_deque_list(all_deque);
@@ -312,9 +318,11 @@ verify_execute(char* name __attribute__((unused)), struct art* nodes)
 
 error:
 
-   if (number_of_workers > 0)
+   if (workers != NULL)
    {
+      pgmoneta_workers_wait(workers);
       pgmoneta_workers_destroy(workers);
+      workers = NULL;
    }
 
    pgmoneta_art_insert(nodes, NODE_FAILED, (uintptr_t)NULL, ValueDeque);
@@ -451,4 +459,38 @@ do_verify(struct worker_common* wc)
    free(hash_cal);
    free(f);
    free(wi);
+}
+
+static int
+verify_dispatch_task(struct workers* workers, struct worker_input* payload, bool* stop)
+{
+   *stop = false;
+
+   if (workers == NULL)
+   {
+      do_verify((struct worker_common*)payload);
+      return 0;
+   }
+
+   if (!pgmoneta_workers_outcome_ok(workers))
+   {
+      *stop = true;
+      goto drop_task;
+   }
+
+   if (pgmoneta_workers_add(workers, do_verify, (struct worker_common*)payload))
+   {
+      pgmoneta_log_error("Verify: failed to enqueue worker task");
+      goto drop_task;
+   }
+
+   return 0;
+
+drop_task:
+
+   pgmoneta_json_destroy(payload->data);
+   payload->data = NULL;
+   free(payload);
+
+   return *stop ? 0 : 1;
 }
