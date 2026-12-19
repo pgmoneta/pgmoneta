@@ -61,6 +61,9 @@
 #define SPCOID_PG_DEFAULT 1663
 #define SPCOID_PG_GLOBAL  1664
 
+/* A WAL segment is renamed at most twice while it is copied: compressed, then encrypted */
+#define WAL_COPY_ATTEMPTS 3
+
 /* fetch/compute these from server configuration inside create workflow */
 size_t block_size;       // size of each block (default 8KB)
 size_t segment_size;     // segment size
@@ -2137,6 +2140,7 @@ copy_wal_from_archive(char* start_wal_file, char* wal_dir, char* backup_data)
    char* pg_wal_dir = NULL;
    char* dst_file = NULL;
    char* src_file = NULL;
+   char* name = NULL;
    /* bool active = false; */
    /* struct main_configuration* config; */
 
@@ -2174,19 +2178,48 @@ copy_wal_from_archive(char* start_wal_file, char* wal_dir, char* backup_data)
       char* file_name = (char*)it->value->data;
       if (strcmp(file_name, start_wal_file) >= 0)
       {
-         dst_file = pgmoneta_append(dst_file, pg_wal_dir);
-         dst_file = pgmoneta_append(dst_file, file_name);
-         src_file = pgmoneta_append(src_file, wal_dir);
-         src_file = pgmoneta_append(src_file, file_name);
+         bool copied = false;
 
-         if (!pgmoneta_is_file(src_file))
+         name = pgmoneta_append(name, file_name);
+
+         /* The WAL compression and encryption process renames a segment (plain, then
+          * compressed, then encrypted) without the WAL repository lock, so the file can
+          * be gone by the time it is opened: then look it up again under its new name */
+         for (int attempt = 0; !copied && attempt < WAL_COPY_ATTEMPTS; attempt++)
          {
-            char* current = NULL;
+            src_file = pgmoneta_append(src_file, wal_dir);
+            src_file = pgmoneta_append(src_file, name);
 
-            /* compressed or encrypted since the directory was listed */
-            if (find_wal_segment(wal_dir, file_name, &current))
+            if (!pgmoneta_is_file(src_file))
             {
-               pgmoneta_log_warn("WAL segment %s does not exist in source", file_name);
+               char* current = NULL;
+
+               /* compressed or encrypted since the directory was listed */
+               if (find_wal_segment(wal_dir, name, &current))
+               {
+                  pgmoneta_log_warn("WAL segment %s does not exist in source", name);
+                  goto error;
+               }
+
+               free(name);
+               free(src_file);
+               name = current;
+               src_file = NULL;
+               src_file = pgmoneta_append(src_file, wal_dir);
+               src_file = pgmoneta_append(src_file, name);
+            }
+
+            dst_file = pgmoneta_append(dst_file, pg_wal_dir);
+            dst_file = pgmoneta_append(dst_file, name);
+
+            // copy and extract
+            if (!pgmoneta_extract_file(src_file, 0, true, NULL, &dst_file))
+            {
+               copied = true;
+            }
+            else if (pgmoneta_is_file(src_file))
+            {
+               /* the file is still there, so it failed for another reason */
                goto error;
             }
 
@@ -2194,23 +2227,16 @@ copy_wal_from_archive(char* start_wal_file, char* wal_dir, char* backup_data)
             free(src_file);
             dst_file = NULL;
             src_file = NULL;
-            dst_file = pgmoneta_append(dst_file, pg_wal_dir);
-            dst_file = pgmoneta_append(dst_file, current);
-            src_file = pgmoneta_append(src_file, wal_dir);
-            src_file = pgmoneta_append(src_file, current);
-            free(current);
          }
 
-         // copy and extract
-         if (pgmoneta_extract_file(src_file, 0, true, NULL, &dst_file))
+         if (!copied)
          {
+            pgmoneta_log_warn("WAL segment %s was renamed while it was copied", name);
             goto error;
          }
 
-         free(dst_file);
-         free(src_file);
-         dst_file = NULL;
-         src_file = NULL;
+         free(name);
+         name = NULL;
       }
    }
    pgmoneta_deque_iterator_destroy(it);
@@ -2224,6 +2250,7 @@ error:
    pgmoneta_deque_iterator_destroy(it);
    free(dst_file);
    free(src_file);
+   free(name);
    free(pg_wal_dir);
    return 1;
 }
