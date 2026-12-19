@@ -123,6 +123,8 @@ static int plan_target_labels(struct art* backups, struct pgbackrest_backup_info
 static int check_reusable(struct pgbackrest_backup_info* b, char* target_data_dir);
 static bool has_comment(char* comments, char* expected);
 static void report_plan(struct art* backups, struct pgbackrest_backup_info* bck);
+static int check_source_wal(char* source_wal_dir, struct art* backups, struct pgbackrest_backup_info* bck);
+static bool source_wal_exists(char* source_wal_dir, char* segment);
 static int remove_left_over(struct pgbackrest_backup_info* b, char* target_data_dir);
 static int load_migrated_manifest(struct art* manifests, struct pgbackrest_backup_info* b, char* target_data_dir);
 static int get_existing_wal(char* target_wal_dir, struct art** existing);
@@ -251,6 +253,10 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
 
    if (dry_run)
    {
+      if (check_source_wal(source_wal_dir, backups, bck))
+      {
+         goto error;
+      }
       report_plan(backups, bck);
       goto done;
    }
@@ -576,7 +582,58 @@ report_plan(struct art* backups, struct pgbackrest_backup_info* bck)
       pgmoneta_log_info("%s: %s as %s", b->backup_id, what, b->target_backup_id);
    }
 }
+/* The WAL each backup to migrate needs must be in the pgBackRest archive */
+static int
+check_source_wal(char* source_wal_dir, struct art* backups, struct pgbackrest_backup_info* bck)
+{
+   struct pgbackrest_backup_info* b = NULL;
 
+   for (int i = 0; i <= bck->backup_chain_size; i++)
+   {
+      b = chain_backup(backups, bck, i);
+      if (b->action == LABEL_REUSE)
+      {
+         continue;
+      }
+
+      if (!source_wal_exists(source_wal_dir, b->archive_start) ||
+          !source_wal_exists(source_wal_dir, b->archive_stop))
+      {
+         printf("%s: WAL from %s to %s is missing from %s\n", b->backup_id, b->archive_start, b->archive_stop, source_wal_dir);
+         pgmoneta_log_error("%s: WAL from %s to %s is missing from %s", b->backup_id, b->archive_start, b->archive_stop, source_wal_dir);
+         return 1;
+      }
+   }
+
+   return 0;
+}
+
+/* pgBackRest keeps a segment as <16 hex dir>/<segment>-<checksum>[.ext] */
+static bool
+source_wal_exists(char* source_wal_dir, char* segment)
+{
+   char dir[MAX_PATH];
+   DIR* d = NULL;
+   struct dirent* entry = NULL;
+   size_t len = strlen(segment);
+   bool found = false;
+
+   pgmoneta_snprintf(dir, sizeof(dir), "%s%.16s", source_wal_dir, segment);
+   d = opendir(dir);
+   if (d == NULL)
+   {
+      return false;
+   }
+
+   while (!found && (entry = readdir(d)) != NULL)
+   {
+      found = !strncmp(entry->d_name, segment, len) &&
+              (entry->d_name[len] == '-' || entry->d_name[len] == '.' || entry->d_name[len] == '\0');
+   }
+
+   closedir(d);
+   return found;
+}
 static int
 remove_left_over(struct pgbackrest_backup_info* b, char* target_data_dir)
 {
