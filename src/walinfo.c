@@ -5172,10 +5172,6 @@ main(int argc, char** argv)
    struct deque* rms = NULL;
    uint64_t start_lsn = 0;
    uint64_t end_lsn = 0;
-   uint64_t start_lsn_high = 0;
-   uint64_t start_lsn_low = 0;
-   uint64_t end_lsn_high = 0;
-   uint64_t end_lsn_low = 0;
    struct deque* xids = NULL;
    uint32_t limit = 0;
    bool verbose = false;
@@ -5278,9 +5274,14 @@ main(int argc, char** argv)
          {
             type = ValueJSON;
          }
-         else
+         else if (pgmoneta_compare_string(format, "raw"))
          {
             type = ValueString;
+         }
+         else
+         {
+            fprintf(stderr, "Invalid format: %s (use raw or json)\n", format);
+            exit(1);
          }
       }
       else if (pgmoneta_compare_string(optname, "L") || pgmoneta_compare_string(optname, "logfile"))
@@ -5318,12 +5319,8 @@ main(int argc, char** argv)
       {
          if (strchr(optarg, '/'))
          {
-            // Assuming optarg is a string like "16/B374D848"
-            if (sscanf(optarg, "%" SCNx64 "/%" SCNx64, &start_lsn_high, &start_lsn_low) == 2)
-            {
-               start_lsn = (start_lsn_high << 32) + start_lsn_low;
-            }
-            else
+            // optarg is a string like "16/B374D848"
+            if (pgmoneta_string_to_lsn(optarg, &start_lsn))
             {
                fprintf(stderr, "Invalid start LSN format\n");
                exit(1);
@@ -5331,19 +5328,19 @@ main(int argc, char** argv)
          }
          else
          {
-            start_lsn = strtoull(optarg, NULL, 10); // Assuming optarg is a decimal number
+            if (pgmoneta_string_to_uint64(optarg, true, &start_lsn))
+            {
+               fprintf(stderr, "Invalid start LSN format\n");
+               exit(1);
+            }
          }
       }
       else if (pgmoneta_compare_string(optname, "e") || pgmoneta_compare_string(optname, "end"))
       {
          if (strchr(optarg, '/'))
          {
-            // Assuming optarg is a string like "16/B374D848"
-            if (sscanf(optarg, "%" SCNx64 "/%" SCNx64, &end_lsn_high, &end_lsn_low) == 2)
-            {
-               end_lsn = (end_lsn_high << 32) + end_lsn_low;
-            }
-            else
+            // optarg is a string like "16/B374D848"
+            if (pgmoneta_string_to_lsn(optarg, &end_lsn))
             {
                fprintf(stderr, "Invalid end LSN format\n");
                exit(1);
@@ -5351,7 +5348,11 @@ main(int argc, char** argv)
          }
          else
          {
-            end_lsn = strtoull(optarg, NULL, 10); // Assuming optarg is a decimal number
+            if (pgmoneta_string_to_uint64(optarg, true, &end_lsn))
+            {
+               fprintf(stderr, "Invalid end LSN format\n");
+               exit(1);
+            }
          }
       }
       else if (pgmoneta_compare_string(optname, "x") || pgmoneta_compare_string(optname, "xid"))
@@ -5364,11 +5365,27 @@ main(int argc, char** argv)
             }
          }
 
-         pgmoneta_deque_add(xids, NULL, (uintptr_t)pgmoneta_atoi(optarg), ValueUInt32);
+         uint64_t xid = 0;
+
+         if (pgmoneta_string_to_uint64(optarg, true, &xid) || xid > UINT32_MAX)
+         {
+            fprintf(stderr, "Invalid XID: %s\n", optarg);
+            exit(1);
+         }
+
+         pgmoneta_deque_add(xids, NULL, (uintptr_t)xid, ValueUInt32);
       }
       else if (pgmoneta_compare_string(optname, "l") || pgmoneta_compare_string(optname, "limit"))
       {
-         limit = pgmoneta_atoi(optarg);
+         uint64_t l = 0;
+
+         if (pgmoneta_string_to_uint64(optarg, true, &l) || l > UINT32_MAX)
+         {
+            fprintf(stderr, "Invalid limit: %s\n", optarg);
+            exit(1);
+         }
+
+         limit = (uint32_t)l;
       }
       else if (pgmoneta_compare_string(optname, "m") || pgmoneta_compare_string(optname, "mapping"))
       {
