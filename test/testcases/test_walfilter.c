@@ -36,6 +36,7 @@
 #include <tswalutils.h>
 #include <walfile.h>
 #include <utils.h>
+#include <yaml_utils.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -523,6 +524,43 @@ MCTF_TEST(test_walfilter_cli_help_flag)
 
 cleanup:
    free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walfilter_malformed_yaml_returns_error)
+{
+   char base_dir[MAX_PATH];
+   char yaml_path[MAX_PATH];
+   config_t config;
+   FILE* f = NULL;
+
+   pgmoneta_test_setup();
+
+   memset(base_dir, 0, sizeof(base_dir));
+   memset(yaml_path, 0, sizeof(yaml_path));
+   memset(&config, 0, sizeof(config));
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s%s", TEST_BASE_DIR, WALFILTER_TEST_SUBDIR);
+   pgmoneta_snprintf(yaml_path, sizeof(yaml_path), "%s/malformed.yaml", base_dir);
+
+   MCTF_ASSERT_INT_EQ(ensure_directory(base_dir), 0, cleanup, "Failed to create base directory");
+
+   f = fopen(yaml_path, "w");
+   MCTF_ASSERT(f != NULL, cleanup, "Failed to open malformed YAML file");
+   fprintf(f, "source_dir: [unterminated\n");
+   fclose(f);
+   f = NULL;
+
+   MCTF_ASSERT(pgmoneta_parse_yaml_config(yaml_path, &config) != 0, cleanup,
+               "Malformed YAML should return non-zero error");
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   cleanup_config(&config);
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
