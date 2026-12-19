@@ -46,6 +46,10 @@
 #define MUSE_INCR_START 1767225660
 #define MUSE_SYSTEM_ID  "7719952366074007570"
 #define MUSE_SOURCE(id) "pgbackrest|" id ",pgbackrest_system_id|" MUSE_SYSTEM_ID
+#define MUSE_PG_VERSION "ad48103e4fc71796e9708cafc43adeed0d1076b7"
+#define MUSE_WAL        "000000010000000000000002"
+#define MUSE_WAL_FILE   MUSE_WAL "-3b4417fc421cee30a9ad0fd9319220a8dae32da2"
+#define MUSE_WAL_SIZE   (16 * 1024 * 1024)
 
 static char muse_dir[MAX_PATH];
 
@@ -213,6 +217,109 @@ same_content(char* path, char* expected)
    fclose(f);
 
    return strcmp(buffer, expected) == 0;
+}
+
+/*
+ * The full backup of the chain as pgBackRest writes it, with PG_VERSION, an empty
+ * relation and the WAL segment the backup needs. The manifest records
+ * file_checksum for PG_VERSION, or no checksum when it is NULL
+ */
+static int
+prepare_full(char* conf, size_t size, char* file_checksum)
+{
+   char path[MAX_PATH];
+   char checksum[MISC_LENGTH];
+   char content[4 * MAX_PATH];
+
+   if (prepare_muse(conf, size, true))
+   {
+      return 1;
+   }
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/archive.info", muse_dir);
+   if (write_file(path, ""))
+   {
+      return 1;
+   }
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000", muse_dir);
+   if (pgmoneta_mkdir(path))
+   {
+      return 1;
+   }
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000/%s", muse_dir, MUSE_WAL_FILE);
+   if (write_file(path, "") || truncate(path, MUSE_WAL_SIZE))
+   {
+      return 1;
+   }
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/pg_data/base/1", muse_dir, MUSE_BACKUP_ID);
+   if (pgmoneta_mkdir(path))
+   {
+      return 1;
+   }
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/pg_data/base/1/13449", muse_dir, MUSE_BACKUP_ID);
+   if (write_file(path, ""))
+   {
+      return 1;
+   }
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/pg_data/PG_VERSION", muse_dir, MUSE_BACKUP_ID);
+   if (write_file(path, "17\n"))
+   {
+      return 1;
+   }
+
+   checksum[0] = '\0';
+   if (file_checksum != NULL)
+   {
+      pgmoneta_snprintf(checksum, sizeof(checksum), "\"checksum\":\"%s\",", file_checksum);
+   }
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/backup.manifest", muse_dir, MUSE_BACKUP_ID);
+   pgmoneta_snprintf(content, sizeof(content),
+                     "[backup:db]\n"
+                     "db-id=1\n"
+                     "db-system-id=" MUSE_SYSTEM_ID "\n"
+                     "db-version=\"17\"\n"
+                     "\n[backup:option]\n"
+                     "option-compress-type=\"none\"\n"
+                     "\n[target:file]\n"
+                     "pg_data/PG_VERSION={%s\"size\":3,\"timestamp\":%d}\n"
+                     "pg_data/base/1/13449={\"size\":0,\"timestamp\":%d}\n"
+                     "\n[target:path]\n"
+                     "pg_data={}\n"
+                     "pg_data/base={}\n"
+                     "pg_data/base/1={}\n",
+                     checksum, MUSE_FULL_START, MUSE_FULL_START);
+
+   return write_file(path, content);
+}
+
+static bool
+muse_log_contains(char* text)
+{
+   char path[MAX_PATH];
+   char line[MAX_PATH];
+   bool found = false;
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/pgmoneta_muse.log", muse_dir);
+   f = fopen(path, "r");
+   if (f == NULL)
+   {
+      return false;
+   }
+
+   while (!found && fgets(line, sizeof(line), f) != NULL)
+   {
+      found = strstr(line, text) != NULL;
+   }
+   fclose(f);
+
+   return found;
 }
 
 MCTF_TEST(test_muse_failed_migration_keeps_existing_data)
@@ -461,6 +568,116 @@ MCTF_TEST(test_muse_already_migrated_writes_nothing)
 
 cleanup:
    free(output);
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_migrates_matching_files)
+{
+   char conf[MAX_PATH];
+   char full[MISC_LENGTH];
+   char path[MAX_PATH];
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!prepare_full(conf, sizeof(conf), MUSE_PG_VERSION), cleanup, "could not prepare the migration");
+   label_of(MUSE_FULL_START, full, sizeof(full));
+
+   MCTF_ASSERT(!run_muse(conf, &exit_code), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code == 0, cleanup, "a backup that matches its checksums wasn't migrated");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/backup/%s/backup.info", muse_dir, full);
+   MCTF_ASSERT(pgmoneta_exists(path), cleanup, "the migrated backup has no backup.info");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/backup/%s.incomplete", muse_dir, full);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "the migrated backup is still marked as incomplete");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/backup/%s/data/PG_VERSION", muse_dir, full);
+   MCTF_ASSERT(same_content(path, "17\n"), cleanup, "PG_VERSION wasn't migrated");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/backup/%s/data/base/1/13449", muse_dir, full);
+   MCTF_ASSERT(pgmoneta_exists(path), cleanup, "the empty file without a checksum wasn't migrated");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/wal/%s", muse_dir, MUSE_WAL);
+   MCTF_ASSERT(pgmoneta_exists(path), cleanup, "the WAL segment wasn't migrated");
+
+cleanup:
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_refuses_damaged_file)
+{
+   char conf[MAX_PATH];
+   char full[MISC_LENGTH];
+   char path[MAX_PATH];
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!prepare_full(conf, sizeof(conf), MUSE_PG_VERSION), cleanup, "could not prepare the migration");
+   label_of(MUSE_FULL_START, full, sizeof(full));
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/pg_data/PG_VERSION", muse_dir, MUSE_BACKUP_ID);
+   MCTF_ASSERT(!write_file(path, "18\n"), cleanup, "could not damage PG_VERSION");
+
+   MCTF_ASSERT(!run_muse(conf, &exit_code), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code != 0, cleanup, "a damaged file was migrated");
+   MCTF_ASSERT(muse_log_contains("PG_VERSION has SHA1 24b9c1f3fddff79893e5304f998f2f95ebebd149, pgBackRest recorded " MUSE_PG_VERSION),
+               cleanup, "the log doesn't name the damaged file");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/backup/%s", muse_dir, full);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "the backup with the damaged file was kept");
+
+   MCTF_ASSERT(!prepare_full(conf, sizeof(conf), NULL), cleanup, "could not prepare the migration");
+
+   MCTF_ASSERT(!run_muse(conf, &exit_code), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code != 0, cleanup, "a file without a checksum was migrated");
+   MCTF_ASSERT(muse_log_contains("No checksum for PG_VERSION"), cleanup, "the log doesn't name the file without a checksum");
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "the backup with the file without a checksum was kept");
+
+cleanup:
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_refuses_damaged_wal)
+{
+   char conf[MAX_PATH];
+   char full[MISC_LENGTH];
+   char path[MAX_PATH];
+   char wal[MAX_PATH];
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!prepare_full(conf, sizeof(conf), MUSE_PG_VERSION), cleanup, "could not prepare the migration");
+   label_of(MUSE_FULL_START, full, sizeof(full));
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000/%s", muse_dir, MUSE_WAL_FILE);
+   MCTF_ASSERT(!write_file(path, "x") && !truncate(path, MUSE_WAL_SIZE), cleanup, "could not damage the WAL segment");
+
+   MCTF_ASSERT(!run_muse(conf, &exit_code), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code != 0, cleanup, "a damaged WAL segment was migrated");
+   MCTF_ASSERT(muse_log_contains(MUSE_WAL_FILE " has SHA1 "), cleanup, "the log doesn't name the damaged WAL segment");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/wal/%s", muse_dir, MUSE_WAL);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "the damaged WAL segment was migrated");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/backup/%s", muse_dir, full);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "a backup was written although its WAL is damaged");
+
+   MCTF_ASSERT(!prepare_full(conf, sizeof(conf), MUSE_PG_VERSION), cleanup, "could not prepare the migration");
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000/%s", muse_dir, MUSE_WAL_FILE);
+   pgmoneta_snprintf(wal, sizeof(wal), "%s/source/wal/0000000100000000/%s", muse_dir, MUSE_WAL);
+   MCTF_ASSERT(!rename(path, wal), cleanup, "could not remove the checksum from the WAL segment name");
+
+   MCTF_ASSERT(!run_muse(conf, &exit_code), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code != 0, cleanup, "a WAL segment without a checksum was migrated");
+   MCTF_ASSERT(muse_log_contains("No checksum in the name of " MUSE_WAL), cleanup, "the log doesn't name the WAL segment without a checksum");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/backup/%s", muse_dir, full);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "a backup was written although its WAL has no checksum");
+
+cleanup:
    pgmoneta_delete_directory(muse_dir);
    pgmoneta_test_basedir_cleanup();
    MCTF_FINISH();
