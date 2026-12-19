@@ -34,6 +34,9 @@
 #include <utils.h>
 #include <mctf.h>
 
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -804,5 +807,49 @@ MCTF_TEST(test_query_response_get_data_column_out_of_range)
                "a negative column must be rejected");
 
 cleanup:
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_message_malloc_alignment)
+{
+   struct message* msg = NULL;
+   struct tuple* tpl = NULL;
+   struct query_response* resp = NULL;
+   struct stream_buffer* sbuf = NULL;
+
+   MCTF_ASSERT(_Alignof(struct message) <= _Alignof(max_align_t), cleanup,
+               "struct message alignment exceeds max_align_t guaranteed by malloc()");
+   MCTF_ASSERT(_Alignof(struct tuple) <= _Alignof(max_align_t), cleanup,
+               "struct tuple alignment exceeds max_align_t guaranteed by malloc()");
+   MCTF_ASSERT(_Alignof(struct query_response) <= _Alignof(max_align_t), cleanup,
+               "struct query_response alignment exceeds max_align_t guaranteed by malloc()");
+   MCTF_ASSERT(_Alignof(struct stream_buffer) <= _Alignof(max_align_t), cleanup,
+               "struct stream_buffer alignment exceeds max_align_t guaranteed by malloc()");
+
+   msg = malloc(sizeof(struct message));
+   MCTF_ASSERT_PTR_NONNULL(msg, cleanup, "malloc failed for struct message");
+   MCTF_ASSERT((uintptr_t)msg % _Alignof(struct message) == 0, cleanup,
+               "malloc() returned a pointer misaligned for struct message");
+
+   tpl = malloc(sizeof(struct tuple));
+   MCTF_ASSERT_PTR_NONNULL(tpl, cleanup, "malloc failed for struct tuple");
+   MCTF_ASSERT((uintptr_t)tpl % _Alignof(struct tuple) == 0, cleanup,
+               "malloc() returned a pointer misaligned for struct tuple");
+
+   resp = malloc(sizeof(struct query_response));
+   MCTF_ASSERT_PTR_NONNULL(resp, cleanup, "malloc failed for struct query_response");
+   MCTF_ASSERT((uintptr_t)resp % _Alignof(struct query_response) == 0, cleanup,
+               "malloc() returned a pointer misaligned for struct query_response");
+
+   sbuf = malloc(sizeof(struct stream_buffer));
+   MCTF_ASSERT_PTR_NONNULL(sbuf, cleanup, "malloc failed for struct stream_buffer");
+   MCTF_ASSERT((uintptr_t)sbuf % _Alignof(struct stream_buffer) == 0, cleanup,
+               "malloc() returned a pointer misaligned for struct stream_buffer");
+
+cleanup:
+   free(sbuf);
+   free(resp);
+   free(tpl);
+   free(msg);
    MCTF_FINISH();
 }
