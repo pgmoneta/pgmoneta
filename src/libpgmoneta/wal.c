@@ -80,7 +80,7 @@ static int wal_prepare(FILE* file, int segsize);
 static int wal_send_status_report(SSL* ssl, int socket, int64_t received, int64_t flushed, int64_t applied);
 static int wal_xlog_offset(size_t xlogptr, int segsize);
 static int wal_convert_xlogpos(char* xlogpos, int segsize, uint32_t* high32, uint32_t* low32);
-static int wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32);
+static bool parse_wal_segment_filename(const char* name, uint32_t* timeline, uint32_t* high32, uint32_t* low32, bool* is_partial);
 static int wal_read_replication_slot(SSL* ssl, int socket, char* slot, char* name, int segsize, uint32_t* high32, uint32_t* low32, uint32_t* timeline);
 static int wal_shipping_setup(int srv, char** wal_shipping);
 static void update_wal_lsn(int srv, size_t xlogptr);
@@ -311,7 +311,7 @@ pgmoneta_wal(int srv, char** argv)
    }
    config->common.servers[srv].cur_timeline = cur_timeline;
 
-   if (wal_find_streaming_start(d, segsize, &timeline, &high32, &low32))
+   if (pgmoneta_wal_find_streaming_start(d, segsize, &timeline, &high32, &low32))
    {
       goto error;
    }
@@ -1576,16 +1576,90 @@ wal_convert_xlogpos(char* xlogpos, int segsize, uint32_t* high32, uint32_t* low3
    return 0;
 }
 
-// this function assumes basedir only contains wal segments and .history files
-static int
-wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32)
+static bool
+parse_wal_segment_filename(const char* name, uint32_t* timeline, uint32_t* high32, uint32_t* low32, bool* is_partial)
 {
-   char* segname = NULL;
-   char* pos = NULL;
-   DIR* dir;
+   static const char* const completed_suffixes[] = {
+      "",
+      ".gz",
+      ".zstd",
+      ".lz4",
+      ".bz2",
+      ".aes",
+      ".gz.aes",
+      ".zstd.aes",
+      ".lz4.aes",
+      ".bz2.aes",
+   };
+   const char* suffix = NULL;
+   bool partial = false;
+   bool valid_suffix = false;
+
+   if (name == NULL || strlen(name) < 24)
+   {
+      return false;
+   }
+
+   for (int i = 0; i < 24; i++)
+   {
+      if (!isxdigit((unsigned char)name[i]))
+      {
+         return false;
+      }
+   }
+
+   suffix = name + 24;
+   if (pgmoneta_compare_string(suffix, ".partial"))
+   {
+      partial = true;
+      valid_suffix = true;
+   }
+   else
+   {
+      for (size_t i = 0; i < sizeof(completed_suffixes) / sizeof(completed_suffixes[0]); i++)
+      {
+         if (pgmoneta_compare_string(suffix, completed_suffixes[i]))
+         {
+            valid_suffix = true;
+            break;
+         }
+      }
+   }
+
+   if (!valid_suffix)
+   {
+      return false;
+   }
+
+   if (sscanf(name, "%08X%08X%08X", timeline, high32, low32) != 3)
+   {
+      return false;
+   }
+
+   *is_partial = partial;
+   return true;
+}
+
+int
+pgmoneta_wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32)
+{
+   DIR* dir = NULL;
    struct dirent* entry;
-   bool high_is_partial = false;
-   bool is_partial = false;
+   bool found = false;
+   uint32_t best_tli = 0;
+   uint32_t best_hi = 0;
+   uint32_t best_lo = 0;
+   bool best_is_partial = false;
+   uint32_t segments_per_id = 0;
+
+   if (basedir == NULL || segsize <= 0 || timeline == NULL || high32 == NULL || low32 == NULL)
+   {
+      goto error;
+   }
+
+   *timeline = 0;
+   *high32 = 0;
+   *low32 = 0;
 
    dir = opendir(basedir);
 
@@ -1598,59 +1672,69 @@ wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_
    // read the wal directory, get the latest wal segment
    while ((entry = readdir(dir)) != NULL)
    {
-      // we only care about files
+      uint32_t tli = 0;
+      uint32_t hi = 0;
+      uint32_t lo = 0;
+      bool is_partial = false;
+
+      // we only care about regular files
       if (entry->d_type != DT_REG)
       {
          continue;
       }
-      // ignore history files here
-      if (pgmoneta_ends_with(entry->d_name, ".history"))
+
+      if (!parse_wal_segment_filename(entry->d_name, &tli, &hi, &lo, &is_partial))
       {
          continue;
       }
-      // find the latest wal segments
-      // By latest we mean it has a larger xlogpos. If the xlogpos is the same(unlikely),
-      // the one that's not partial is more up-to-date
-      is_partial = pgmoneta_ends_with(entry->d_name, ".partial");
-      if (segname == NULL || strcmp(entry->d_name, segname) > 0 || (pgmoneta_compare_string(entry->d_name, segname) && !is_partial))
+
+      // find the latest wal segment; if both completed and .partial exist for the
+      // same segment, prefer the completed file
+      if (!found ||
+          tli > best_tli ||
+          (tli == best_tli &&
+           (hi > best_hi ||
+            (hi == best_hi &&
+             (lo > best_lo ||
+              (lo == best_lo && best_is_partial && !is_partial))))))
       {
-         segname = entry->d_name;
-         high_is_partial = is_partial;
+         found = true;
+         best_tli = tli;
+         best_hi = hi;
+         best_lo = lo;
+         best_is_partial = is_partial;
       }
    }
-   if (segname == NULL)
+
+   closedir(dir);
+
+   if (!found)
    {
-      *timeline = 0;
-      *high32 = 0;
-      *low32 = 0;
-      closedir(dir);
       return 0;
    }
 
-   // remove the suffix
-   pos = strtok(segname, ".");
-   sscanf(pos, "%08X%08X%08X", timeline, high32, low32);
-
-   // high32 is the xlogid, low32 is the segment number within it
-   int segments_per_id = 0x100000000ULL / segsize;
+   // best_hi is the xlogid, best_lo is the segment number within it
+   segments_per_id = (uint32_t)(0x100000000ULL / (uint64_t)segsize);
    // if the latest wal segment is partial, we start with this one
    // otherwise we start with the next one
-   if (!high_is_partial)
+   if (!best_is_partial)
    {
       // roll over to the next xlogid after its last segment
-      if (*low32 == (uint32_t)segments_per_id - 1)
+      if (best_lo >= segments_per_id - 1)
       {
-         *low32 = 0;
-         *high32 = *high32 + 1;
+         best_lo = 0;
+         best_hi += 1;
       }
       else
       {
-         *low32 = *low32 + 1;
+         best_lo += 1;
       }
    }
-   *low32 *= segsize;
 
-   closedir(dir);
+   *timeline = best_tli;
+   *high32 = best_hi;
+   *low32 = best_lo * (uint32_t)segsize;
+
    return 0;
 
 error:

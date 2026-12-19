@@ -39,6 +39,7 @@
 #include <tswalutils.h>
 #include <utils.h>
 #include <value.h>
+#include <wal.h>
 #include <walfile.h>
 #include <walfile/pg_control.h>
 #include <walfile/rmgr.h>
@@ -820,6 +821,70 @@ cleanup:
    {
       unlink(path);
       free(path);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+static int
+touch_test_file(const char* dir, const char* name)
+{
+   char path[MAX_PATH];
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/%s", dir, name);
+   f = fopen(path, "w");
+   if (f == NULL)
+   {
+      return 1;
+   }
+   fclose(f);
+   return 0;
+}
+
+MCTF_TEST(test_wal_find_streaming_start)
+{
+   char dir_template[MAX_PATH];
+   char* test_dir = NULL;
+   uint32_t timeline = 0;
+   uint32_t high32 = 0;
+   uint32_t low32 = 0;
+   int segsize = 16 * 1024 * 1024;
+
+   pgmoneta_test_setup();
+
+   pgmoneta_snprintf(dir_template, sizeof(dir_template), "%s/pgmoneta-wal-start-XXXXXX", pgmoneta_get_tmpdir());
+   test_dir = mkdtemp(dir_template);
+   MCTF_ASSERT_PTR_NONNULL(test_dir, cleanup, "failed to create temp WAL directory");
+
+   /* Non-WAL and .history files alone should yield timeline 0 */
+   MCTF_ASSERT_INT_EQ(touch_test_file(test_dir, "walbridge.lsnmap"), 0, cleanup, "failed to create walbridge.lsnmap");
+   MCTF_ASSERT_INT_EQ(touch_test_file(test_dir, "000000010000000000000001.history"), 0, cleanup, "failed to create history file");
+   MCTF_ASSERT_INT_EQ(touch_test_file(test_dir, "000000010000000000000009.tmp"), 0, cleanup, "failed to create .tmp file");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_find_streaming_start(test_dir, segsize, &timeline, &high32, &low32), 0, cleanup, "find_streaming_start failed on non-WAL files");
+   MCTF_ASSERT_INT_EQ(timeline, 0, cleanup, "expected timeline 0 when only non-WAL files exist");
+   MCTF_ASSERT_INT_EQ(high32, 0, cleanup, "expected high32 0 when only non-WAL files exist");
+   MCTF_ASSERT_INT_EQ(low32, 0, cleanup, "expected low32 0 when only non-WAL files exist");
+
+   /* A .partial segment with no completed counterpart should resume at that segment */
+   MCTF_ASSERT_INT_EQ(touch_test_file(test_dir, "000000010000000000000005.partial"), 0, cleanup, "failed to create .partial segment");
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_find_streaming_start(test_dir, segsize, &timeline, &high32, &low32), 0, cleanup, "find_streaming_start failed on .partial");
+   MCTF_ASSERT_INT_EQ(timeline, 1, cleanup, "expected timeline 1 for .partial segment");
+   MCTF_ASSERT_INT_EQ(high32, 0, cleanup, "expected high32 0 for .partial segment");
+   MCTF_ASSERT_INT_EQ(low32, (uint32_t)(5 * segsize), cleanup, "expected low32 at segment 5 for .partial");
+
+   /* Completed segment (e.g. .lz4) for the same segment must beat .partial and advance */
+   MCTF_ASSERT_INT_EQ(touch_test_file(test_dir, "000000010000000000000005.lz4"), 0, cleanup, "failed to create completed .lz4 segment");
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_find_streaming_start(test_dir, segsize, &timeline, &high32, &low32), 0, cleanup, "find_streaming_start failed when completed + .partial exist");
+   MCTF_ASSERT_INT_EQ(timeline, 1, cleanup, "expected timeline 1 when completed segment exists");
+   MCTF_ASSERT_INT_EQ(high32, 0, cleanup, "expected high32 0 when completed segment exists");
+   MCTF_ASSERT_INT_EQ(low32, (uint32_t)(6 * segsize), cleanup, "expected low32 to advance to segment 6");
+
+cleanup:
+   if (test_dir != NULL)
+   {
+      pgmoneta_delete_directory(test_dir);
    }
    pgmoneta_test_teardown();
    MCTF_FINISH();
