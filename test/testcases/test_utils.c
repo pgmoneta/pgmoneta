@@ -31,6 +31,7 @@
 #include <aes.h>
 #include <configuration.h>
 #include <extraction.h>
+#include <logging.h>
 #include <management.h>
 #include <mctf.h>
 #include <shmem.h>
@@ -3358,5 +3359,129 @@ cleanup:
       close(sv[1]);
    }
    pgmoneta_json_destroy(json);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_extract_message_logs_notice_response)
+{
+   struct main_configuration* config = (struct main_configuration*)shmem;
+   int saved_log_type = 0;
+   int saved_log_level = 0;
+   char saved_log_path[MAX_PATH];
+   char log_path[MAX_PATH];
+   int log_fd = -1;
+   bool unlink_log = false;
+   unsigned char stream_buf[64];
+   size_t n_len = 0;
+   size_t total_len = 0;
+   struct message stream_msg;
+   struct message* extracted = NULL;
+   FILE* lf = NULL;
+   char log_buf[4096];
+   size_t read_bytes = 0;
+   char* first = NULL;
+   char* second = NULL;
+
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "shmem configuration unavailable");
+
+   saved_log_type = config->common.log_type;
+   saved_log_level = config->common.log_level;
+   memcpy(saved_log_path, config->common.log_path, sizeof(saved_log_path));
+
+   memset(log_path, 0, sizeof(log_path));
+   pgmoneta_snprintf(log_path, sizeof(log_path), "%s/pgmoneta_notice_log_XXXXXX", TEST_BASE_DIR);
+
+   log_fd = mkstemp(log_path);
+   MCTF_ASSERT(log_fd != -1, cleanup, "mkstemp failed for notice log");
+   close(log_fd);
+   log_fd = -1;
+   unlink_log = true;
+
+   pgmoneta_stop_logging();
+   config->common.log_type = PGMONETA_LOGGING_TYPE_FILE;
+   config->common.log_level = PGMONETA_LOGGING_LEVEL_WARN;
+   pgmoneta_snprintf(config->common.log_path, sizeof(config->common.log_path), "%s", log_path);
+   MCTF_ASSERT_INT_EQ(pgmoneta_start_logging(), 0, cleanup, "pgmoneta_start_logging failed");
+
+   /* Build NoticeResponse ('N'): 'M' "test notice\0" + 'C' "00000\0" + '\0' */
+   memset(stream_buf, 0, sizeof(stream_buf));
+   stream_buf[0] = 'N';
+   size_t pos = 5;
+   stream_buf[pos++] = 'M';
+   memcpy(stream_buf + pos, "test notice", 12);
+   pos += 12;
+   stream_buf[pos++] = 'C';
+   memcpy(stream_buf + pos, "00000", 6);
+   pos += 6;
+   stream_buf[pos++] = '\0';
+   n_len = pos - 1;
+   pgmoneta_write_int32(stream_buf + 1, (int32_t)n_len);
+
+   /* Append ReadyForQuery ('Z') */
+   stream_buf[pos] = 'Z';
+   pgmoneta_write_int32(stream_buf + pos + 1, 5);
+   stream_buf[pos + 5] = 'I';
+   total_len = pos + 6;
+
+   memset(&stream_msg, 0, sizeof(stream_msg));
+   stream_msg.kind = 'N';
+   stream_msg.length = (ssize_t)total_len;
+   stream_msg.data = stream_buf;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_extract_message('Z', &stream_msg, &extracted), 0, cleanup,
+                      "pgmoneta_extract_message('Z') failed");
+   MCTF_ASSERT_PTR_NONNULL(extracted, cleanup, "extracted message is NULL");
+   MCTF_ASSERT_INT_EQ(extracted->kind, 'Z', cleanup, "expected ReadyForQuery kind");
+   pgmoneta_free_message(extracted);
+   extracted = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_extract_message_from_data('Z', stream_buf, total_len, &extracted), 0, cleanup,
+                      "pgmoneta_extract_message_from_data('Z') failed");
+   MCTF_ASSERT_PTR_NONNULL(extracted, cleanup, "extracted message from data is NULL");
+   MCTF_ASSERT_INT_EQ(extracted->kind, 'Z', cleanup, "expected ReadyForQuery kind from data");
+   pgmoneta_free_message(extracted);
+   extracted = NULL;
+
+   /* Truncated NoticeResponse must not read past data_size */
+   MCTF_ASSERT_INT_EQ(pgmoneta_extract_message_from_data('Z', stream_buf, 6, &extracted), 1, cleanup,
+                      "truncated NoticeResponse should fail cleanly");
+   MCTF_ASSERT_PTR_NULL(extracted, cleanup, "extracted should remain NULL on truncated data");
+
+   pgmoneta_stop_logging();
+
+   lf = fopen(log_path, "r");
+   MCTF_ASSERT_PTR_NONNULL(lf, cleanup, "failed to open temp log file");
+   read_bytes = fread(log_buf, 1, sizeof(log_buf) - 1, lf);
+   fclose(lf);
+   lf = NULL;
+   log_buf[read_bytes] = '\0';
+
+   first = strstr(log_buf, "Notice response message: test notice (SQLSTATE code: 00000)");
+   MCTF_ASSERT_PTR_NONNULL(first, cleanup, "NoticeResponse was not logged during pgmoneta_extract_message");
+   second = strstr(first + 1, "Notice response message: test notice (SQLSTATE code: 00000)");
+   MCTF_ASSERT_PTR_NONNULL(second, cleanup, "NoticeResponse was not logged during pgmoneta_extract_message_from_data");
+
+cleanup:
+   pgmoneta_free_message(extracted);
+   if (lf != NULL)
+   {
+      fclose(lf);
+   }
+   if (log_fd != -1)
+   {
+      close(log_fd);
+   }
+   pgmoneta_stop_logging();
+   if (config != NULL)
+   {
+      config->common.log_type = saved_log_type;
+      config->common.log_level = saved_log_level;
+      memcpy(config->common.log_path, saved_log_path, sizeof(saved_log_path));
+      pgmoneta_start_logging();
+   }
+   if (unlink_log)
+   {
+      unlink(log_path);
+   }
    MCTF_FINISH();
 }

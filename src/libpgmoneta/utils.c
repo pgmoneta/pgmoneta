@@ -312,7 +312,7 @@ pgmoneta_extract_message(char type, struct message* msg, struct message** extrac
       else
       {
          // log warning messages
-         if (type == 'N')
+         if (t == 'N')
          {
             struct message* warning_msg = NULL;
             pgmoneta_extract_message_offset(offset, msg->data, &warning_msg);
@@ -334,7 +334,7 @@ pgmoneta_extract_error_fields(char type, struct message* msg, char** extracted)
    char* result = NULL;
    *extracted = NULL;
 
-   if (msg == NULL || msg->kind != 'E')
+   if (msg == NULL || (msg->kind != 'E' && msg->kind != 'N'))
    {
       return 1;
    }
@@ -422,12 +422,22 @@ pgmoneta_extract_message_from_data(char type, void* data, size_t data_size, stru
 
    while (result == NULL && offset < data_size)
    {
+      if (offset + 5 > data_size)
+      {
+         break;
+      }
+
       char t = (char)pgmoneta_read_byte(data + offset);
+
+      m_length = pgmoneta_read_int32(data + offset + 1);
+
+      if (m_length < 4 || offset + 1 + (size_t)m_length > data_size)
+      {
+         break;
+      }
 
       if (type == t)
       {
-         m_length = pgmoneta_read_int32(data + offset + 1);
-
          result = (struct message*)malloc(sizeof(struct message));
          m_data = aligned_alloc((size_t)ALIGNMENT_SIZE, pgmoneta_get_aligned_size(1 + m_length));
 
@@ -444,15 +454,14 @@ pgmoneta_extract_message_from_data(char type, void* data, size_t data_size, stru
       else
       {
          // log warning messages
-         if (type == 'N')
+         if (t == 'N')
          {
             struct message* warning_msg = NULL;
             pgmoneta_extract_message_offset(offset, data, &warning_msg);
             pgmoneta_log_notice_response_message(warning_msg);
             pgmoneta_free_message(warning_msg);
          }
-         offset += 1;
-         offset += pgmoneta_read_int32(data + offset);
+         offset += 1 + (size_t)m_length;
       }
    }
 
