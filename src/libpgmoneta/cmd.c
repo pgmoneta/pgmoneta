@@ -56,6 +56,12 @@ option_requires_arg(char* option_name, cli_option* options, int num_options, boo
    return false;
 }
 
+static bool
+option_name_matches(char* text, size_t len, char* name)
+{
+   return name != NULL && strlen(name) == len && strncmp(text, name, len) == 0;
+}
+
 int
 cmd_parse(
    int argc,
@@ -184,6 +190,8 @@ cmd_parse(
          bool is_long_option = (arg[1] == '-');
          char* option_text = arg + (is_long_option ? 2 : 1);
          bool option_matched = false;
+         char* eq = strchr(option_text, '=');
+         size_t name_len = eq != NULL ? (size_t)(eq - option_text) : strlen(option_text);
 
          for (int j = 0; j < num_options; j++)
          {
@@ -193,12 +201,12 @@ cmd_parse(
             if (is_long_option)
             {
                /* Match long option (--option) */
-               matches = (pgmoneta_compare_string(option_text, option->long_name));
+               matches = option_name_matches(option_text, name_len, option->long_name);
             }
             else
             {
                /* Match short option (-X) */
-               matches = (pgmoneta_compare_string(option_text, option->short_name));
+               matches = option_name_matches(option_text, name_len, option->short_name);
             }
 
             if (matches)
@@ -213,12 +221,10 @@ cmd_parse(
                    * 1. As the next argument (--option value or -o value)
                    * 2. Joined with equals sign (--option=value or -o=value)
                    */
-                  char* equals = strchr(option_text, '=');
-
-                  if (equals && (is_long_option || equals == option_text + 1))
+                  if (eq != NULL)
                   {
                      /* Option with argument in the form --option=value or -o=value */
-                     results[result_count].argument = (char*)(equals + 1);
+                     results[result_count].argument = (char*)(eq + 1);
                   }
                   else if (i + 1 < argc && argv[i + 1][0] != '-')
                   {
@@ -234,6 +240,11 @@ cmd_parse(
                }
                else
                {
+                  if (eq != NULL)
+                  {
+                     warnx("Error: Option %s does not take an argument\n", arg);
+                     return -1;
+                  }
                   results[result_count].argument = NULL;
                }
 
