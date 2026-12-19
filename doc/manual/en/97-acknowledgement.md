@@ -100,6 +100,7 @@ Bassam Adnan <mailbassam@gmail.com>
 Tejas Tyagi <tejastyagi.tt@gmail.com>
 R Sai Pranav <rajasaipranav0@gmail.com>
 Adnan Khan <adnan.kriaz@gmail.com>
+Arnav Panicker <arnavpanicker26@gmail.com>
 ```
 
 ## Contributing
