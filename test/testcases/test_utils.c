@@ -3360,3 +3360,34 @@ cleanup:
    pgmoneta_json_destroy(json);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_utils_remove_whitespace)
+{
+   char* empty_input = "";
+   char* r_null = NULL;
+   char* r_empty = NULL;
+   char* r_ws = NULL;
+   char* r_text = NULL;
+
+   r_null = pgmoneta_remove_whitespace(NULL);
+   MCTF_ASSERT_PTR_NULL(r_null, cleanup, "NULL input should return NULL");
+
+   r_empty = pgmoneta_remove_whitespace(empty_input);
+   MCTF_ASSERT_PTR_NONNULL(r_empty, cleanup, "empty input should return allocated empty string");
+   MCTF_ASSERT(r_empty != empty_input, cleanup, "empty input must return a heap copy");
+   MCTF_ASSERT_STR_EQ(r_empty, "", cleanup, "empty input should return empty string");
+
+   r_ws = pgmoneta_remove_whitespace(" \t\r\n ");
+   MCTF_ASSERT_PTR_NONNULL(r_ws, cleanup, "whitespace-only input should return empty string, not NULL");
+   MCTF_ASSERT_STR_EQ(r_ws, "", cleanup, "whitespace-only input should strip to empty string");
+
+   r_text = pgmoneta_remove_whitespace("  primary\t:5432 \r\n");
+   MCTF_ASSERT_PTR_NONNULL(r_text, cleanup, "non-empty input should return stripped string");
+   MCTF_ASSERT_STR_EQ(r_text, "primary:5432", cleanup, "whitespace stripping mismatch");
+
+cleanup:
+   free(r_empty);
+   free(r_ws);
+   free(r_text);
+   MCTF_FINISH();
+}
