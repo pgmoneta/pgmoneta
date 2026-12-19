@@ -123,7 +123,8 @@ pgmoneta_restore_gcs_objects(int client_fd, int server, char* label, uint8_t com
       goto error;
    }
 
-   if (pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)staging, ValueString))
+   if (pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)staging, ValueString) ||
+       pgmoneta_art_insert(nodes, NODE_STAGED_ROOT, (uintptr_t)staging, ValueString))
    {
       ec = MANAGEMENT_ERROR_RESTORE_GCS_ERROR;
       goto error;

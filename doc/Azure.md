@@ -69,6 +69,8 @@ azure_base_dir = directory-where-backups-will-be-stored-in
 
 under the `[pgmoneta]` section.
 
+When `storage_engine = azure` is used without `local`, local `data/` is pruned after upload, and standard `restore`, `archive`, `verify`, incremental `backup`, and `delete` rollup operations automatically stage missing backups (or parent `backup_label` / `backup_manifest` metadata) into `workspace` and clean up the staging directory afterward.
+
 ## WAL Shipping
 
 When `azure` is enabled in `storage_engine`, completed WAL segments and timeline `.history` files are shipped to Azure Blob Storage under `[<azure_base_dir>/]<server>/wal/`. During a graceful shutdown mid-segment, the active `.partial` segment is also uploaded and later removed once the completed segment finishes. Retention and `pgmoneta-cli delete` clean up old remote WAL blobs alongside local WAL cleanup.

@@ -91,5 +91,7 @@ pgmoneta-cli backup primary
 The backup's data and metadata files are uploaded to the configured bucket
 under `<gcs_base_dir>/<server>/backup/<label>/`.
 
+When `storage_engine = gcs` is configured without `local`, standard `restore`, `archive`, `verify`, incremental `backup`, and `delete` rollup operations automatically stage missing backups into `workspace` and remove the temporary staging directory afterwards.
+
 [gcp_console]: https://console.cloud.google.com/
 [fake-gcs-server]: https://github.com/fsouza/fake-gcs-server

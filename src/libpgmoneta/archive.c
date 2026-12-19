@@ -40,6 +40,7 @@
 #include <progress.h>
 #include <restore.h>
 #include <security.h>
+#include <storage.h>
 #include <stream.h>
 #include <utils.h>
 #include <value.h>
@@ -76,6 +77,7 @@ pgmoneta_archive(SSL* ssl, int client_fd, int server, uint8_t compression, uint8
    char* label = NULL;
    char* output = NULL;
    char* filename = NULL;
+   char* staging = NULL;
    char* en = NULL;
    int ec = -1;
    struct backup* backup = NULL;
@@ -232,12 +234,44 @@ job_error:
          goto error;
       }
    }
+   if (pgmoneta_storage_remote_stage_backup(server, backup, nodes, &staging))
+   {
+      ec = MANAGEMENT_ERROR_ARCHIVE_RESTORE;
+      goto error;
+   }
+
    if (pgmoneta_restore_backup(nodes))
    {
       ec = MANAGEMENT_ERROR_ARCHIVE_RESTORE;
       goto error;
    }
    restored = true;
+
+   if (staging != NULL)
+   {
+      char* orig_server_backup = pgmoneta_get_server_backup(server);
+      char* orig_backup_base = pgmoneta_get_server_backup_identifier(server, backup->label);
+      char* orig_backup_data = pgmoneta_get_server_backup_identifier_data(server, backup->label);
+
+      pgmoneta_storage_remote_unstage(nodes, &staging);
+
+      if (orig_server_backup == NULL || orig_backup_base == NULL || orig_backup_data == NULL ||
+          pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)orig_server_backup, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_BACKUP_BASE, (uintptr_t)orig_backup_base, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_BACKUP_DATA, (uintptr_t)orig_backup_data, ValueString) ||
+          pgmoneta_art_insert(nodes, NODE_STAGED, false, ValueBool))
+      {
+         free(orig_server_backup);
+         free(orig_backup_base);
+         free(orig_backup_data);
+         ec = MANAGEMENT_ERROR_ARCHIVE_RESTORE;
+         goto error;
+      }
+
+      free(orig_server_backup);
+      free(orig_backup_base);
+      free(orig_backup_data);
+   }
 
    workflow = pgmoneta_workflow_create(WORKFLOW_TYPE_ARCHIVE, backup);
 
@@ -328,10 +362,16 @@ job_error:
    free(label);
    free(output);
    free(real_directory);
+   free(staging);
 
    exit(0);
 
 error:
+
+   if (staging != NULL)
+   {
+      pgmoneta_storage_remote_unstage(nodes, &staging);
+   }
 
    if (pgmoneta_exists(real_directory))
    {

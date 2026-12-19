@@ -71,7 +71,7 @@ Note, that if `host` starts with a `/` it represents a path and `pgmoneta` will 
 
 | Property | Default | Unit | Required | Description |
 | :------- | :------ | :--- | :------- | :---------- |
-| workspace | `$TMPDIR/pgmoneta-workspace-<uid>/` | String | No | The directory for the workspace that incremental backup can use for its work, and where object storage restores are staged, so it needs room for the downloaded backup. `$TMPDIR` defaults to `/tmp` |
+| workspace | `$TMPDIR/pgmoneta-workspace-<uid>/` | String | No | The directory for the workspace that incremental backups, `s3 restore`, and automatic remote staging (`restore`, `archive`, `verify`, and `delete` rollup) use for temporary staging, so it needs room for the downloaded backup. `$TMPDIR` defaults to `/tmp` |
 
 **Storage**
 

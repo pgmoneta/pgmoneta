@@ -18,6 +18,15 @@ Backup information is handled in [info.h][info_h] ([info.c][info_c]).
 
 Retention is handled in [retention.h][retention_h] ([retention.c][retention_c]).
 
+### Remote backup staging
+
+When `local` is omitted from `storage_engine` and a downloadable remote backend (`S3`, `Azure`, or `GCS`) is enabled, local backup `data/` directories are pruned after upload. Operations that require backup contents (`restore`, `archive`, `verify`, incremental backup parent metadata, and rollup in `delete`) stage missing files on demand through `storage.h` (`se_remote.c`):
+
+* **Full chain staging:** `pgmoneta_storage_remote_stage_backup()` walks the parent chain (up to depth 256) via `pgmoneta_storage_remote_load_backup_info()`, selects the first configured `engines[]` entry with a `download` callback, downloads missing backups into `<workspace>/.tmp_stage_<server>_XXXXXX/<label>/`, and stores `NODE_STAGED` and `NODE_STAGED_ROOT` in workflow `nodes` (and updates `NODE_SERVER_BACKUP`, `NODE_BACKUP_BASE`, and `NODE_BACKUP_DATA` if the target itself was staged).
+* **Explicit `staged_root` lookup:** `staged_root` is passed explicitly from `NODE_STAGED_ROOT` to existing helpers in `info`, `rfile`, `verify`, `extraction`, and `pg_control` so both direct and incremental ancestor reads fall back from the local catalog via `pgmoneta_storage_remote_resolve_backup_path()` without global mutable state.
+* **Single-file staging:** `pgmoneta_storage_remote_stage_file()` downloads individual files such as `data/backup_label` or `data/backup_manifest` via `download_file` into `<workspace>/.tmp_file_<server>_XXXXXX/` for incremental backups.
+* **Rollup and cleanup:** `wf_post_rollup()` runs `pgmoneta_storage_create_remote_delete()` before uploading the combined backup on `S3`, `Azure`, and `GCS` so stale `INCREMENTAL.*` objects under the child's label are cleared. `pgmoneta_storage_remote_unstage()` deletes staging directories on both success and error paths.
+
 Compression is handled in [gzip_compression.h][gzip_compression.h] ([gzip_compression.c][gzip_compression.c]),
 [lz4_compression.h][lz4_compression.h] ([lz4_compression.c][lz4_compression.c]),
 [zstandard_compression.h][zstandard_compression.h] ([zstandard_compression.c][zstandard_compression.c]),
