@@ -319,7 +319,7 @@ MCTF_TEST_NEGATIVE(test_pgmoneta_wal_summary_error_cleans_partial_record)
    struct main_configuration* config = NULL;
    char* wal_dir = NULL;
    block_ref_table* brt = NULL;
-   const uint32_t seg_size = 8192;
+   const uint32_t seg_size = MINIMUM_WAL_SEGZ_BYTES;
    const uint32_t blcksz = 8192;
    uint64_t s_lsn = (uint64_t)seg_size + SIZE_OF_XLOG_LONG_PHD;
    uint64_t e_lsn = (uint64_t)2 * seg_size + 100;
