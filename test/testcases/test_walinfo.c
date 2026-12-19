@@ -991,3 +991,52 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_walinfo_cli_invalid_values)
+{
+   char path[MAX_PATH];
+   char* output = NULL;
+   int exit_code = 0;
+   struct walfile* wf = NULL;
+   char* invalid[] = {"-x abc", "-x 99999999999", "-l abc", "-s garbage", "-e 12abc", "-s 0/1zz", "-F xml", "-s 100000000/0", "-e 0/100000000", "-s 0/+1", "-s 0x1/2", "-e '1/ 2'", "-l 4294967296"};
+   char* valid[] = {"-x 0", "-l 1", "-s 0", "-F raw", "-F json"};
+
+   pgmoneta_test_setup();
+
+   PREPARE_AND_CREATE_WAL(path, wf);
+
+   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+   {
+      exit_code = 0;
+      MCTF_ASSERT_INT_EQ(pgmoneta_walinfo_cli(path, invalid[i], &output, &exit_code), 0,
+                         cleanup, "Failed to execute walinfo CLI with %s", invalid[i]);
+      MCTF_ASSERT_INT_EQ(exit_code != 0, 1, cleanup, "walinfo %s should fail, output: %s",
+                         invalid[i], output ? output : "<null>");
+      free(output);
+      output = NULL;
+   }
+
+   for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++)
+   {
+      exit_code = 1;
+      MCTF_ASSERT_INT_EQ(pgmoneta_walinfo_cli(path, valid[i], &output, &exit_code), 0,
+                         cleanup, "Failed to execute walinfo CLI with %s", valid[i]);
+      MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walinfo %s should succeed, output: %s",
+                         valid[i], output ? output : "<null>");
+      free(output);
+      output = NULL;
+   }
+
+cleanup:
+   free(output);
+   if (pgmoneta_exists(path))
+   {
+      unlink(path);
+   }
+   if (wf != NULL)
+   {
+      pgmoneta_destroy_walfile(wf);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
