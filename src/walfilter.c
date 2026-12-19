@@ -895,7 +895,7 @@ pgmoneta_filter_operation_delete(int* file_count, struct walfile*** walfiles, st
  * @return 0 on success, non-zero on failure
  */
 int
-pgmoneta_filter_xids(int* file_count, struct walfile*** walfiles, int* xids, int xid_count, struct filtered_tuples* tracked)
+pgmoneta_filter_xids(int* file_count, struct walfile*** walfiles, uint32_t* xids, int xid_count, struct filtered_tuples* tracked)
 {
 #define XID_IS_FILTERED(xid) \
    ({ int found = 0; \
@@ -934,7 +934,8 @@ pgmoneta_filter_xids(int* file_count, struct walfile*** walfiles, int* xids, int
          match = 0;
 
          /* Check if the record's XID or toplevel_xid matches any of the filtered XIDs */
-         if (XID_IS_FILTERED(rec->header.xl_xid) || XID_IS_FILTERED(rec->toplevel_xid))
+         if (XID_IS_FILTERED(rec->header.xl_xid) ||
+             (rec->toplevel_xid != INVALID_TRANSACTION_ID && XID_IS_FILTERED(rec->toplevel_xid)))
          {
             match = 1;
          }
@@ -1399,6 +1400,11 @@ main(int argc, char* argv[])
                pgmoneta_log_error("Failed to apply filter on operation %s", yaml_config.operations[i]);
                goto error;
             }
+         }
+         else
+         {
+            pgmoneta_log_error("Unknown operation in rules: %s", yaml_config.operations[i]);
+            goto error;
          }
       }
    }

@@ -256,16 +256,24 @@ handle_scalar_event(yaml_event_t* event, parser_state_t* state,
       case STATE_XIDS_SEQUENCE:
          // Add XID to the XIDs array
          {
-            int* tmp_xids = NULL;
+            uint32_t* tmp_xids = NULL;
+            uint64_t xid = 0;
 
-            tmp_xids = realloc(config->xids, (config->xid_count + 1) * sizeof(int));
+            /* Only normal transaction IDs (FirstNormalTransactionId = 3 and up) can be filtered */
+            if (pgmoneta_string_to_uint64(value, true, &xid) || xid < 3 || xid > UINT32_MAX)
+            {
+               fprintf(stderr, "Invalid XID in rules: %s\n", value);
+               return 1;
+            }
+
+            tmp_xids = realloc(config->xids, (config->xid_count + 1) * sizeof(uint32_t));
             if (tmp_xids == NULL)
             {
                return 1;
             }
             config->xids = tmp_xids;
 
-            config->xids[config->xid_count] = atoi(value);
+            config->xids[config->xid_count] = (uint32_t)xid;
             config->xid_count++;
          }
          break;

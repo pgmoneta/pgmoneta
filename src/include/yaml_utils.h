@@ -34,6 +34,7 @@ extern "C" {
 #endif
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,7 +54,7 @@ typedef struct
    char* configuration_file; /**< Path to the configuration file */
    char** operations;        /**< Array of operation names from rules */
    int operation_count;      /**< Number of operations in the array */
-   int* xids;                /**< Array of XIDs from rules */
+   uint32_t* xids;           /**< Array of XIDs from rules */
    int xid_count;            /**< Number of XIDs in the array */
 } config_t;
 

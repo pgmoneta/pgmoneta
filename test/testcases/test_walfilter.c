@@ -254,6 +254,119 @@ cleanup:
    MCTF_FINISH();
 }
 
+static int
+write_raw_yaml(const char* yaml_path, const char* source_dir, const char* target_dir, const char* rules)
+{
+   FILE* f = fopen(yaml_path, "w");
+
+   if (f == NULL)
+   {
+      return 1;
+   }
+
+   fprintf(f, "source_dir: %s\n", source_dir);
+   fprintf(f, "target_dir: %s\n", target_dir);
+   fprintf(f, "rules:\n%s", rules);
+   fclose(f);
+   return 0;
+}
+
+MCTF_TEST(test_walfilter_cli_invalid_rules)
+{
+   char base_dir[MAX_PATH];
+   char source_dir[MAX_PATH];
+   char target_dir[MAX_PATH];
+   char wal_path[MAX_PATH];
+   char yaml_path[MAX_PATH];
+   char* output = NULL;
+   int exit_code = 0;
+   struct walfile* wf = NULL;
+   const char* invalid[] = {
+      "  - xids:\n    - abc\n",
+      "  - xids:\n    - 0\n",
+      "  - xids:\n    - -5\n",
+      "  - xids:\n    - 99999999999\n",
+      "  - operations:\n    - DELET\n",
+   };
+
+   pgmoneta_test_setup();
+
+   memset(base_dir, 0, sizeof(base_dir));
+   memset(source_dir, 0, sizeof(source_dir));
+   memset(target_dir, 0, sizeof(target_dir));
+   memset(wal_path, 0, sizeof(wal_path));
+   memset(yaml_path, 0, sizeof(yaml_path));
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s%s", TEST_BASE_DIR, WALFILTER_TEST_SUBDIR);
+   pgmoneta_snprintf(source_dir, sizeof(source_dir), "%s/source", base_dir);
+   pgmoneta_snprintf(target_dir, sizeof(target_dir), "%s/target", base_dir);
+   pgmoneta_snprintf(wal_path, sizeof(wal_path), "%s%s", source_dir, RANDOM_WALFILE_NAME);
+   pgmoneta_snprintf(yaml_path, sizeof(yaml_path), "%s/invalid_rules.yaml", base_dir);
+
+   MCTF_ASSERT_INT_EQ(ensure_directory(base_dir), 0, cleanup, "Failed to create base directory");
+   MCTF_ASSERT_INT_EQ(ensure_directory(source_dir), 0, cleanup, "Failed to create source directory");
+   MCTF_ASSERT_INT_EQ(create_mock_wal_file(wal_path, &wf), 0, cleanup, "Failed to create mock WAL file");
+
+   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+   {
+      if (pgmoneta_exists(target_dir))
+      {
+         pgmoneta_delete_directory(target_dir);
+      }
+
+      MCTF_ASSERT_INT_EQ(write_raw_yaml(yaml_path, source_dir, target_dir, invalid[i]), 0,
+                         cleanup, "Failed to write YAML config");
+
+      exit_code = 0;
+      MCTF_ASSERT_INT_EQ(pgmoneta_walfilter_cli(yaml_path, NULL, &output, &exit_code), 0,
+                         cleanup, "Failed to execute walfilter CLI");
+      MCTF_ASSERT_INT_EQ(exit_code != 0, 1, cleanup, "walfilter should reject rules: %s output: %s",
+                         invalid[i], output ? output : "<null>");
+      MCTF_ASSERT(!pgmoneta_exists(target_dir), cleanup, "No filtered WAL should be written for invalid rules");
+
+      free(output);
+      output = NULL;
+   }
+
+   /* A valid XID is still accepted */
+   MCTF_ASSERT_INT_EQ(write_raw_yaml(yaml_path, source_dir, target_dir, "  - xids:\n    - 1000\n"), 0,
+                      cleanup, "Failed to write YAML config");
+   exit_code = 1;
+   MCTF_ASSERT_INT_EQ(pgmoneta_walfilter_cli(yaml_path, NULL, &output, &exit_code), 0,
+                      cleanup, "Failed to execute walfilter CLI");
+   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walfilter should accept xid 1000, output: %s",
+                      output ? output : "<null>");
+
+cleanup:
+   free(output);
+   if (pgmoneta_exists(target_dir))
+   {
+      pgmoneta_delete_directory(target_dir);
+   }
+   if (pgmoneta_exists(yaml_path))
+   {
+      unlink(yaml_path);
+   }
+   if (wf != NULL)
+   {
+      pgmoneta_destroy_walfile(wf);
+   }
+   if (pgmoneta_exists(wal_path))
+   {
+      unlink(wal_path);
+   }
+   if (pgmoneta_exists(source_dir))
+   {
+      pgmoneta_delete_directory(source_dir);
+   }
+   if (pgmoneta_exists(base_dir))
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_walfilter_cli_operation_delete)
 {
    char base_dir[MAX_PATH];
