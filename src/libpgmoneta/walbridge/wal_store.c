@@ -45,7 +45,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-
 struct wal_store
 {
    char downstream_dir[MAX_PATH];
@@ -557,6 +556,24 @@ wal_store_close_segment(struct wal_store* store, bool publish)
 
 static int wal_store_end_segment(struct wal_store* store);
 
+static uint64_t
+wal_store_placed_bytes(struct wal_store* store, uint32_t total_len)
+{
+   uint64_t aligned_len = MAXALIGN(total_len);
+   uint64_t page_rem = store->xlog_blksz - store->page_fill;
+
+   if (aligned_len <= page_rem)
+   {
+      return aligned_len;
+   }
+
+   uint64_t rem = aligned_len - page_rem;
+   uint64_t usable_per_page = store->xlog_blksz - SIZE_OF_XLOG_SHORT_PHD;
+   uint64_t extra_pages = (rem + usable_per_page - 1) / usable_per_page;
+
+   return aligned_len + extra_pages * SIZE_OF_XLOG_SHORT_PHD;
+}
+
 static int
 wal_store_place(struct wal_store* store, const char* buf, uint32_t len)
 {
@@ -966,7 +983,8 @@ pgmoneta_wal_store_write_record(struct wal_store* store, struct decoded_xlog_rec
       record_lsn = store->page_lsn + store->page_fill;
    }
 
-   if (record_lsn + MAXALIGN(total_len) > (store->segno + 1) * (uint64_t)store->wal_seg_size - SIZE_OF_XLOG_RECORD)
+   if (record_lsn + wal_store_placed_bytes(store, total_len) >
+       (store->segno + 1) * (uint64_t)store->wal_seg_size - SIZE_OF_XLOG_RECORD)
    {
       /* a record may never consume the tail of a segment: PostgreSQL always
        * ends a completed segment with an XLOG_SWITCH record, so reserve its
@@ -978,7 +996,8 @@ pgmoneta_wal_store_write_record(struct wal_store* store, struct decoded_xlog_rec
          goto error;
       }
       record_lsn = store->page_lsn + store->page_fill;
-      if (record_lsn + MAXALIGN(total_len) > (store->segno + 1) * (uint64_t)store->wal_seg_size - SIZE_OF_XLOG_RECORD)
+      if (record_lsn + wal_store_placed_bytes(store, total_len) >
+          (store->segno + 1) * (uint64_t)store->wal_seg_size - SIZE_OF_XLOG_RECORD)
       {
          pgmoneta_log_error("wal_store: record at %X/%X (%u bytes) is larger than a downstream segment",
                             LSN_FORMAT_ARGS(record->lsn), total_len);
