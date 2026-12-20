@@ -40,6 +40,7 @@
 
 /* system */
 #include <dirent.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -424,17 +425,32 @@ pgmoneta_write_postgresql_manifest(struct json* manifest, char* path)
    }
    fprintf(file, "],\n");
 
-   fflush(file);
+   if (fflush(file) != 0 || ferror(file))
+   {
+      pgmoneta_log_error("Failed to flush PostgreSQL manifest %s: %s", path, strerror(errno));
+      goto error;
+   }
 
    if (pgmoneta_create_sha256_file(path, &checksum))
    {
       pgmoneta_log_error("unable to get manifest checksum at %s", path);
       goto error;
    }
-   fprintf(file, "\"%s\": \"%s\"}\n", MANIFEST_KEY_CHECKSUM, checksum);
+   if (fprintf(file, "\"%s\": \"%s\"}\n", MANIFEST_KEY_CHECKSUM, checksum) < 0)
+   {
+      pgmoneta_log_error("Failed to write PostgreSQL manifest checksum to %s: %s", path, strerror(errno));
+      goto error;
+   }
+
+   int close_result = fclose(file);
+   file = NULL;
+   if (close_result != 0)
+   {
+      pgmoneta_log_error("Failed to close PostgreSQL manifest %s: %s", path, strerror(errno));
+      goto error;
+   }
 
    free(checksum);
-   fclose(file);
    pgmoneta_json_iterator_destroy(fiter);
    pgmoneta_json_iterator_destroy(riter);
    return 0;
