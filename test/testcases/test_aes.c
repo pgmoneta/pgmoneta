@@ -41,6 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -522,6 +523,96 @@ cleanup:
 
    pgmoneta_test_teardown_encryption_env(&env);
    free(decrypted_content);
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_aes_decrypt_directory_worker_input_failure)
+{
+   char directory[MAX_EXTRA_PATH] = "/tmp/test_aes_decrypt_worker_XXXXXX";
+   char root[MAX_EXTRA_PATH] = {0};
+   char cleanup_path[MAX_EXTRA_PATH] = {0};
+   char component[221];
+   char file_name[155];
+   struct workers* workers = NULL;
+   int directory_fd = -1;
+   int file_fd = -1;
+
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(directory), cleanup, "Failed to create temporary directory");
+
+   memcpy(root, directory, strlen(directory) + 1);
+
+   memset(component, 'd', 220);
+   component[220] = '\0';
+
+   for (int i = 0; i < 4; i++)
+   {
+      size_t length = strlen(directory);
+
+      pgmoneta_snprintf(directory + length, sizeof(directory) - length, "/%s", component);
+
+      MCTF_ASSERT_INT_EQ(mkdir(directory, 0700), 0, cleanup,
+                         "Failed to create nested directory");
+   }
+
+   memset(file_name, 'f', 150);
+   memcpy(file_name + 150, ".aes", sizeof(".aes"));
+
+   MCTF_ASSERT(strlen(directory) < MAX_PATH, cleanup,
+               "Directory path should fit within MAX_PATH");
+
+   MCTF_ASSERT(strlen(directory) + 1 + strlen(file_name) >= MAX_PATH,
+               cleanup, "Source path should exceed MAX_PATH");
+
+   directory_fd = open(directory, O_RDONLY);
+   MCTF_ASSERT(directory_fd >= 0, cleanup, "Failed to open test directory");
+
+   file_fd = openat(directory_fd, file_name, O_CREAT | O_WRONLY | O_EXCL, 0600);
+   MCTF_ASSERT(file_fd >= 0, cleanup, "Failed to create test file");
+
+   close(file_fd);
+   file_fd = -1;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_workers_initialize(1, &workers), 0,
+                      cleanup, "Failed to initialize workers");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_decrypt_directory(-1, directory, workers, NULL),
+                      1, cleanup, "Directory decryption should fail");
+
+cleanup:
+   if (file_fd >= 0)
+   {
+      close(file_fd);
+   }
+
+   if (directory_fd >= 0)
+   {
+      unlinkat(directory_fd, file_name, 0);
+      close(directory_fd);
+   }
+
+   pgmoneta_workers_destroy(workers);
+
+   if (root[0] != '\0')
+   {
+      memcpy(cleanup_path, directory, strlen(directory) + 1);
+
+      while (strlen(cleanup_path) > strlen(root))
+      {
+         char* slash = strrchr(cleanup_path, '/');
+
+         rmdir(cleanup_path);
+
+         if (slash == NULL)
+         {
+            break;
+         }
+
+         *slash = '\0';
+      }
+
+      rmdir(root);
+   }
+
    MCTF_FINISH();
 }
 

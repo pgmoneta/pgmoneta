@@ -607,6 +607,7 @@ decrypt_data(int server, char* d, struct workers* workers, struct deque* exclude
             else
             {
                pgmoneta_log_error("Could not create a worker instance: %s -> %s", from, to);
+               goto error;
             }
 
             free(name);
