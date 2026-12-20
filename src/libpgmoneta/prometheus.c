@@ -46,6 +46,7 @@
 
 /* system */
 #include <ev.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3659,11 +3660,11 @@ size_information(prometheus_metrics_container_t* container, int* number_of_backu
 
                if (j == 0)
                {
-                  data = pgmoneta_append_int(data, backups[i][0]->restore_size);
+                  data = pgmoneta_format_and_append(data, "%" PRId64, (int64_t)backups[i][0]->restore_size);
                }
                else
                {
-                  data = pgmoneta_append_int(data, backups[i][j]->restore_size - backups[i][j - 1]->restore_size);
+                  data = pgmoneta_format_and_append(data, "%" PRId64, (int64_t)(backups[i][j]->restore_size - backups[i][j - 1]->restore_size));
                }
 
                data = pgmoneta_append(data, "\n");
