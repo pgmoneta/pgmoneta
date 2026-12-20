@@ -37,6 +37,7 @@
 #include <manifest.h>
 #include <shmem.h>
 #include <mctf.h>
+#include <fault_inject.h>
 #include <se_object.h>
 #include <security.h>
 #include <storage.h>
@@ -52,6 +53,50 @@
 #include <info.h>
 #include <workflow.h>
 #include <workflow_funcs.h>
+
+MCTF_TEST_NEGATIVE(test_postgresql_manifest_write_errors)
+{
+   char path[] = "/tmp/pgmoneta-manifest-XXXXXX";
+   char json[] = "{\"PostgreSQL-Backup-Manifest-Version\":1,\"Files\":[],\"WAL-Ranges\":[]}";
+   struct json* manifest = NULL;
+   struct rlimit original;
+   void (*old_handler)(int) = SIG_ERR;
+   /* 64 cuts off the body. 80 permits the body but cuts off the checksum. */
+   const rlim_t limits[] = {64, 80};
+   int fd = -1;
+
+   pgmoneta_test_setup();
+   fd = mkstemp(path);
+   MCTF_ASSERT(fd >= 0, cleanup, "failed to create manifest fixture");
+   close(fd);
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_parse_string(json, &manifest), 0, cleanup, "invalid manifest fixture");
+   MCTF_ASSERT_INT_EQ(pgmoneta_write_postgresql_manifest(manifest, path), 0, cleanup, "unlimited write failed");
+
+   PGMONETA_FAULT_BEGIN(original, old_handler);
+   MCTF_ASSERT(old_handler != SIG_ERR, cleanup, "failed to ignore SIGXFSZ");
+   for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++)
+   {
+      struct rlimit capped = original;
+      capped.rlim_cur = limits[i];
+      MCTF_ASSERT_INT_EQ(setrlimit(RLIMIT_FSIZE, &capped), 0, cleanup, "failed to cap manifest size");
+      int result = pgmoneta_write_postgresql_manifest(manifest, path);
+      MCTF_ASSERT_INT_EQ(setrlimit(RLIMIT_FSIZE, &original), 0, cleanup, "failed to restore file-size limit");
+      MCTF_ASSERT_INT_EQ(result, 1, cleanup, "truncated manifest reported success at limit %lu", (unsigned long)limits[i]);
+   }
+
+cleanup:
+   if (old_handler != SIG_ERR)
+   {
+      PGMONETA_FAULT_END(original, old_handler);
+   }
+   if (fd >= 0)
+   {
+      unlink(path);
+   }
+   pgmoneta_json_destroy(manifest);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
 
 MCTF_TEST(test_manifest_compare_basic)
 {
