@@ -6829,3 +6829,68 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_wal_encoder_multipage_segment_boundary)
+{
+   struct wal_encoder* enc = NULL;
+   struct decoded_xlog_record* rec = NULL;
+   uint8_t prune[2] = {0x01, 0x07};
+   uint8_t* big_payload = NULL;
+   char* chunk = NULL;
+   size_t chunk_len = 0;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_encoder_create(123456789, 32768, 8192, 1, false, &enc), 0, cleanup,
+                      "wal_encoder_create failed");
+
+   /* Fill page 0 and page 1 up to 16352 (32 bytes remaining on page 1) */
+   while (pgmoneta_wal_encoder_next_lsn(enc) < 16352)
+   {
+      rec = create_decoded_record(RM_HEAP2_ID, XLOG_HEAP2_PRUNE_VACUUM_CLEANUP,
+                                  pgmoneta_wal_encoder_next_lsn(enc), prune, sizeof(prune));
+      MCTF_ASSERT_PTR_NONNULL(rec, cleanup, "create filler record failed");
+      MCTF_ASSERT_INT_EQ(pgmoneta_wal_encoder_write_record(enc, rec, NULL), 0, cleanup,
+                         "filler write_record failed");
+      destroy_decoded_record(rec);
+      rec = NULL;
+   }
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_wal_encoder_next_lsn(enc), 16352, cleanup,
+                      "expected next_lsn at 16352 before multi-page record");
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_wal_encoder_segno(enc), 0, cleanup, "expected segment 0 before multi-page record");
+
+   /* total_len = 16381 (MAXALIGN = 16384): 16352 + 16384 = 32736 <= 32744 without headers,
+    * but crosses 3 continuation pages (+72 header bytes) past seg_end (32768), so it must rotate first */
+   big_payload = calloc(1, 16352);
+   MCTF_ASSERT_PTR_NONNULL(big_payload, cleanup, "calloc big_payload failed");
+   rec = create_decoded_record(RM_HEAP2_ID, XLOG_HEAP2_PRUNE_VACUUM_CLEANUP, 16352, big_payload, 16352);
+   MCTF_ASSERT_PTR_NONNULL(rec, cleanup, "create big record failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_encoder_write_record(enc, rec, NULL), 0, cleanup,
+                      "multi-page write_record near segment boundary failed");
+   destroy_decoded_record(rec);
+   rec = NULL;
+
+   MCTF_ASSERT_INT_EQ((int)pgmoneta_wal_encoder_segno(enc), 1, cleanup,
+                      "encoder must rotate to segment 1 before placing multi-page record");
+
+   /* Drain emitted bytes and verify subsequent writes flush cleanly without hitting past seg_end */
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_encoder_take(enc, &chunk, &chunk_len), 0, cleanup, "encoder take failed");
+   free(chunk);
+   chunk = NULL;
+
+   for (int i = 0; i < 300; i++)
+   {
+      rec = create_decoded_record(RM_HEAP2_ID, XLOG_HEAP2_PRUNE_VACUUM_CLEANUP,
+                                  pgmoneta_wal_encoder_next_lsn(enc), prune, sizeof(prune));
+      MCTF_ASSERT_PTR_NONNULL(rec, cleanup, "create post-rotation filler failed");
+      MCTF_ASSERT_INT_EQ(pgmoneta_wal_encoder_write_record(enc, rec, NULL), 0, cleanup,
+                         "post-rotation write_record failed");
+      destroy_decoded_record(rec);
+      rec = NULL;
+   }
+
+cleanup:
+   destroy_decoded_record(rec);
+   free(big_payload);
+   free(chunk);
+   pgmoneta_wal_encoder_destroy(enc);
+   MCTF_FINISH();
+}
