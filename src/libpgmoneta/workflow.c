@@ -58,7 +58,6 @@ static struct workflow* wf_restore(struct backup* backup);
 static struct workflow* wf_combine(bool combine_as_is);
 static struct workflow* wf_verify(struct backup* backup);
 static struct workflow* wf_archive(struct backup* backup);
-static struct workflow* wf_delete_backup(void);
 static struct workflow* wf_retention(void);
 static struct workflow* wf_post_rollup(struct backup* backup);
 static struct workflow* wf_list_s3_objects(void);
@@ -96,7 +95,7 @@ pgmoneta_workflow_create(int workflow_type, struct backup* backup)
          w = wf_archive(backup);
          break;
       case WORKFLOW_TYPE_DELETE_BACKUP:
-         w = wf_delete_backup();
+         w = pgmoneta_create_delete_backup();
          break;
       case WORKFLOW_TYPE_S3_LIST:
          w = wf_list_s3_objects();
@@ -1134,41 +1133,6 @@ wf_retention(void)
 
 #ifdef DEBUG
    struct workflow* current = NULL;
-   current = head;
-   while (current != NULL)
-   {
-      assert(current->name != NULL);
-      assert(current->setup != NULL);
-      assert(current->execute != NULL);
-      assert(current->teardown != NULL);
-      current = current->next;
-   }
-#endif
-
-   return head;
-}
-
-static struct workflow*
-wf_delete_backup(void)
-{
-   struct workflow* head = NULL;
-   struct workflow* current = NULL;
-   struct main_configuration* config = NULL;
-
-   head = pgmoneta_create_delete_backup();
-   current = head;
-
-   config = (struct main_configuration*)shmem;
-
-   if ((config->storage_engine & STORAGE_ENGINE_S3) ||
-       (config->storage_engine & STORAGE_ENGINE_AZURE) ||
-       (config->storage_engine & STORAGE_ENGINE_GCS))
-   {
-      current->next = pgmoneta_storage_create_remote_delete();
-      current = current->next;
-   }
-
-#ifdef DEBUG
    current = head;
    while (current != NULL)
    {

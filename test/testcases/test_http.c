@@ -28,6 +28,8 @@
  */
 #include <http.h>
 #include <configuration.h>
+#include <delete.h>
+#include <utils.h>
 #include <prometheus_client.h>
 #include <tsclient.h>
 #include <tscommon.h>
@@ -60,19 +62,154 @@ struct echo_server
    const char* const* segments;
    size_t num_segments;
    const char* expected_host;
+   const char* post_response;
+   atomic_int post_requests;
 };
 
 static struct echo_server* test_server = NULL;
 
 static void* echo_server_thread(void* arg);
 static int start_echo_server(int port, char* response, size_t response_len,
-                             const char* const* segments, size_t num_segments, const char* expected_host);
+                             const char* const* segments, size_t num_segments, const char* expected_host, const char* post_response);
 static int stop_echo_server(void);
 static void setup_echo_server(char* response);
 static void setup_echo_server_binary(char* response, size_t response_len);
 static void setup_echo_server_segmented(const char* const* segments, size_t num_segments);
 static void teardown_echo_server(void);
 static int run_echo_request(char* response_text, const char* path, int* out_status);
+
+MCTF_TEST(test_s3_delete_failure_keeps_backup_retryable)
+{
+   const int storage_modes[] = {STORAGE_ENGINE_LOCAL | STORAGE_ENGINE_S3, STORAGE_ENGINE_S3};
+   const char list_xml[] = "<ListBucketResult><IsTruncated>false</IsTruncated>"
+                           "<Contents><Key>primary/backup/20261201000000/backup.info</Key></Contents></ListBucketResult>";
+   const char refused[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+   const char deleted_xml[] = "<DeleteResult/>";
+   char list_response[512];
+   char delete_response[128];
+   struct main_configuration* config = calloc(1, sizeof(struct main_configuration));
+   void* saved_shmem = shmem;
+   char base[] = "/tmp/pgmoneta-remote-delete-XXXXXX";
+   char label[] = "20261201000000";
+   char path[MAX_PATH];
+   char info[MAX_PATH];
+   char local_data[MAX_PATH];
+   char newer_info[MAX_PATH];
+   FILE* file = NULL;
+   bool created = false;
+   bool initialized = false;
+
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration allocation failed");
+   shmem = config;
+   MCTF_ASSERT_INT_EQ(pgmoneta_init_main_configuration(config), 0, cleanup, "configuration init failed");
+   pgmoneta_test_setup();
+   initialized = true;
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(base), cleanup, "backup base creation failed");
+   created = true;
+   snprintf(config->base_dir, sizeof(config->base_dir), "%s", base);
+   config->common.number_of_servers = 1;
+   snprintf(config->common.servers[0].name, MISC_LENGTH, "primary");
+   snprintf(config->s3.endpoint, sizeof(config->s3.endpoint), "127.0.0.1");
+   snprintf(config->s3.region, sizeof(config->s3.region), "us-east-1");
+   snprintf(config->s3.bucket, sizeof(config->s3.bucket), "backups");
+   snprintf(config->s3.access_key_id, sizeof(config->s3.access_key_id), "test");
+   snprintf(config->s3.secret_access_key, sizeof(config->s3.secret_access_key), "test");
+   config->s3.use_tls = false;
+
+   snprintf(list_response, sizeof(list_response), "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+            strlen(list_xml), list_xml);
+   snprintf(delete_response, sizeof(delete_response), "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+            strlen(deleted_xml), deleted_xml);
+   snprintf(info, sizeof(info), "%s/primary/backup/%s/backup.info", base, label);
+   snprintf(local_data, sizeof(local_data), "%s/primary/backup/%s/data", base, label);
+
+   for (size_t i = 0; i < sizeof(storage_modes) / sizeof(storage_modes[0]); i++)
+   {
+      config->storage_engine = storage_modes[i];
+      snprintf(path, sizeof(path), "%s/primary/backup/%s", base, label);
+      MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(path), 0, cleanup, "backup directory creation failed");
+      file = fopen(info, "w");
+      MCTF_ASSERT_PTR_NONNULL(file, cleanup, "cannot create backup metadata");
+      fprintf(file, "STATUS=1\nLABEL=%s\n", label);
+      fclose(file);
+      file = NULL;
+      snprintf(path, sizeof(path), "%s/primary/backup/%s/backup.sha512", base, label);
+      file = fopen(path, "w");
+      MCTF_ASSERT_PTR_NONNULL(file, cleanup, "cannot create backup checksum file");
+      fclose(file);
+      file = NULL;
+      if (storage_modes[i] & STORAGE_ENGINE_LOCAL)
+      {
+         MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(local_data), 0, cleanup, "local backup data creation failed");
+      }
+
+      else
+      {
+         /* A newer independent S3-only backup exercises the missing data/ relink path. */
+         snprintf(path, sizeof(path), "%s/primary/backup/20261202000000", base);
+         MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(path), 0, cleanup, "newer backup directory creation failed");
+         snprintf(newer_info, sizeof(newer_info), "%s/primary/backup/20261202000000/backup.info", base);
+         file = fopen(newer_info, "w");
+         MCTF_ASSERT_PTR_NONNULL(file, cleanup, "cannot create newer backup metadata");
+         fprintf(file, "STATUS=1\nLABEL=20261202000000\n");
+         fclose(file);
+         file = NULL;
+         snprintf(path, sizeof(path), "%s/primary/backup/20261202000000/backup.sha512", base);
+         file = fopen(path, "w");
+         MCTF_ASSERT_PTR_NONNULL(file, cleanup, "cannot create newer backup checksum file");
+         fclose(file);
+         file = NULL;
+      }
+      MCTF_ASSERT_INT_EQ(start_echo_server(0, list_response, strlen(list_response), NULL, 0, NULL, refused),
+                         0, cleanup, "cannot start S3 fixture");
+      config->s3.port = test_server->port;
+      if (storage_modes[i] == STORAGE_ENGINE_S3)
+      {
+         /* With local storage enabled, the missing data directories must fail relinking before S3 deletion. */
+         config->storage_engine |= STORAGE_ENGINE_LOCAL;
+         MCTF_ASSERT_INT_EQ(pgmoneta_delete(0, label), 1, cleanup, "delete ignored local relink failure");
+         MCTF_ASSERT_INT_EQ(atomic_load(&test_server->post_requests), 0, cleanup, "relink failure attempted S3 deletion");
+         MCTF_ASSERT(pgmoneta_exists(info), cleanup, "relink failure removed backup.info");
+         config->storage_engine = storage_modes[i];
+      }
+      MCTF_ASSERT_INT_EQ(pgmoneta_delete(0, label), 1, cleanup, "refused DeleteObjects succeeded");
+      MCTF_ASSERT_INT_EQ(atomic_load(&test_server->post_requests), 1, cleanup, "delete request did not reach S3");
+      MCTF_ASSERT(pgmoneta_exists(info), cleanup, "S3 refusal removed backup.info");
+      MCTF_ASSERT(pgmoneta_exists(local_data) == (bool)(storage_modes[i] & STORAGE_ENGINE_LOCAL),
+                  cleanup, "S3 refusal changed the local backup data");
+      stop_echo_server();
+
+      MCTF_ASSERT_INT_EQ(start_echo_server(0, list_response, strlen(list_response), NULL, 0, NULL, delete_response),
+                         0, cleanup, "cannot start S3 retry fixture");
+      config->s3.port = test_server->port;
+      MCTF_ASSERT_INT_EQ(pgmoneta_delete(0, label), 0, cleanup, "delete retry failed");
+      MCTF_ASSERT_INT_EQ(atomic_load(&test_server->post_requests), 1, cleanup, "delete retry did not reach S3");
+      MCTF_ASSERT(!pgmoneta_exists(info) && !pgmoneta_exists(local_data), cleanup, "successful retry left the local backup");
+      if (storage_modes[i] == STORAGE_ENGINE_S3)
+      {
+         MCTF_ASSERT(pgmoneta_exists(newer_info), cleanup, "successful retry removed the newer backup");
+      }
+      stop_echo_server();
+   }
+
+cleanup:
+   stop_echo_server();
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   if (created)
+   {
+      pgmoneta_delete_directory(base);
+   }
+   if (initialized)
+   {
+      pgmoneta_test_teardown();
+   }
+   shmem = saved_shmem;
+   free(config);
+   MCTF_FINISH();
+}
 
 MCTF_TEST(test_prometheus_client_destinations)
 {
@@ -99,7 +236,7 @@ MCTF_TEST(test_prometheus_client_destinations)
       memset(config->host, 0, sizeof(config->host));
       snprintf(config->host, sizeof(config->host), "%s", hosts[i]);
       memcpy(original_host, config->host, sizeof(original_host));
-      MCTF_ASSERT(!start_echo_server(0, response, strlen(response), NULL, 0, destinations[i]), cleanup, "failed to start metrics fixture");
+      MCTF_ASSERT(!start_echo_server(0, response, strlen(response), NULL, 0, destinations[i], NULL), cleanup, "failed to start metrics fixture");
       server_started = true;
       port = test_server->port;
       config->metrics = port;
@@ -1164,7 +1301,12 @@ echo_server_thread(void* arg)
             }
             if (server->running)
             {
-               if (server->segments != NULL && server->num_segments > 0)
+               if (server->post_response != NULL && strncmp(buffer, "POST ", 5) == 0)
+               {
+                  atomic_fetch_add(&server->post_requests, 1);
+                  echo_send_all(client_fd, server->post_response, strlen(server->post_response));
+               }
+               else if (server->segments != NULL && server->num_segments > 0)
                {
                   for (size_t i = 0; i < server->num_segments; i++)
                   {
@@ -1191,7 +1333,7 @@ echo_server_thread(void* arg)
 
 static int
 start_echo_server(int port, char* response, size_t response_len,
-                  const char* const* segments, size_t num_segments, const char* expected_host)
+                  const char* const* segments, size_t num_segments, const char* expected_host, const char* post_response)
 {
    if (test_server != NULL)
    {
@@ -1207,6 +1349,8 @@ start_echo_server(int port, char* response, size_t response_len,
    test_server->port = port;
    atomic_init(&test_server->running, false);
    test_server->expected_host = expected_host;
+   test_server->post_response = post_response;
+   atomic_init(&test_server->post_requests, 0);
    test_server->segments = segments;
    test_server->num_segments = num_segments;
    if (response == NULL && segments == NULL)
@@ -1311,19 +1455,19 @@ setup_echo_server(char* response)
 {
    pgmoneta_test_setup();
    size_t len = response != NULL ? strlen(response) : 0;
-   start_echo_server(9999, response, len, NULL, 0, NULL);
+   start_echo_server(9999, response, len, NULL, 0, NULL, NULL);
 }
 static void
 setup_echo_server_binary(char* response, size_t response_len)
 {
    pgmoneta_test_setup();
-   start_echo_server(9999, response, response_len, NULL, 0, NULL);
+   start_echo_server(9999, response, response_len, NULL, 0, NULL, NULL);
 }
 static void
 setup_echo_server_segmented(const char* const* segments, size_t num_segments)
 {
    pgmoneta_test_setup();
-   start_echo_server(9999, NULL, 0, segments, num_segments, NULL);
+   start_echo_server(9999, NULL, 0, segments, num_segments, NULL, NULL);
 }
 
 static void

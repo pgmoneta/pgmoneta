@@ -1146,21 +1146,6 @@ MCTF_TEST_NEGATIVE(test_link_workflow_cleanup_and_error_propagation)
       wf = NULL;
       pgmoneta_art_destroy(nodes);
       nodes = NULL;
-
-      /* Remote-only backups have local data/ removed and must delete without failing relink */
-      MCTF_ASSERT_INT_EQ(chmod(b2_dir, 0755), 0, cleanup, "chmod 0755 on b2_dir failed");
-      pgmoneta_delete_directory(b1_data);
-      pgmoneta_delete_directory(b2_data);
-      config->storage_engine = STORAGE_ENGINE_S3;
-      MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "Failed to create remote delete nodes ART");
-      pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32);
-      pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)"20260101000000", ValueString);
-      wf = pgmoneta_create_delete_backup();
-      MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "Failed to create remote delete workflow");
-      MCTF_ASSERT_INT_EQ(wf->execute(wf->name(), nodes), 0, cleanup,
-                         "delete workflow must succeed for remote-only backup without local data/");
-      MCTF_ASSERT(!pgmoneta_exists(b1_dir), cleanup,
-                  "delete workflow must remove remote-only local metadata directory");
    }
 
 cleanup:

@@ -281,127 +281,52 @@ delete_backup(int server, int index, struct backup* backup __attribute__((unused
 
    d = pgmoneta_get_server_backup_identifier(server, backups[index]->label);
 
-   number_of_workers = pgmoneta_get_number_of_workers(server);
-   if (number_of_workers > 0)
+   if (pgmoneta_is_backup_struct_valid(server, backups[index]) && next_index != -1)
    {
-      if (pgmoneta_workers_initialize(number_of_workers, &workers))
+      number_of_workers = pgmoneta_get_number_of_workers(server);
+      if (number_of_workers > 0 && pgmoneta_workers_initialize(number_of_workers, &workers))
       {
          pgmoneta_log_warn("Delete: failed to initialize %d workers, running sequentially", number_of_workers);
          workers = NULL;
       }
+
+      from = pgmoneta_get_server_backup_identifier_data(server, backups[index]->label);
+      to = pgmoneta_get_server_backup_identifier_data(server, backups[next_index]->label);
+      if (relink_and_wait(from, to, &workers, nodes))
+      {
+         goto error;
+      }
+      relink_newer_backups(server, backups, number_of_backups, index, next_index);
    }
 
-   if (pgmoneta_is_backup_struct_valid(server, backups[index]))
+   if ((config->storage_engine & (STORAGE_ENGINE_S3 | STORAGE_ENGINE_AZURE | STORAGE_ENGINE_GCS)) &&
+       pgmoneta_storage_remote_cleanup(server, backups[index]->label))
    {
-      if (prev_index != -1 && next_index != -1)
-      {
-         /* In-between valid backup */
-         from = pgmoneta_get_server_backup_identifier_data(server, backups[index]->label);
-         to = pgmoneta_get_server_backup_identifier_data(server, backups[next_index]->label);
-
-         if (relink_and_wait(from, to, &workers, nodes))
-         {
-            goto error;
-         }
-
-         /* newer backups may link into the deleted backup directly */
-         relink_newer_backups(server, backups, number_of_backups, index, next_index);
-
-         /* Delete from */
-         pgmoneta_delete_directory(d);
-         free(d);
-         d = NULL;
-
-         /* Recalculate to */
-         d = pgmoneta_get_server_backup(server);
-         backup_dir = pgmoneta_append(backup_dir, d);
-         backup_dir = pgmoneta_append(backup_dir, backups[next_index]->label);
-         size = pgmoneta_directory_size(backup_dir);
-
-         if (pgmoneta_load_info(d, backups[next_index]->label, &temp_backup))
-         {
-            pgmoneta_log_error("Unable to get backup for directory %s", d);
-            goto error;
-         }
-         temp_backup->backup_size = size;
-         if (pgmoneta_save_info(d, temp_backup))
-         {
-            pgmoneta_log_error("Unable to save backup info for directory %s", d);
-            goto error;
-         }
-
-         free(temp_backup);
-         free(backup_dir);
-         free(from);
-         free(to);
-         temp_backup = NULL;
-         backup_dir = NULL;
-         from = NULL;
-         to = NULL;
-      }
-      else if (prev_index != -1)
-      {
-         /* Latest valid backup */
-         pgmoneta_delete_directory(d);
-      }
-      else if (next_index != -1)
-      {
-         /* Oldest valid backup */
-         from = pgmoneta_get_server_backup_identifier_data(
-            server, backups[index]->label);
-         to = pgmoneta_get_server_backup_identifier_data(
-            server, backups[next_index]->label);
-
-         if (relink_and_wait(from, to, &workers, nodes))
-         {
-            goto error;
-         }
-
-         /* newer backups may link into the deleted backup directly */
-         relink_newer_backups(server, backups, number_of_backups, index, next_index);
-
-         /* Delete from */
-         pgmoneta_delete_directory(d);
-         free(d);
-         d = NULL;
-
-         /* Recalculate to */
-         d = pgmoneta_get_server_backup(
-            server);
-         backup_dir = pgmoneta_append(backup_dir, d);
-         backup_dir = pgmoneta_append(backup_dir, backups[next_index]->label);
-         size = pgmoneta_directory_size(backup_dir);
-         if (pgmoneta_load_info(d, backups[next_index]->label, &temp_backup))
-         {
-            pgmoneta_log_error("Unable to get backup for directory %s", d);
-            goto error;
-         }
-         temp_backup->backup_size = size;
-         if (pgmoneta_save_info(d, temp_backup))
-         {
-            pgmoneta_log_error("Unable to save backup info for directory %s", d);
-            goto error;
-         }
-
-         free(temp_backup);
-         free(backup_dir);
-         free(from);
-         free(to);
-         temp_backup = NULL;
-         backup_dir = NULL;
-         from = NULL;
-         to = NULL;
-      }
-      else
-      {
-         /* Only valid backup */
-         pgmoneta_delete_directory(d);
-      }
+      goto error;
    }
-   else
+   if (pgmoneta_delete_directory(d))
    {
-      /* Just delete */
-      pgmoneta_delete_directory(d);
+      goto error;
+   }
+
+   if (to != NULL)
+   {
+      free(d);
+      d = pgmoneta_get_server_backup(server);
+      backup_dir = pgmoneta_append(backup_dir, d);
+      backup_dir = pgmoneta_append(backup_dir, backups[next_index]->label);
+      size = pgmoneta_directory_size(backup_dir);
+      if (pgmoneta_load_info(d, backups[next_index]->label, &temp_backup))
+      {
+         pgmoneta_log_error("Unable to get backup for directory %s", d);
+         goto error;
+      }
+      temp_backup->backup_size = size;
+      if (pgmoneta_save_info(d, temp_backup))
+      {
+         pgmoneta_log_error("Unable to save backup info for directory %s", d);
+         goto error;
+      }
    }
 
    free(temp_backup);
