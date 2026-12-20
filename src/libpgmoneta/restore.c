@@ -28,6 +28,8 @@
 
 /* pgmoneta */
 #include <pgmoneta.h>
+#include <aes.h>
+#include <compression.h>
 #include <extraction.h>
 #include <files.h>
 #include <job.h>
@@ -41,8 +43,13 @@
 #include <utils.h>
 #include <value.h>
 #include <verify.h>
-#include <workers.h>
+#include <wal.h>
+#include <walfile.h>
 #include <walfile/pg_control.h>
+#include <walfile/rm_xact.h>
+#include <walfile/rm_xlog.h>
+#include <walfile/rmgr.h>
+#include <workers.h>
 #include <workflow.h>
 
 /* system */
@@ -276,6 +283,19 @@ construct_backup_label_chain(int server, char* newest_label, char* oldest_label,
 static int
 file_base_name(char* file, char** basename);
 
+static bool
+is_target_record(struct decoded_xlog_record* record, int version, uint32_t xid, const char* name);
+
+static int
+compare_wal_segments(const void* a, const void* b);
+
+static uint64_t
+find_target_in_wal_segment(int server, const char* directory, const char* file, const char* tmp,
+                           uint32_t xid, const char* name);
+
+static uint64_t
+find_target_lsn(int server, const char* xid, const char* name, const char* timeline);
+
 static int copy_tablespaces_restore(int server, char* from, char* to,
                                     char* base, char* id,
                                     struct backup* backup,
@@ -434,6 +454,8 @@ pgmoneta_restore(SSL* ssl, int client_fd, int server, uint8_t compression, uint8
    char label[MISC_LENGTH];
    char* target_identifier = NULL;
    char* timeline_value = NULL;
+   char xid_value[256] = {0};
+   char name_value[256] = {0};
    struct backup* backup = NULL;
    struct art* nodes = NULL;
    struct json* req = NULL;
@@ -591,10 +613,12 @@ pgmoneta_restore(SSL* ssl, int client_fd, int server, uint8_t compression, uint8
          }
          else if (pgmoneta_compare_string(&key[0], "name"))
          {
+            memcpy(&name_value[0], &value[0], sizeof(name_value));
             target_count++;
          }
          else if (pgmoneta_compare_string(&key[0], "xid"))
          {
+            memcpy(&xid_value[0], &value[0], sizeof(xid_value));
             target_count++;
          }
          else if (pgmoneta_compare_string(&key[0], "timeline"))
@@ -619,15 +643,36 @@ pgmoneta_restore(SSL* ssl, int client_fd, int server, uint8_t compression, uint8
          target_identifier = pgmoneta_append(target_identifier, "target-tli:");
          target_identifier = pgmoneta_append(target_identifier, timeline_value);
       }
-      free(timeline_value);
-      timeline_value = NULL;
-
       if (target_count > 1)
       {
          ec = MANAGEMENT_ERROR_RESTORE_NOBACKUP;
          pgmoneta_log_error("Restore: Multiple recovery target options specified. Only one primary target (lsn, time, name, xid, current) is allowed.");
          goto error;
       }
+
+      /* xid= and name= don't say where they are in the WAL, so look them up to
+       * pick a backup that ended before the target */
+      if (target_count == 1 && !explicit_label && strcmp(identifier, "oldest") != 0 &&
+          (strlen(xid_value) > 0 || strlen(name_value) > 0))
+      {
+         uint64_t lsn = find_target_lsn(server,
+                                        strlen(xid_value) > 0 ? xid_value : NULL,
+                                        strlen(name_value) > 0 ? name_value : NULL,
+                                        timeline_value);
+
+         if (lsn != 0)
+         {
+            target_identifier = pgmoneta_format_and_append(target_identifier, "target-lsn:%X/%X",
+                                                           (uint32_t)(lsn >> 32), (uint32_t)lsn);
+         }
+         else
+         {
+            pgmoneta_log_warn("Restore: The recovery target wasn't found in the WAL archive of %s, using the %s backup",
+                              config->common.servers[server].name, identifier);
+         }
+      }
+      free(timeline_value);
+      timeline_value = NULL;
 
       if (explicit_label)
       {
@@ -3808,4 +3853,392 @@ error:
    free(to_tblspc);
 
    return 1;
+}
+
+/**
+ * Is this the record at which PostgreSQL stops for the xid or restore point.
+ * As PostgreSQL, a xid only matches the commit or abort record of that xid;
+ * the subtransactions listed in a commit record don't count.
+ */
+static bool
+is_target_record(struct decoded_xlog_record* record, int version, uint32_t xid, const char* name)
+{
+   uint8_t info = record->header.xl_info & XLOG_XACT_OPMASK;
+   transaction_id twophase_xid = 0;
+
+   if (name != NULL)
+   {
+      struct xl_restore_point rp;
+
+      if (record->header.xl_rmid != RM_XLOG_ID ||
+          (record->header.xl_info & ~XLR_INFO_MASK) != XLOG_RESTORE_POINT ||
+          record->main_data == NULL)
+      {
+         return false;
+      }
+
+      memset(&rp, 0, sizeof(rp));
+      memcpy(&rp, record->main_data, MIN(record->main_data_len, sizeof(rp)));
+      rp.rp_name[MAXFNAMELEN - 1] = '\0';
+
+      return !strcmp(rp.rp_name, name);
+   }
+
+   if (record->header.xl_rmid != RM_XACT_ID)
+   {
+      return false;
+   }
+
+   if (info == XLOG_XACT_COMMIT || info == XLOG_XACT_ABORT)
+   {
+      return record->header.xl_xid == xid;
+   }
+
+   if (info == XLOG_XACT_COMMIT_PREPARED)
+   {
+      if (version >= 15)
+      {
+         struct xl_xact_parsed_commit_v15 parsed;
+
+         pgmoneta_wal_parse_commit_record_ge15(record->header.xl_info, (struct xl_xact_commit*)record->main_data, &parsed);
+         twophase_xid = parsed.twophase_xid;
+         free(parsed.twophase_gid);
+      }
+      else
+      {
+         struct xl_xact_parsed_commit_v14 parsed;
+
+         pgmoneta_wal_parse_commit_record_l15(record->header.xl_info, (struct xl_xact_commit*)record->main_data, &parsed);
+         twophase_xid = parsed.twophase_xid;
+         free(parsed.twophase_gid);
+      }
+   }
+   else if (info == XLOG_XACT_ABORT_PREPARED)
+   {
+      if (version >= 15)
+      {
+         struct xl_xact_parsed_abort_v15 parsed;
+
+         pgmoneta_wal_parse_abort_record_ge15(record->header.xl_info, (struct xl_xact_abort*)record->main_data, &parsed);
+         twophase_xid = parsed.twophase_xid;
+         free(parsed.twophase_gid);
+      }
+      else
+      {
+         struct xl_xact_parsed_abort_v14 parsed;
+
+         pgmoneta_wal_parse_abort_record_l15(record->header.xl_info, (struct xl_xact_abort*)record->main_data, &parsed);
+         twophase_xid = parsed.twophase_xid;
+         free(parsed.twophase_gid);
+      }
+   }
+   else
+   {
+      return false;
+   }
+
+   return twophase_xid == xid;
+}
+
+/**
+ * Order WAL file names by segment, then timeline, with a .partial file before
+ * the complete one
+ */
+static int
+compare_wal_segments(const void* a, const void* b)
+{
+   char* x = *(char**)a;
+   char* y = *(char**)b;
+   int result = strncmp(x + 8, y + 8, 16);
+
+   if (result == 0)
+   {
+      result = strncmp(x, y, 8);
+   }
+
+   if (result == 0)
+   {
+      result = (int)pgmoneta_ends_with(y, ".partial") - (int)pgmoneta_ends_with(x, ".partial");
+   }
+
+   return result;
+}
+
+/**
+ * The LSN of the last target record in a WAL segment, or 0
+ */
+static uint64_t
+find_target_in_wal_segment(int server, const char* directory, const char* file, const char* tmp,
+                           uint32_t xid, const char* name)
+{
+   struct main_configuration* config = (struct main_configuration*)shmem;
+   char* from = NULL;
+   char* to = NULL;
+   struct walfile* wf = NULL;
+   struct deque_iterator* it = NULL;
+   uint64_t lsn = 0;
+   bool extracted = false;
+
+   from = pgmoneta_format_and_append(from, "%s%s", directory, file);
+
+   if (pgmoneta_is_encrypted((char*)file) || pgmoneta_is_compressed((char*)file))
+   {
+      to = pgmoneta_format_and_append(to, "%s/%s", tmp, file);
+      if (pgmoneta_extract_file(from, 0, true, NULL, &to))
+      {
+         pgmoneta_log_warn("Restore: Could not extract %s", from);
+         goto done;
+      }
+      extracted = true;
+   }
+
+   if (pgmoneta_ends_with((char*)file, ".partial"))
+   {
+      /* A segment that was just created has no page header yet */
+      FILE* f = fopen(extracted ? to : from, "r");
+      int magic = f != NULL ? fgetc(f) : EOF;
+
+      if (f != NULL)
+      {
+         fclose(f);
+      }
+
+      if (magic == EOF || magic == 0)
+      {
+         goto done;
+      }
+   }
+
+   if (pgmoneta_read_walfile(server, extracted ? to : from, &wf))
+   {
+      pgmoneta_log_warn("Restore: Could not read %s", from);
+      goto done;
+   }
+
+   if (pgmoneta_deque_iterator_create(wf->records, &it))
+   {
+      goto done;
+   }
+
+   while (pgmoneta_deque_iterator_next(it))
+   {
+      struct decoded_xlog_record* record = (struct decoded_xlog_record*)it->value->data;
+
+      if (!record->partial && is_target_record(record, config->common.servers[server].version, xid, name))
+      {
+         lsn = record->lsn;
+      }
+   }
+
+done:
+
+   pgmoneta_deque_iterator_destroy(it);
+   pgmoneta_destroy_walfile(wf);
+
+   if (extracted)
+   {
+      pgmoneta_delete_file(to, NULL);
+   }
+
+   free(from);
+   free(to);
+
+   return lsn;
+}
+
+/**
+ * Find the commit or abort record of a xid, or a restore point, in the WAL
+ * archive. The WAL is read from the newest backup backwards, so a recent target
+ * is found without reading the whole archive.
+ *
+ * @return The LSN of the record, or 0 if it wasn't found
+ */
+static uint64_t
+find_target_lsn(int server, const char* xid, const char* name, const char* timeline)
+{
+   char* wal_dir = NULL;
+   char* backup_dir = NULL;
+   char tmp[MAX_PATH];
+   bool tmp_created = false;
+   struct deque* files = NULL;
+   struct deque_iterator* it = NULL;
+   char** segments = NULL;
+   int number_of_segments = 0;
+   int number_of_backups = 0;
+   struct backup** backups = NULL;
+   struct timeline_history* history = NULL;
+   uint32_t tli = 0;
+   uint32_t target_xid = 0;
+   uint64_t wal_size = 0;
+   uint64_t lsn = 0;
+   int scanned = 0;
+   struct main_configuration* config = (struct main_configuration*)shmem;
+
+   wal_size = config->common.servers[server].wal_size;
+   if (wal_size == 0)
+   {
+      goto done;
+   }
+
+   if (xid != NULL)
+   {
+      /* PostgreSQL accepts a 64 bit xid, and drops the epoch */
+      target_xid = (uint32_t)strtoull(xid, NULL, 0);
+      if (target_xid == 0)
+      {
+         goto done;
+      }
+   }
+
+   wal_dir = pgmoneta_get_server_wal(server);
+   backup_dir = pgmoneta_get_server_backup(server);
+
+   if (pgmoneta_load_infos(backup_dir, &number_of_backups, &backups) ||
+       pgmoneta_get_wal_files(wal_dir, &files))
+   {
+      goto done;
+   }
+
+   pgmoneta_sort_backups(backups, number_of_backups, true);
+
+   if (timeline != NULL && !strcmp(timeline, "current"))
+   {
+      tli = number_of_backups > 0 ? backups[0]->start_timeline : 0;
+   }
+   else if (timeline != NULL)
+   {
+      tli = (uint32_t)strtoul(timeline, NULL, 10);
+   }
+
+   segments = (char**)calloc(pgmoneta_deque_size(files) + 1, sizeof(char*));
+   if (segments == NULL || pgmoneta_deque_iterator_create(files, &it))
+   {
+      goto done;
+   }
+
+   while (pgmoneta_deque_iterator_next(it))
+   {
+      char* file = (char*)it->value->data;
+
+      segments[number_of_segments++] = file;
+
+      /* "latest", the default, is the newest timeline in the archive */
+      if (timeline == NULL || !strcmp(timeline, "latest"))
+      {
+         char hex[9] = {0};
+
+         memcpy(hex, file, 8);
+         tli = MAX(tli, (uint32_t)strtoul(hex, NULL, 16));
+      }
+   }
+
+   if (tli == 0 || pgmoneta_get_timeline_history(server, tli, &history))
+   {
+      goto done;
+   }
+
+   /* Keep one file per segment: the one recovery would read on this timeline */
+   qsort(segments, number_of_segments, sizeof(char*), compare_wal_segments);
+
+   int kept = 0;
+   for (int i = 0; i < number_of_segments; i++)
+   {
+      char hex[9] = {0};
+      uint32_t file_tli = 0;
+      bool wanted = false;
+
+      memcpy(hex, segments[i], 8);
+      file_tli = (uint32_t)strtoul(hex, NULL, 16);
+      wanted = file_tli == tli;
+
+      for (struct timeline_history* h = history; !wanted && h != NULL; h = h->next)
+      {
+         uint64_t segno = (((uint64_t)h->switchpos_hi << 32) | h->switchpos_lo) / wal_size;
+         uint64_t per_id = UINT64_C(0x100000000) / wal_size;
+         char last[17];
+
+         pgmoneta_snprintf(last, sizeof(last), "%08X%08X", (uint32_t)(segno / per_id), (uint32_t)(segno % per_id));
+         wanted = file_tli == h->parent_tli && strncmp(segments[i] + 8, last, 16) <= 0;
+      }
+
+      if (!wanted)
+      {
+         continue;
+      }
+
+      if (kept > 0 && !strncmp(segments[kept - 1] + 8, segments[i] + 8, 16))
+      {
+         segments[kept - 1] = segments[i];
+      }
+      else
+      {
+         segments[kept++] = segments[i];
+      }
+   }
+   number_of_segments = kept;
+
+   pgmoneta_snprintf(tmp, sizeof(tmp), "%s/pgmoneta-restore-wal-XXXXXX", pgmoneta_get_tmpdir());
+   if (mkdtemp(tmp) == NULL)
+   {
+      pgmoneta_log_warn("Restore: Could not create a temporary directory: %s", strerror(errno));
+      goto done;
+   }
+   tmp_created = true;
+
+   /* One range per backup, from its first segment up to the range already read */
+   scanned = number_of_segments;
+   for (int i = 0; lsn == 0 && i < number_of_backups; i++)
+   {
+      int first = 0;
+
+      if (backups[i]->valid != VALID_TRUE || strlen(backups[i]->wal) != 24)
+      {
+         continue;
+      }
+
+      while (first < number_of_segments && strncmp(segments[first] + 8, backups[i]->wal + 8, 16) < 0)
+      {
+         first++;
+      }
+
+      if (first >= scanned)
+      {
+         continue;
+      }
+
+      /* Includes the first segment of the previous range, for a record that
+       * continues into it */
+      for (int j = first; j < number_of_segments && j <= scanned; j++)
+      {
+         uint64_t found = find_target_in_wal_segment(server, wal_dir, segments[j], tmp, target_xid, name);
+
+         if (found != 0)
+         {
+            lsn = found;
+         }
+      }
+
+      scanned = first;
+   }
+
+done:
+
+   if (tmp_created)
+   {
+      pgmoneta_delete_directory(tmp);
+   }
+
+   for (int i = 0; i < number_of_backups; i++)
+   {
+      free(backups[i]);
+   }
+   free(backups);
+   free(segments);
+   pgmoneta_deque_iterator_destroy(it);
+   pgmoneta_deque_destroy(files);
+   pgmoneta_free_timeline_history(history);
+   free(wal_dir);
+   free(backup_dir);
+
+   return lsn;
 }
