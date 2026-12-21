@@ -1633,6 +1633,14 @@ migrate_pgbackrest_backup(struct art* manifests, struct pgbackrest_backup_info* 
       goto error;
    }
 
+   if (pgmoneta_csv_writer_destroy(writer))
+   {
+      writer = NULL;
+      pgmoneta_log_error("Could not write %s", manifest_path);
+      goto error;
+   }
+   writer = NULL;
+
    if (add_pg_manifest_info(manifest, pg_manifest))
    {
       pgmoneta_log_error("Failed to add manifest info to pg manifest");
@@ -1700,7 +1708,6 @@ migrate_pgbackrest_backup(struct art* manifests, struct pgbackrest_backup_info* 
    pgmoneta_art_iterator_destroy(dir_iter);
    pgbackrest_manifest_destroy(manifest);
    pgmoneta_json_destroy(pg_manifest);
-   pgmoneta_csv_writer_destroy(writer);
    free(manifest_path);
    free(backup);
    return 0;

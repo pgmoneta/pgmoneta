@@ -28,6 +28,7 @@
  */
 #include <pgmoneta.h>
 #include <csv.h>
+#include <fault_inject.h>
 #include <tscommon.h>
 #include <mctf.h>
 
@@ -87,6 +88,55 @@ cleanup:
    free(cols);
    pgmoneta_csv_writer_destroy(writer);
    pgmoneta_csv_reader_destroy(reader);
+   unlink(path);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_csv_write_error)
+{
+   char path[] = "/tmp/test_csv_err_XXXXXX";
+   char* row[] = {"hello", "world"};
+   struct csv_writer* writer = NULL;
+   struct rlimit orig;
+   struct rlimit lim;
+   void (*old_handler)(int) = SIG_ERR;
+   bool fault_active = false;
+   int fd = -1;
+   int write_ret;
+   int destroy_ret;
+
+   pgmoneta_test_setup();
+
+   fd = mkstemp(path);
+   MCTF_ASSERT(fd >= 0, cleanup, "mkstemp failed");
+   close(fd);
+
+   PGMONETA_FAULT_BEGIN(orig, old_handler);
+   fault_active = true;
+
+   MCTF_ASSERT(!pgmoneta_csv_writer_init(path, &writer), cleanup, "writer init failed");
+
+   lim = orig;
+   lim.rlim_cur = 0;
+   MCTF_ASSERT_INT_EQ(setrlimit(RLIMIT_FSIZE, &lim), 0, cleanup, "setrlimit failed");
+
+   write_ret = pgmoneta_csv_write(writer, 2, row);
+   destroy_ret = pgmoneta_csv_writer_destroy(writer);
+   writer = NULL;
+
+   PGMONETA_FAULT_END(orig, old_handler);
+   fault_active = false;
+
+   MCTF_ASSERT(write_ret != 0, cleanup, "write past RLIMIT_FSIZE should fail");
+   MCTF_ASSERT(destroy_ret != 0, cleanup, "writer destroy after failed write should fail");
+
+cleanup:
+   if (fault_active)
+   {
+      PGMONETA_FAULT_END(orig, old_handler);
+   }
+   pgmoneta_csv_writer_destroy(writer);
    unlink(path);
    pgmoneta_test_teardown();
    MCTF_FINISH();
