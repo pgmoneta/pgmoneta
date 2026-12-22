@@ -1731,7 +1731,11 @@ pgmoneta_json_write_file(char* path, struct json* obj)
    }
 
    free(str);
-   fclose(file);
+   if (fclose(file) != 0)
+   {
+      pgmoneta_log_error("Failed to close json file %s: %s", path, strerror(errno));
+      return 1;
+   }
    return 0;
 
 error:
