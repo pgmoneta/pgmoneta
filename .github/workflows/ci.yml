@@ -178,6 +178,39 @@ jobs:
             util-linux sudo which zstd \
             gdb strace iproute
 
+      # The documentation is only built by the gcc / Release entry. Its dependencies
+      # are detected by CMake, so they must be installed before the project is built
+      - name: Install Documentation Dependencies
+        if: matrix.compiler == 'gcc' && matrix.build_type == 'Release'
+        run: |
+          set -o pipefail
+          dnf -y install \
+            pandoc wget xz \
+            texlive-scheme-basic texlive-xetex texlive-collection-fontsrecommended \
+            'tex(adjustbox.sty)' 'tex(footnote.sty)' 'tex(mdframed.sty)' 'tex(titling.sty)' \
+            'tex(csquotes.sty)' 'tex(zref-abspage.sty)' 'tex(needspace.sty)' \
+            doxygen graphviz
+
+          # LaTeX packages not available as RPMs on EL-10
+          TEXMF=$(kpsewhich -var-value TEXMFLOCAL)
+          TL=https://ftp.math.utah.edu/pub/tex/historic/systems/texlive
+          mkdir -p "$TEXMF"
+          for p in babel-spanish fvextra footnotebackref footnotehyper hardwrap ly1 sourcecodepro selnolig; do
+            wget -q -O - $TL/2024/tlnet-final/archive/$p.tar.xz | tar -xJ -C "$TEXMF"
+          done
+          # pagecolor from TeX Live 2024 needs a newer LaTeX format than EL-10 has
+          wget -q -O - $TL/2023/tlnet-final/archive/pagecolor.tar.xz | tar -xJ -C "$TEXMF"
+          # sourcesans was added after TeX Live 2024
+          wget -q -O - https://mirrors.ctan.org/systems/texlive/tlnet/archive/sourcesans.tar.xz | tar -xJ -C "$TEXMF"
+          rm -rf "$TEXMF/tlpkg"
+          mktexlsr
+
+          # Eisvogel template
+          PANDOC_DATA_DIR=$(pandoc --version | sed -n 's/^\(Default \)\{0,1\}[Uu]ser data directory: \([^ ]*\).*/\2/p')
+          mkdir -p "$PANDOC_DATA_DIR/templates"
+          wget -q -O - https://github.com/Wandmalfarbe/pandoc-latex-template/releases/download/v3.5.1/Eisvogel-3.5.1.tar.gz | tar -xz -C /tmp
+          cp /tmp/Eisvogel-3.5.1/eisvogel.latex "$PANDOC_DATA_DIR/templates/"
+
       - name: Mark workspace as safe for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
@@ -213,8 +246,34 @@ jobs:
           else
             export CC=/usr/bin/clang
           fi
-          cmake -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DDOCS=FALSE ..
+          if [ "${{ matrix.compiler }}" = "gcc" ] && [ "${{ matrix.build_type }}" = "Release" ]; then
+            DOCS=TRUE
+          else
+            DOCS=FALSE
+          fi
+          cmake -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DDOCS=$DOCS ..
           make -j$(nproc)
+
+      # CMake silently skips the documentation if a dependency is missing
+      - name: Verify Documentation
+        if: matrix.compiler == 'gcc' && matrix.build_type == 'Release'
+        run: |
+          for f in pgmoneta-en.pdf pgmoneta-en.html pgmoneta-es.pdf pgmoneta-es.html html/index.html; do
+            test -s build/doc/$f || { echo "build/doc/$f was not generated"; exit 1; }
+          done
+
+      - name: Upload Documentation
+        if: matrix.compiler == 'gcc' && matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v5
+        with:
+          name: documentation
+          path: |
+            build/doc/pgmoneta-en.pdf
+            build/doc/pgmoneta-en.html
+            build/doc/pgmoneta-es.pdf
+            build/doc/pgmoneta-es.html
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Create test user
         run: |

@@ -498,7 +498,7 @@ struct common_configuration
    struct prometheus prometheus; /**< The Prometheus metrics */
 } __attribute__((aligned(64)));
 
-/** @struct muse configuration
+/** @struct muse_configuration
  * Defines the muse configuration to migrate the backup(s)
  */
 struct muse_configuration
