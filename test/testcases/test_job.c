@@ -28,6 +28,8 @@
 
 /* pgmoneta */
 #include <pgmoneta.h>
+#include <configuration.h>
+#include <fault_inject.h>
 #include <job.h>
 #include <json.h>
 #include <management.h>
@@ -107,5 +109,68 @@ cleanup:
    pgmoneta_json_destroy(response);
    pgmoneta_job_cleanup(PRIMARY_SERVER);
    pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_job_finish_preserves_result_on_write_failure)
+{
+   struct main_configuration* config = NULL;
+   struct json* payload = NULL;
+   struct json* published = NULL;
+   void* saved_shmem = shmem;
+   struct rlimit original;
+   void (*old_handler)(int) = SIG_ERR;
+   char directory[] = "/tmp/pgmoneta-job-write-XXXXXX";
+   char jobs[MAX_EXTRA_PATH];
+   char path[MAX_EXTRA_PATH];
+   bool created = false;
+
+   config = calloc(1, sizeof(*config));
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration allocation failed");
+   shmem = config;
+   MCTF_ASSERT_INT_EQ(pgmoneta_init_main_configuration(config), 0, cleanup, "configuration init failed");
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(directory), cleanup, "temporary directory creation failed");
+   created = true;
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", directory);
+   pgmoneta_snprintf(jobs, sizeof(jobs), "%s/%s", directory, JOBS_DIR);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(jobs), 0, cleanup, "jobs directory creation failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_job_init(0, WORKFLOW_TYPE_ARCHIVE), 0, cleanup, "job initialization failed");
+   pgmoneta_job_update_state(0, JOB_STATE_COMPLETED);
+   pgmoneta_snprintf(path, sizeof(path), "%s/%s/%s%s%s", directory, JOBS_DIR, JOB_FILE_PREFIX,
+                     config->common.servers[0].job.id, JOB_FILE_EXTENSION);
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&published), 0, cleanup, "existing result allocation failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_put(published, "Result", (uintptr_t)"previous", ValueString),
+                      0, cleanup, "existing result setup failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_write_file(path, published), 0, cleanup, "existing result write failed");
+   pgmoneta_json_destroy(published);
+   published = NULL;
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&payload), 0, cleanup, "job payload allocation failed");
+
+   PGMONETA_FAULT_BEGIN(original, old_handler);
+   MCTF_ASSERT(old_handler != SIG_ERR, cleanup, "failed to ignore SIGXFSZ");
+   struct rlimit capped = original;
+   capped.rlim_cur = 64;
+   MCTF_ASSERT_INT_EQ(setrlimit(RLIMIT_FSIZE, &capped), 0, cleanup, "failed to cap file size");
+   int result = pgmoneta_job_finish(0, payload);
+   PGMONETA_FAULT_END(original, old_handler);
+
+   MCTF_ASSERT_INT_EQ(result, -1, cleanup, "truncated job result was reported as successful");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_read_file(path, &published), 0, cleanup, "existing job result became unreadable");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get(published, "Result"), "previous", cleanup, "existing job result changed");
+
+cleanup:
+   if (old_handler != SIG_ERR)
+   {
+      PGMONETA_FAULT_END(original, old_handler);
+   }
+   pgmoneta_json_destroy(payload);
+   pgmoneta_json_destroy(published);
+   shmem = saved_shmem;
+   free(config);
+   if (created)
+   {
+      pgmoneta_delete_directory(directory);
+   }
    MCTF_FINISH();
 }
