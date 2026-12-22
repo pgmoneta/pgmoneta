@@ -215,6 +215,65 @@ same_content(char* path, char* expected)
    return strcmp(buffer, expected) == 0;
 }
 
+/* Marks a backup in backup.info the way pgBackRest does when it found pages with a bad checksum */
+static int
+flag_backup_error(char* backup_id)
+{
+   char path[MAX_PATH];
+   char key[MISC_LENGTH];
+   char info[4 * MAX_PATH];
+   char flagged[5 * MAX_PATH];
+   char* at = NULL;
+   size_t n = 0;
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/backup.info", muse_dir);
+   if ((f = fopen(path, "r")) == NULL)
+   {
+      return 1;
+   }
+   n = fread(info, 1, sizeof(info) - 1, f);
+   info[n] = '\0';
+   fclose(f);
+
+   pgmoneta_snprintf(key, sizeof(key), "%s={", backup_id);
+   if ((at = strstr(info, key)) == NULL)
+   {
+      return 1;
+   }
+   at += strlen(key);
+
+   pgmoneta_snprintf(flagged, sizeof(flagged), "%.*s\"backup-error\":true,%s", (int)(at - info), info, at);
+   return write_file(path, flagged);
+}
+
+/* The manifest of the full as pgBackRest writes it when base/5/16384 has bad pages */
+static int
+write_page_error_manifest(void)
+{
+   char path[MAX_PATH];
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/backup.manifest", muse_dir, MUSE_BACKUP_ID);
+   return write_file(path,
+                     "[backup:db]\n"
+                     "db-id=1\n"
+                     "db-system-id=" MUSE_SYSTEM_ID "\n"
+                     "db-version=\"17\"\n"
+                     "\n[backup:option]\n"
+                     "option-compress-type=\"none\"\n"
+                     "\n[target:file]\n"
+                     "pg_data/base/5/16384={\"checksum\":\"ca3e187181eff25b3c3ca4a13e268b954231b3b6\",\"checksum-page\":false,"
+                     "\"checksum-page-error\":[[0,2],5],\"size\":73728,\"timestamp\":1767225600}\n"
+                     "pg_data/base/5/16385={\"checksum\":\"2cbd5cf8fb22ef627eb539776c5ec7457bdb2890\",\"checksum-page\":true,"
+                     "\"size\":8192,\"timestamp\":1767225600}\n"
+                     "pg_data/global/pg_control={\"checksum\":\"3530a26a39243f8bb19a96cffd4b17da19e84793\",\"size\":8192,\"timestamp\":1767225600}\n"
+                     "\n[target:path]\n"
+                     "pg_data={}\n"
+                     "pg_data/base={}\n"
+                     "pg_data/base/5={}\n"
+                     "pg_data/global={}\n");
+}
+
 MCTF_TEST(test_muse_failed_migration_keeps_existing_data)
 {
    char conf[MAX_PATH];
@@ -458,6 +517,62 @@ MCTF_TEST(test_muse_already_migrated_writes_nothing)
    MCTF_ASSERT(output != NULL && strstr(output, "already migrated") != NULL, cleanup, "pgmoneta-muse didn't say the backup is already migrated");
    pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/wal", muse_dir);
    MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "pgmoneta-muse wrote into the target");
+
+cleanup:
+   free(output);
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_refuses_backup_with_page_errors)
+{
+   char conf[MAX_PATH];
+   char path[MAX_PATH];
+   char* output = NULL;
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), true), cleanup, "could not prepare the migration");
+   MCTF_ASSERT(!flag_backup_error(MUSE_BACKUP_ID) && !write_page_error_manifest(), cleanup, "could not give the full bad pages");
+
+   MCTF_ASSERT(!run_muse_with(conf, "-d -b " MUSE_INCR_ID, &exit_code, &output), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code != 0, cleanup, "the dry run passed for a chain with bad pages");
+   MCTF_ASSERT(output != NULL && strstr(output, MUSE_BACKUP_ID ": base/5/16384 has pages with a bad checksum") != NULL, cleanup, "the file with bad pages isn't named");
+   MCTF_ASSERT(strstr(output, "16385") == NULL && strstr(output, "pg_control") == NULL, cleanup, "a file without bad pages is named");
+   free(output);
+   output = NULL;
+
+   MCTF_ASSERT(!run_muse_with(conf, "-b " MUSE_INCR_ID, &exit_code, &output), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code != 0, cleanup, "a chain with bad pages was migrated");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary", muse_dir);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "the refused migration wrote into the target");
+
+cleanup:
+   free(output);
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_ignores_page_errors_of_other_backups)
+{
+   char conf[MAX_PATH];
+   char* output = NULL;
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), true), cleanup, "could not prepare the migration");
+   MCTF_ASSERT(!flag_backup_error(MUSE_INCR_ID), cleanup, "could not give the incremental bad pages");
+
+   MCTF_ASSERT(!run_muse_with(conf, "-d -b " MUSE_BACKUP_ID, &exit_code, &output), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code == 0, cleanup, "bad pages in a later backup stop the migration of the full");
+   MCTF_ASSERT(output != NULL && strstr(output, MUSE_BACKUP_ID ": would be migrated as") != NULL, cleanup, "the full isn't migrated");
 
 cleanup:
    free(output);

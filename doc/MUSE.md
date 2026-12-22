@@ -12,6 +12,7 @@ pgmoneta-muse currently supports migrating file level incremental backups and fu
 - Multipe backup chains
 - zstd and lz4 compressed backups
 - Tablespaces
+- Backups in which pgBackRest found pages with a bad checksum (`pgbackrest info` lists their files under `error list`). pgmoneta-muse refuses them, also in a dry run, and names the files
 
 ### Limits
 - PgBackRest manages backups at stanza level, while pgmoneta is at server level. As a result, backups under one stanza will be migrated under one designated server.
