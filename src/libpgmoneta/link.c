@@ -36,6 +36,7 @@
 
 /* system */
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,8 @@
 
 static void do_link(struct worker_common* wc);
 static void do_relink(struct worker_common* wc);
+static int relink_file(struct worker_input* wi);
+static void remove_stale_tmp(char* tmp);
 static int repoint(char* deleted, char* next, char* dir);
 static void do_comparefiles(struct worker_common* wc);
 static char* trim_suffix(char* str);
@@ -280,7 +283,18 @@ pgmoneta_relink(char* from, char* to, struct workers* workers)
                   goto error;
                }
 
-               if (link_dispatch_task(workers, do_relink, wi, &stop))
+               if (workers == NULL)
+               {
+                  /* without workers nothing records a failure, so check it here */
+                  int ret = relink_file(wi);
+
+                  free(wi);
+                  if (ret)
+                  {
+                     goto error;
+                  }
+               }
+               else if (link_dispatch_task(workers, do_relink, wi, &stop))
                {
                   goto error;
                }
@@ -337,7 +351,31 @@ static void
 do_relink(struct worker_common* wc)
 {
    struct worker_input* wi = (struct worker_input*)wc;
+
+   if (relink_file(wi))
+   {
+      pgmoneta_record_failure(wi->common.workers != NULL ? wi->common.workers->outcome : NULL, "Relink failed: %s", wi->to);
+   }
+
+   free(wi);
+}
+
+/* a .tmp left by an earlier crash would make the link fail, and the copy
+ * would write through it if it is a link */
+static void
+remove_stale_tmp(char* tmp)
+{
+   if (unlink(tmp) != 0)
+   {
+      errno = 0;
+   }
+}
+
+static int
+relink_file(struct worker_input* wi)
+{
    char* link = NULL;
+   char* tmp = NULL;
 
 #ifdef DEBUG
    if (!pgmoneta_exists(wi->from))
@@ -362,15 +400,29 @@ do_relink(struct worker_common* wc)
          pgmoneta_log_trace("FILETRACKER | Del  | %s |", wi->to);
          pgmoneta_log_trace("FILETRACKER | Copy | %s | %s |", wi->from, wi->to);
 #endif
-         if (pgmoneta_exists(wi->to))
+         /* copy next to the link and rename it over the link, so the link stays
+          * if the copy fails, and a failure is seen before the backup is deleted */
+         tmp = pgmoneta_append(tmp, wi->to);
+         tmp = pgmoneta_append(tmp, ".tmp");
+         if (tmp == NULL)
          {
-            pgmoneta_delete_file(wi->to, NULL);
+            goto error;
          }
-         else
+         remove_stale_tmp(tmp);
+
+         if (pgmoneta_copy_file(wi->from, tmp, NULL))
          {
-            pgmoneta_log_debug("%s doesn't exists", wi->to);
+            pgmoneta_log_error("Relink: could not copy %s to %s", wi->from, tmp);
+            pgmoneta_delete_file(tmp, NULL);
+            goto error;
          }
-         pgmoneta_copy_file(wi->from, wi->to, wi->common.workers);
+
+         if (pgmoneta_move_file(tmp, wi->to))
+         {
+            pgmoneta_log_error("Relink: could not replace %s", wi->to);
+            pgmoneta_delete_file(tmp, NULL);
+            goto error;
+         }
       }
       else
       {
@@ -378,20 +430,25 @@ do_relink(struct worker_common* wc)
 
          if (link != NULL)
          {
-            if (pgmoneta_exists(wi->to))
+            /* same as above: the new link replaces the old one only once it exists */
+            tmp = pgmoneta_append(tmp, wi->to);
+            tmp = pgmoneta_append(tmp, ".tmp");
+            if (tmp == NULL)
             {
-               pgmoneta_delete_file(wi->to, NULL);
+               goto error;
             }
-            else
+            remove_stale_tmp(tmp);
+
+            if (pgmoneta_symlink_file(tmp, link) || pgmoneta_move_file(tmp, wi->to))
             {
-               pgmoneta_log_debug("%s doesn't exists", wi->to);
+               pgmoneta_log_error("Relink: could not link %s to %s", wi->to, link);
+               pgmoneta_delete_file(tmp, NULL);
+               goto error;
             }
-            pgmoneta_symlink_file(wi->to, link);
 #ifdef DEBUG
             pgmoneta_log_trace("FILETRACKER | Lnk | %s | %s |", wi->to, pgmoneta_is_symlink_valid(wi->to) ? "Yes " : "No  ");
             pgmoneta_log_trace("FILETRACKER | Lnk | %s | %s |", link, pgmoneta_is_symlink_valid(link) ? "Yes " : "No  ");
 #endif
-            free(link);
          }
          else
          {
@@ -404,7 +461,14 @@ do_relink(struct worker_common* wc)
       pgmoneta_log_debug("do_relink: %s -> %s", wi->from, wi->to);
    }
 
-   free(wi);
+   free(link);
+   free(tmp);
+   return 0;
+
+error:
+   free(link);
+   free(tmp);
+   return 1;
 }
 
 int
