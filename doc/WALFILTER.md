@@ -15,7 +15,14 @@ The tool supports two types of filtering:
    - All records associated with these XIDs will be filtered out
 
 2. **Operation-based filtering**: Filter out specific database operations
-   - `DELETE`: Removes all DELETE operations and their associated transactions from the WAL stream
+   - `DELETE`: Removes all DELETE operations and their associated transactions from the WAL stream (cross-partition updates, speculative-insert aborts, and system catalogs with `relNumber < 16384` are ignored)
+
+### Limitations
+
+The `DELETE` operation rule inspects standalone WAL records without catalog metadata, so two non-user `Heap/DELETE` cases cannot be distinguished from user `DELETE`s and will still cause the containing transaction to be filtered out:
+
+- **TOAST table deletes** (e.g. updating a TOASTed column)
+- **System catalogs rewritten by `VACUUM FULL` or `CLUSTER`**, because PostgreSQL assigns a new `relfilenode` (`relNumber >= 16384`) while WAL carries `RelFileLocator.relNumber` rather than `pg_class.oid`
 
 ## Configuration
 

@@ -35,6 +35,9 @@
 #include <tswalinfo.h>
 #include <tswalutils.h>
 #include <walfile.h>
+#include <walfile/pg_control.h>
+#include <walfile/rm_heap.h>
+#include <walfile/rmgr.h>
 #include <utils.h>
 
 #include <stdio.h>
@@ -636,6 +639,166 @@ MCTF_TEST(test_walfilter_cli_help_flag)
 
 cleanup:
    free(output);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walfilter_cli_operation_delete_preserves_nonuser_deletes)
+{
+   char base_dir[MAX_PATH];
+   char source_dir[MAX_PATH];
+   char target_dir[MAX_PATH];
+   char wal_path[MAX_PATH];
+   char target_wal_path[MAX_PATH];
+   char yaml_path[MAX_PATH];
+   char* output = NULL;
+   char* out_name = NULL;
+   int exit_code = 1;
+   struct walfile* wf = NULL;
+   struct walfile* filtered_wf = NULL;
+   struct deque_iterator* iter = NULL;
+   const char* operations[] = {"DELETE"};
+   int insert_101 = 0, delete_101 = 0, noop_101 = 0;
+   int insert_102 = 0, delete_102 = 0, noop_102 = 0;
+   int insert_103 = 0, delete_103 = 0, noop_103 = 0;
+   int insert_104 = 0, delete_104 = 0, noop_104 = 0;
+
+   pgmoneta_test_setup();
+
+   memset(base_dir, 0, sizeof(base_dir));
+   memset(source_dir, 0, sizeof(source_dir));
+   memset(target_dir, 0, sizeof(target_dir));
+   memset(wal_path, 0, sizeof(wal_path));
+   memset(target_wal_path, 0, sizeof(target_wal_path));
+   memset(yaml_path, 0, sizeof(yaml_path));
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s%s", TEST_BASE_DIR, WALFILTER_TEST_SUBDIR);
+   pgmoneta_snprintf(source_dir, sizeof(source_dir), "%s/source_nonuser_delete", base_dir);
+   pgmoneta_snprintf(target_dir, sizeof(target_dir), "%s/target_nonuser_delete", base_dir);
+   pgmoneta_snprintf(wal_path, sizeof(wal_path), "%s%s", source_dir, RANDOM_WALFILE_NAME);
+   pgmoneta_snprintf(yaml_path, sizeof(yaml_path), "%s/nonuser_delete_filter.yaml", base_dir);
+
+   if (pgmoneta_exists(target_dir))
+   {
+      pgmoneta_delete_directory(target_dir);
+   }
+
+   MCTF_ASSERT_INT_EQ(ensure_directory(base_dir), 0, cleanup, "Failed to create base directory");
+   MCTF_ASSERT_INT_EQ(ensure_directory(source_dir), 0, cleanup, "Failed to create source directory");
+
+   wf = pgmoneta_test_generate_walfilter_nonuser_delete_wal_v17();
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "Failed to generate non-user DELETE WAL file");
+   MCTF_ASSERT_INT_EQ(pgmoneta_write_walfile(wf, -1, wal_path), 0, cleanup, "Failed to write non-user DELETE WAL file");
+
+   MCTF_ASSERT_INT_EQ(write_yaml_config(yaml_path, source_dir, target_dir, operations, 1, NULL, 0), 0,
+                      cleanup, "Failed to write YAML config with DELETE operation");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walfilter_cli(yaml_path, NULL, &output, &exit_code), 0,
+                      cleanup, "Failed to execute walfilter CLI with DELETE filter");
+   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup,
+                      "walfilter DELETE filter should return 0, output: %s", output ? output : "<null>");
+
+   out_name = pgmoneta_wal_file_name(wf->long_phd->std.xlp_tli,
+                                     (size_t)(wf->long_phd->std.xlp_pageaddr / wf->long_phd->xlp_seg_size),
+                                     wf->long_phd->xlp_seg_size);
+   MCTF_ASSERT_PTR_NONNULL(out_name, cleanup, "Failed to compute filtered WAL file name");
+   pgmoneta_snprintf(target_wal_path, sizeof(target_wal_path), "%s/%s", target_dir, out_name);
+   free(out_name);
+   out_name = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_walfile(-1, target_wal_path, &filtered_wf), 0,
+                      cleanup, "Failed to read filtered WAL file");
+   MCTF_ASSERT_PTR_NONNULL(filtered_wf, cleanup, "Filtered walfile should not be NULL");
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_iterator_create(filtered_wf->records, &iter), 0,
+                      cleanup, "Failed to create record iterator");
+
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      struct decoded_xlog_record* rec = (struct decoded_xlog_record*)iter->value->data;
+      uint8_t info = rec->header.xl_info & ~XLR_INFO_MASK;
+
+      if (rec->header.xl_rmid == RM_HEAP_ID)
+      {
+         info &= XLOG_HEAP_OPMASK;
+         if (info == XLOG_HEAP_INSERT)
+         {
+            if (rec->header.xl_xid == 101)
+               insert_101++;
+            else if (rec->header.xl_xid == 102)
+               insert_102++;
+            else if (rec->header.xl_xid == 103)
+               insert_103++;
+            else if (rec->header.xl_xid == 104)
+               insert_104++;
+         }
+         else if (info == XLOG_HEAP_DELETE)
+         {
+            if (rec->header.xl_xid == 101)
+               delete_101++;
+            else if (rec->header.xl_xid == 102)
+               delete_102++;
+            else if (rec->header.xl_xid == 103)
+               delete_103++;
+            else if (rec->header.xl_xid == 104)
+               delete_104++;
+         }
+      }
+      else if (rec->header.xl_rmid == RM_XLOG_ID && info == XLOG_NOOP)
+      {
+         if (rec->header.xl_xid == 101)
+            noop_101++;
+         else if (rec->header.xl_xid == 102)
+            noop_102++;
+         else if (rec->header.xl_xid == 103)
+            noop_103++;
+         else if (rec->header.xl_xid == 104)
+            noop_104++;
+      }
+   }
+
+   MCTF_ASSERT_INT_EQ(insert_101, 1, cleanup, "Partition-move INSERT should be preserved");
+   MCTF_ASSERT_INT_EQ(delete_101, 1, cleanup, "Partition-move DELETE should be preserved");
+   MCTF_ASSERT_INT_EQ(noop_101, 0, cleanup, "Partition-move transaction should have no NOOPs");
+
+   MCTF_ASSERT_INT_EQ(insert_102, 1, cleanup, "Speculative-abort INSERT should be preserved");
+   MCTF_ASSERT_INT_EQ(delete_102, 1, cleanup, "Speculative-abort DELETE should be preserved");
+   MCTF_ASSERT_INT_EQ(noop_102, 0, cleanup, "Speculative-abort transaction should have no NOOPs");
+
+   MCTF_ASSERT_INT_EQ(insert_103, 1, cleanup, "Catalog-delete transaction INSERT should be preserved");
+   MCTF_ASSERT_INT_EQ(delete_103, 1, cleanup, "Catalog-delete Heap/DELETE should be preserved");
+   MCTF_ASSERT_INT_EQ(noop_103, 0, cleanup, "Catalog-delete transaction should have no NOOPs");
+
+   MCTF_ASSERT_INT_EQ(insert_104, 0, cleanup, "User DELETE transaction INSERT should be filtered");
+   MCTF_ASSERT_INT_EQ(delete_104, 0, cleanup, "User DELETE record should be filtered");
+   MCTF_ASSERT_INT_EQ(noop_104, 2, cleanup, "User DELETE transaction should be converted to NOOP");
+
+cleanup:
+   pgmoneta_deque_iterator_destroy(iter);
+   if (filtered_wf != NULL)
+   {
+      pgmoneta_destroy_walfile(filtered_wf);
+   }
+   free(output);
+   if (pgmoneta_exists(target_dir))
+   {
+      pgmoneta_delete_directory(target_dir);
+   }
+   if (pgmoneta_exists(yaml_path))
+   {
+      unlink(yaml_path);
+   }
+   if (pgmoneta_exists(wal_path))
+   {
+      unlink(wal_path);
+   }
+   if (pgmoneta_exists(source_dir))
+   {
+      pgmoneta_delete_directory(source_dir);
+   }
+   if (wf != NULL)
+   {
+      pgmoneta_destroy_walfile(wf);
+   }
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }

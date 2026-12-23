@@ -292,6 +292,44 @@ walfilter_wal_output_name(struct walfile* wf)
 /* First normal XID; 0-2 are invalid, bootstrap and frozen */
 #define FIRST_NORMAL_XID 3
 
+/* First normal object OID in PostgreSQL; OIDs below this are system catalogs.
+ * Note: standalone WAL carries RelFileLocator.relNumber (filenode), not pg_class.oid,
+ * so catalogs rewritten by VACUUM FULL / CLUSTER (relNumber >= FIRST_NORMAL_OBJECT_ID)
+ * and TOAST table deletes cannot be distinguished from user tables without catalog state. */
+#define FIRST_NORMAL_OBJECT_ID 16384
+
+static bool
+is_user_delete(struct decoded_xlog_record* rec)
+{
+   uint8_t info = 0;
+   struct xl_heap_delete del;
+
+   if (rec == NULL || rec->header.xl_rmid != RM_HEAP_ID || rec->main_data == NULL ||
+       rec->main_data_len < sizeof(struct xl_heap_delete))
+   {
+      return false;
+   }
+
+   info = (rec->header.xl_info & ~XLR_INFO_MASK) & XLOG_HEAP_OPMASK;
+   if (info != XLOG_HEAP_DELETE)
+   {
+      return false;
+   }
+
+   memcpy(&del, rec->main_data, sizeof(del));
+   if ((del.flags & (XLH_DELETE_IS_PARTITION_MOVE | XLH_DELETE_IS_SUPER)) != 0)
+   {
+      return false;
+   }
+
+   if (XLogRecHasBlockRef(rec, 0) && rec->blocks[0].rlocator.relNumber < FIRST_NORMAL_OBJECT_ID)
+   {
+      return false;
+   }
+
+   return true;
+}
+
 /* A tracked block whose tuple offset doesn't matter, only the block */
 #define WHOLE_BLOCK 0
 
@@ -764,49 +802,41 @@ pgmoneta_filter_operation_delete(int* file_count, struct walfile*** walfiles, st
       while (pgmoneta_deque_iterator_next(iter))
       {
          struct decoded_xlog_record* rec = (struct decoded_xlog_record*)iter->value->data;
-         if (rec->header.xl_rmid == RM_HEAP_ID)
+         if (is_user_delete(rec))
          {
-            uint8_t info = rec->header.xl_info & ~XLR_INFO_MASK;
-            info &= XLOG_HEAP_OPMASK;
-            if (info == XLOG_HEAP_DELETE)
+            struct xl_heap_delete del;
+
+            memcpy(&del, rec->main_data, sizeof(del));
+
+            int already_exists = 0;
+            for (int j = 0; j < delete_xid_count; j++)
             {
-               struct xl_heap_delete* del = (struct xl_heap_delete*)rec->main_data;
-
-               if (!del)
+               if (delete_xids[j] == del.xmax)
                {
-                  continue;
+                  already_exists = 1;
+                  break;
                }
-
-               int already_exists = 0;
-               for (int j = 0; j < delete_xid_count; j++)
-               {
-                  if (delete_xids[j] == del->xmax)
-                  {
-                     already_exists = 1;
-                     break;
-                  }
-               }
-
-               if (already_exists)
-               {
-                  continue;
-               }
-
-               if (delete_xid_count == delete_xid_capacity)
-               {
-                  delete_xid_capacity *= 2;
-                  transaction_id* new_delete_xids = realloc(delete_xids, delete_xid_capacity * sizeof(transaction_id));
-                  if (!new_delete_xids)
-                  {
-                     pgmoneta_deque_iterator_destroy(iter);
-                     free(delete_xids);
-                     return 1;
-                  }
-                  delete_xids = new_delete_xids;
-               }
-
-               delete_xids[delete_xid_count++] = del->xmax;
             }
+
+            if (already_exists)
+            {
+               continue;
+            }
+
+            if (delete_xid_count == delete_xid_capacity)
+            {
+               delete_xid_capacity *= 2;
+               transaction_id* new_delete_xids = realloc(delete_xids, delete_xid_capacity * sizeof(transaction_id));
+               if (!new_delete_xids)
+               {
+                  pgmoneta_deque_iterator_destroy(iter);
+                  free(delete_xids);
+                  return 1;
+               }
+               delete_xids = new_delete_xids;
+            }
+
+            delete_xids[delete_xid_count++] = del.xmax;
          }
       }
       pgmoneta_deque_iterator_destroy(iter);
@@ -829,14 +859,9 @@ pgmoneta_filter_operation_delete(int* file_count, struct walfile*** walfiles, st
          struct decoded_xlog_record* rec = (struct decoded_xlog_record*)rec_iter->value->data;
          int match = 0;
 
-         if (rec->header.xl_rmid == RM_HEAP_ID)
+         if (is_user_delete(rec))
          {
-            uint8_t info = rec->header.xl_info & ~XLR_INFO_MASK;
-            info &= XLOG_HEAP_OPMASK;
-            if (info == XLOG_HEAP_DELETE)
-            {
-               match = 1;
-            }
+            match = 1;
          }
 
          if (!match)

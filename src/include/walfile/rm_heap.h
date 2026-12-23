@@ -118,6 +118,13 @@ typedef uint32_t command_id;
 #define XLHL_XMAX_KEYSHR_LOCK           0x08
 #define XLHL_KEYS_UPDATED               0x10
 
+#define XLH_DELETE_ALL_VISIBLE_CLEARED  (1 << 0)
+#define XLH_DELETE_CONTAINS_OLD_TUPLE   (1 << 1)
+#define XLH_DELETE_CONTAINS_OLD_KEY     (1 << 2)
+#define XLH_DELETE_IS_SUPER             (1 << 3)
+#define XLH_DELETE_IS_PARTITION_MOVE    (1 << 4)
+#define XLH_DELETE_NO_LOGICAL           (1 << 5)
+
 // To handle recovery conflict during logical decoding on standby
 #define XLHP_IS_CATALOG_REL (1 << 1)
 
