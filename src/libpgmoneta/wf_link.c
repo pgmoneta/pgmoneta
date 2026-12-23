@@ -94,7 +94,7 @@ link_execute(char* name __attribute__((unused)), struct art* nodes)
    double seconds;
    char elapsed[128];
    int number_of_workers = 0;
-   int index = 0;
+   int index = -1;
    struct workers* workers = NULL;
    struct main_configuration* config;
    struct art* deleted_files = NULL;
@@ -140,7 +140,7 @@ link_execute(char* name __attribute__((unused)), struct art* nodes)
       for (int j = index - 1; j >= 0 && next_newest == -1; j--)
       {
          if (pgmoneta_is_backup_struct_valid(server, backups[j]) &&
-             backups[j]->major_version == backups[number_of_backups - 1]->major_version)
+             backups[j]->major_version == backups[index]->major_version)
          {
             next_newest = j;
          }
