@@ -548,3 +548,133 @@ error:
    pgmoneta_destroy_walfile(wf);
    return NULL;
 }
+
+struct walfile*
+pgmoneta_test_generate_walfilter_nonuser_delete_wal_v17(void)
+{
+   struct walfile* wf = NULL;
+   struct decoded_xlog_record* rec = NULL;
+   struct check_point_v17 cp;
+   struct xl_heap_insert ins;
+   struct xl_heap_delete del;
+
+   memset(&cp, 0, sizeof(cp));
+   cp.redo = RANDOM_REDO;
+   cp.this_timeline_id = RANDOM_THIS_TLI;
+   cp.prev_timeline_id = RANDOM_PREV_TLI;
+   cp.full_page_writes = RANDOM_FULL_PAGE_WRITES;
+   cp.wal_level = RANDOM_WAL_LEVEL;
+   cp.next_xid.value = RANDOM_NEXT_XID;
+   cp.next_oid = RANDOM_NEXT_OID;
+   cp.time = RANDOM_TIME;
+
+   wf = create_walfile_shell();
+   if (wf == NULL)
+   {
+      return NULL;
+   }
+
+   rec = create_record(RM_XLOG_ID, XLOG_CHECKPOINT_SHUTDOWN, 0, &cp, sizeof(cp));
+   if (rec == NULL || pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      goto error;
+   }
+   rec = NULL;
+
+   /* XID 101: cross-partition UPDATE (INSERT + Heap/DELETE with XLH_DELETE_IS_PARTITION_MOVE) */
+   memset(&ins, 0, sizeof(ins));
+   ins.offnum = 1;
+   rec = create_record(RM_HEAP_ID, XLOG_HEAP_INSERT, 101, &ins, sizeof(ins));
+   if (rec == NULL || add_block(rec, 0, 16384, 1, NULL, 0, false) || fix_total_length(rec) ||
+       pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      goto error;
+   }
+   rec = NULL;
+
+   memset(&del, 0, sizeof(del));
+   del.xmax = 101;
+   del.offnum = 1;
+   del.flags = XLH_DELETE_IS_PARTITION_MOVE;
+   rec = create_record(RM_HEAP_ID, XLOG_HEAP_DELETE, 101, &del, sizeof(del));
+   if (rec == NULL || add_block(rec, 0, 16384, 2, NULL, 0, false) || fix_total_length(rec) ||
+       pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      goto error;
+   }
+   rec = NULL;
+
+   /* XID 102: speculative-insert abort (INSERT + Heap/DELETE with XLH_DELETE_IS_SUPER) */
+   memset(&ins, 0, sizeof(ins));
+   ins.offnum = 1;
+   rec = create_record(RM_HEAP_ID, XLOG_HEAP_INSERT, 102, &ins, sizeof(ins));
+   if (rec == NULL || add_block(rec, 0, 16384, 3, NULL, 0, false) || fix_total_length(rec) ||
+       pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      goto error;
+   }
+   rec = NULL;
+
+   memset(&del, 0, sizeof(del));
+   del.xmax = 102;
+   del.offnum = 1;
+   del.flags = XLH_DELETE_IS_SUPER;
+   rec = create_record(RM_HEAP_ID, XLOG_HEAP_DELETE, 102, &del, sizeof(del));
+   if (rec == NULL || add_block(rec, 0, 16384, 4, NULL, 0, false) || fix_total_length(rec) ||
+       pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      goto error;
+   }
+   rec = NULL;
+
+   /* XID 103: DDL / catalog delete (user-table INSERT + pg_class Heap/DELETE) */
+   memset(&ins, 0, sizeof(ins));
+   ins.offnum = 1;
+   rec = create_record(RM_HEAP_ID, XLOG_HEAP_INSERT, 103, &ins, sizeof(ins));
+   if (rec == NULL || add_block(rec, 0, 16384, 5, NULL, 0, false) || fix_total_length(rec) ||
+       pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      goto error;
+   }
+   rec = NULL;
+
+   memset(&del, 0, sizeof(del));
+   del.xmax = 103;
+   del.offnum = 1;
+   rec = create_record(RM_HEAP_ID, XLOG_HEAP_DELETE, 103, &del, sizeof(del));
+   if (rec == NULL || add_block(rec, 0, 1259, 1, NULL, 0, false) || fix_total_length(rec) ||
+       pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      goto error;
+   }
+   rec = NULL;
+
+   /* XID 104: real user DELETE (INSERT + user-table Heap/DELETE) */
+   memset(&ins, 0, sizeof(ins));
+   ins.offnum = 1;
+   rec = create_record(RM_HEAP_ID, XLOG_HEAP_INSERT, 104, &ins, sizeof(ins));
+   if (rec == NULL || add_block(rec, 0, 16384, 6, NULL, 0, false) || fix_total_length(rec) ||
+       pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      goto error;
+   }
+   rec = NULL;
+
+   memset(&del, 0, sizeof(del));
+   del.xmax = 104;
+   del.offnum = 1;
+   rec = create_record(RM_HEAP_ID, XLOG_HEAP_DELETE, 104, &del, sizeof(del));
+   if (rec == NULL || add_block(rec, 0, 16384, 7, NULL, 0, false) || fix_total_length(rec) ||
+       pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      goto error;
+   }
+   rec = NULL;
+
+   return wf;
+
+error:
+   free_record(rec);
+   pgmoneta_destroy_walfile(wf);
+   return NULL;
+}

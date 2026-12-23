@@ -124,6 +124,15 @@ struct walfile*
 pgmoneta_test_generate_walfilter_conflict_wal_v17(enum walfilter_later_record later);
 
 /**
+ * Generate a WAL file containing non-user Heap/DELETE transactions
+ * (partition move, speculative abort, and system catalog delete)
+ * alongside a real user Heap/DELETE transaction.
+ * @return The generated walfile, or NULL on failure
+ */
+struct walfile*
+pgmoneta_test_generate_walfilter_nonuser_delete_wal_v17(void);
+
+/**
  * Generate a PostgreSQL 19 WAL file with CHECKPOINT_SHUTDOWN record.
  * Uses the official PostgreSQL 19 WAL magic number (0xD122) and XLP flags.
  * @return The generated walfile, or NULL on failure

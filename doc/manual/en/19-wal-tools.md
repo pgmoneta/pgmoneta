@@ -344,6 +344,8 @@ Full-page images of index pages, which can carry entries that index scans marked
 
 In practice, DELETE and XID filtering only work when the affected pages were not read, pruned, vacuumed, or written again after a checkpoint, before the end of the WAL being filtered. Give `source_dir` only the WAL from the start of the backup you will restore: older WAL is never replayed, but its records are checked too and can cause a refusal.
 
+In addition, because the `DELETE` rule inspects standalone WAL records without catalog metadata, it cannot distinguish `Heap/DELETE` records in TOAST tables (such as updates to TOASTed columns) or in system catalogs rewritten by `VACUUM FULL` or `CLUSTER` (where the new `relfilenode` has `relNumber >= 16384`) from user `DELETE`s; transactions containing those deletes are still filtered out.
+
 ### Examples
 
 #### Basic Usage
