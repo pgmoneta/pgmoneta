@@ -339,6 +339,22 @@ MCTF_TEST(test_configuration_time_format_output)
    free(str);
    str = NULL;
 
+   // Timestamp before epoch
+   t = PGMONETA_TIME_SEC(-1);
+   ret = pgmoneta_time_format(t, FORMAT_TIME_TIMESTAMP, &str);
+   MCTF_ASSERT_INT_EQ(ret, 0, cleanup, "time_format pre-epoch timestamp failed");
+   MCTF_ASSERT_STR_EQ(str, "1969-12-31T23:59:59Z", cleanup, "format pre-epoch timestamp mismatch");
+   free(str);
+   str = NULL;
+
+   // Timestamp before year 1000 must zero-pad the year to 4 digits
+   t = PGMONETA_TIME_SEC(-30610224001LL);
+   ret = pgmoneta_time_format(t, FORMAT_TIME_TIMESTAMP, &str);
+   MCTF_ASSERT_INT_EQ(ret, 0, cleanup, "time_format pre-1000 timestamp failed");
+   MCTF_ASSERT_STR_EQ(str, "0999-12-31T23:59:59Z", cleanup, "format pre-1000 timestamp mismatch");
+   free(str);
+   str = NULL;
+
    // NULL output should return error
    ret = pgmoneta_time_format(t, FORMAT_TIME_S, NULL);
    MCTF_ASSERT_INT_EQ(ret, 1, cleanup, "time_format NULL output should return 1");
