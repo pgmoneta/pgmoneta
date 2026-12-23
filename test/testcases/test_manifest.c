@@ -1314,3 +1314,138 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST_NEGATIVE(test_relink_copy_failure)
+{
+   char base_dir[MAX_PATH] = {0};
+   char from_dir[MAX_PATH] = {0};
+   char to_dir[MAX_PATH] = {0};
+   char from_file[MAX_PATH] = {0};
+   char to_file[MAX_PATH] = {0};
+   char tmp_file[MAX_PATH] = {0};
+   char other_file[MAX_PATH] = {0};
+   char buf[16] = {0};
+   char* target = NULL;
+   FILE* fp = NULL;
+   struct workers* workers = NULL;
+   bool shmem_locally_allocated = false;
+
+   pgmoneta_test_setup();
+
+   /* root can read the unreadable file, so the copy would not fail */
+   if (geteuid() == 0)
+   {
+      goto cleanup;
+   }
+
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem), 0, cleanup, "Failed to allocate shmem");
+      shmem_locally_allocated = true;
+   }
+   else
+   {
+      pgmoneta_test_config_save();
+   }
+   MCTF_ASSERT_INT_EQ(pgmoneta_test_load_conf(TEST_CONF_DIR "/progress/02.conf"), 0, cleanup, "Failed to load test conf");
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s/relink_copy_failure_%d", pgmoneta_get_tmpdir(), getpid());
+   pgmoneta_snprintf(from_dir, sizeof(from_dir), "%s/from", base_dir);
+   pgmoneta_snprintf(to_dir, sizeof(to_dir), "%s/to", base_dir);
+   pgmoneta_snprintf(from_file, sizeof(from_file), "%s/same.dat", from_dir);
+   pgmoneta_snprintf(to_file, sizeof(to_file), "%s/same.dat", to_dir);
+   pgmoneta_snprintf(tmp_file, sizeof(tmp_file), "%s.tmp", to_file);
+   pgmoneta_snprintf(other_file, sizeof(other_file), "%s/other.dat", base_dir);
+
+   pgmoneta_delete_directory(base_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(from_dir), 0, cleanup, "Failed to create from_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(to_dir), 0, cleanup, "Failed to create to_dir");
+
+   fp = fopen(from_file, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create from same.dat");
+   fprintf(fp, "SAME");
+   fclose(fp);
+   fp = NULL;
+
+   /* the newer backup links to the file of the backup being deleted */
+   MCTF_ASSERT_INT_EQ(pgmoneta_symlink_file(to_file, from_file), 0, cleanup, "Failed to create the link");
+
+   /* an unreadable source makes the copy fail */
+   MCTF_ASSERT_INT_EQ(chmod(from_file, 0000), 0, cleanup, "chmod 0000 on from same.dat failed");
+
+   /* Without workers the failure must be returned, and the link must stay */
+   MCTF_ASSERT_INT_EQ(pgmoneta_relink(from_dir, to_dir, NULL), 1, cleanup,
+                      "pgmoneta_relink must fail when a copy fails");
+   MCTF_ASSERT(pgmoneta_is_symlink(to_file), cleanup, "the link must stay after a failed copy");
+   MCTF_ASSERT(!pgmoneta_exists(tmp_file), cleanup, "the temporary copy must be removed");
+   target = pgmoneta_get_symlink(to_file);
+   MCTF_ASSERT_PTR_NONNULL(target, cleanup, "the link has no target");
+   MCTF_ASSERT_STR_EQ(target, from_file, cleanup, "the link must point to the original file");
+   free(target);
+   target = NULL;
+
+   /* With workers the failure must be in the outcome */
+   MCTF_ASSERT_INT_EQ(pgmoneta_workers_initialize(2, &workers), 0, cleanup, "Failed to initialize workers");
+   MCTF_ASSERT_INT_EQ(pgmoneta_relink(from_dir, to_dir, workers), 0, cleanup, "pgmoneta_relink must dispatch the task");
+   pgmoneta_workers_wait(workers);
+   MCTF_ASSERT(!pgmoneta_workers_outcome_ok(workers), cleanup, "a failed copy must be recorded in the workers outcome");
+   pgmoneta_workers_destroy(workers);
+   workers = NULL;
+   MCTF_ASSERT(pgmoneta_is_symlink(to_file), cleanup, "the link must stay after a failed copy with workers");
+
+   /* a .tmp link left by an earlier crash must not be written through */
+   fp = fopen(other_file, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create other.dat");
+   fprintf(fp, "KEEP");
+   fclose(fp);
+   fp = NULL;
+   MCTF_ASSERT_INT_EQ(pgmoneta_symlink_file(tmp_file, other_file), 0, cleanup, "Failed to create the stale .tmp link");
+
+   /* A readable source is copied in place of the link */
+   MCTF_ASSERT_INT_EQ(chmod(from_file, 0644), 0, cleanup, "chmod 0644 on from same.dat failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_relink(from_dir, to_dir, NULL), 0, cleanup, "pgmoneta_relink must succeed");
+   MCTF_ASSERT(!pgmoneta_is_symlink(to_file) && pgmoneta_is_file(to_file), cleanup, "the link must be replaced by the file");
+   fp = fopen(to_file, "r");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to open the copied file");
+   MCTF_ASSERT_INT_EQ((int)fread(buf, 1, sizeof(buf) - 1, fp), 4, cleanup, "the copied file has the wrong size");
+   MCTF_ASSERT_STR_EQ(buf, "SAME", cleanup, "the copied file has the wrong content");
+   fclose(fp);
+   fp = NULL;
+
+   memset(buf, 0, sizeof(buf));
+   fp = fopen(other_file, "r");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to open other.dat");
+   MCTF_ASSERT_INT_EQ((int)fread(buf, 1, sizeof(buf) - 1, fp), 4, cleanup, "other.dat has the wrong size");
+   MCTF_ASSERT_STR_EQ(buf, "KEEP", cleanup, "the copy must not write through the stale .tmp link");
+
+cleanup:
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   free(target);
+   if (workers != NULL)
+   {
+      pgmoneta_workers_wait(workers);
+      pgmoneta_workers_destroy(workers);
+   }
+   if (from_file[0] != '\0')
+   {
+      chmod(from_file, 0644);
+   }
+   if (base_dir[0] != '\0')
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   if (shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   else if (!shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_test_config_restore();
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
