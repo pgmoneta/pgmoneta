@@ -1414,6 +1414,10 @@ wal_open(char* root, char* filename, int segsize)
 
    if (wal_prepare(file, segsize))
    {
+      /* remove the short file, or it is seen as corrupted on the next start */
+      fclose(file);
+      file = NULL;
+      pgmoneta_delete_file(path, NULL);
       goto error;
    }
 
@@ -1521,10 +1525,24 @@ wal_prepare(FILE* file, int segsize)
 
    while (written < (size_t)segsize)
    {
-      written += fwrite(buffer, 1, sizeof(buffer), file);
+      size_t n = fwrite(buffer, 1, sizeof(buffer), file);
+
+      /* a full disk gives a short write (0 on macOS, part of the buffer on Linux) */
+      if (n != sizeof(buffer))
+      {
+         pgmoneta_log_error("WAL error: could not fill the new segment: %s", strerror(errno));
+         errno = 0;
+         return 1;
+      }
+      written += n;
    }
 
-   fflush(file);
+   if (fflush(file) != 0)
+   {
+      pgmoneta_log_error("WAL error: could not fill the new segment: %s", strerror(errno));
+      errno = 0;
+      return 1;
+   }
    if (fseek(file, 0, SEEK_SET) != 0)
    {
       pgmoneta_log_error("WAL error: %s", strerror(errno));
