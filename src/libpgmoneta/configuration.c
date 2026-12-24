@@ -67,9 +67,9 @@
  * Credential files (users/admins) store each entry as
  * "username:base64(AES-256-GCM(password))". A password near MAX_PASSWORD_LENGTH
  * (cloud IAM DB-auth tokens) expands under encryption + base64 well beyond
- * LINE_LENGTH, so these files are read with a dedicated, larger line buffer.
+ * LINE_LENGTH, so these files are read with a dedicated, larger line buffer
+ * (MAX_USER_LINE_LENGTH).
  */
-#define MAX_USER_LINE_LENGTH 16384
 
 static int extract_syskey_value(char* str, char** key, char** value);
 static void extract_key_value(char* str, char** key, char** value);
