@@ -893,6 +893,12 @@ lz4_compressor_decompress(struct compressor* compressor, void* out_buf, size_t o
     * whole size header is buffered; a partial header or block needs more input */
    *finished = this->super.in_size == this->super.in_pos && this->out_size == this->out_pos &&
                !(this->state == LZ4_NEW_CHUNK && this->in_size >= 4);
+
+   if (*finished && this->super.last_chunk && (this->state != LZ4_NEW_CHUNK || this->in_size > 0))
+   {
+      pgmoneta_log_error("lz4 compressor: input ends inside a block");
+      goto error;
+   }
    return 0;
 error:
    return 1;

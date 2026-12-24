@@ -66,6 +66,7 @@ struct bzip2_compressor
    struct compressor super;
    bz_stream* compress_strm;
    bz_stream* decompress_strm;
+   bool stream_end;
 };
 
 void
@@ -867,6 +868,14 @@ bzip2_compressor_decompress(struct compressor* compressor, void* out_buf, size_t
       this->decompress_strm->next_out = out_buf;
    }
 
+   /* the reader can end a file with an empty chunk, after the stream has ended */
+   if (this->stream_end && this->super.in_size == 0)
+   {
+      *out_size = 0;
+      *finished = true;
+      return 0;
+   }
+
    if (this->decompress_strm->avail_in == 0 && this->decompress_strm->avail_out > 0)
    {
       this->decompress_strm->avail_in = this->super.in_size;
@@ -882,10 +891,21 @@ bzip2_compressor_decompress(struct compressor* compressor, void* out_buf, size_t
       goto error;
    }
 
+   if (ret == BZ_STREAM_END)
+   {
+      this->stream_end = true;
+   }
+
    *out_size = out_capacity - this->decompress_strm->avail_out;
    *finished = ret == BZ_STREAM_END ||
                (this->decompress_strm->avail_in == 0 && this->decompress_strm->avail_out > 0);
    this->super.in_pos = this->super.in_size - this->decompress_strm->avail_in;
+
+   if (*finished && this->super.last_chunk && !this->stream_end)
+   {
+      pgmoneta_log_error("bzip2 compressor: input ends inside a stream");
+      goto error;
+   }
 
    return 0;
 error:
