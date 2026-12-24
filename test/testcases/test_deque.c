@@ -343,6 +343,37 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_deque_iterator_read_reverse)
+{
+   struct deque* dq = NULL;
+   struct deque_iterator* iter = NULL;
+
+   pgmoneta_test_setup();
+   MCTF_ASSERT(!pgmoneta_deque_create(false, &dq), cleanup, "deque creation failed");
+   MCTF_ASSERT(!pgmoneta_deque_iterator_create_reverse(dq, &iter), cleanup, "iterator creation failed");
+   MCTF_ASSERT(!pgmoneta_deque_iterator_prev(iter), cleanup, "empty deque has no last value");
+   pgmoneta_deque_iterator_destroy(iter);
+   iter = NULL;
+
+   MCTF_ASSERT(!pgmoneta_deque_add(dq, "oldest", 1, ValueInt32), cleanup, "first add failed");
+   MCTF_ASSERT(!pgmoneta_deque_add(dq, "newest", 2, ValueInt32), cleanup, "second add failed");
+   MCTF_ASSERT(!pgmoneta_deque_iterator_create_reverse(dq, &iter), cleanup, "iterator creation failed");
+   MCTF_ASSERT(pgmoneta_deque_iterator_prev(iter), cleanup, "iterator should start at the last node");
+   MCTF_ASSERT_INT_EQ(pgmoneta_value_data(iter->value), 2, cleanup, "iterator should yield the newest value first");
+   MCTF_ASSERT_STR_EQ(iter->tag, "newest", cleanup, "incorrect tag");
+   MCTF_ASSERT(pgmoneta_deque_iterator_prev(iter), cleanup, "iterator should reach the first node");
+   MCTF_ASSERT_INT_EQ(pgmoneta_value_data(iter->value), 1, cleanup, "iterator should yield the oldest value last");
+   MCTF_ASSERT(!pgmoneta_deque_iterator_prev(iter), cleanup, "iterator should stop at the front");
+   MCTF_ASSERT(!pgmoneta_deque_iterator_prev(iter), cleanup, "exhausted iterator should stay exhausted");
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_size(dq), 2, cleanup, "iteration should leave the deque intact");
+
+cleanup:
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(dq);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_deque_iterator_remove)
 {
    struct deque* dq = NULL;

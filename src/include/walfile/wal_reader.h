@@ -460,6 +460,9 @@ extern struct server* server_config;
  * especially for intra-major WAL format bumps like PostgreSQL 19.
  */
 void pgmoneta_wal_set_current_magic(uint16_t magic_value);
+
+/** Build the JSON representation of one WAL record. The caller owns the result. */
+struct json* pgmoneta_wal_record_json(struct decoded_xlog_record* record, uint16_t magic_value, struct xid_timestamp_map* xid_ts_map);
 uint16_t pgmoneta_wal_get_current_magic(void);
 
 /* Function definitions */

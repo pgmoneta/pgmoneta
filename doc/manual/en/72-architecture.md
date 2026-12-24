@@ -107,6 +107,13 @@ AuthenticationSASLFinal and AuthenticationOk. The SSLRequest message is supporte
 
 The remote management interface is defined in [remote.h][remote_h] ([remote.c][remote_c]).
 
+Management command `27` (`walinfo`) takes the configured server name in
+`Request.Server`. The response contains the decoded records in `Response.WAL`
+and a boolean `Response.Truncated` if the scan reached a limit. The command
+reads up to 16 completed segments from the newest timeline and returns up to
+2,000 records, newest first, within an 8 MiB record budget. Transaction end records include
+`TimestampPgMicros`, a signed count of microseconds since 2000-01-01 UTC.
+
 ### libev usage
 
 [libev][libev] is used to handle network interactions, which is "activated" upon an `EV_READ` event.
