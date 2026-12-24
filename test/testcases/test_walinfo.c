@@ -412,6 +412,46 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_walinfo_cli_filter_rmgr_case_and_unknown)
+{
+   char path[MAX_PATH];
+   char* output = NULL;
+   int exit_code = 1;
+   struct walfile* wf = NULL;
+
+   pgmoneta_test_setup();
+
+   PREPARE_AND_CREATE_WAL(path, wf);
+
+   /* The name is matched case-insensitively */
+   MCTF_ASSERT_INT_EQ(pgmoneta_walinfo_cli(path, "-r xlog", &output, &exit_code), 0,
+                      cleanup, "Failed to execute walinfo CLI with -r xlog");
+   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walinfo -r xlog should succeed, output: %s", output ? output : "<null>");
+   MCTF_ASSERT(strstr(output, "CHECKPOINT_SHUTDOWN") != NULL, cleanup, "-r xlog should include the XLOG record");
+
+   free(output);
+   output = NULL;
+
+   /* An unknown name is an error */
+   exit_code = 0;
+   MCTF_ASSERT_INT_EQ(pgmoneta_walinfo_cli(path, "-r NoSuchRmgr", &output, &exit_code), 0,
+                      cleanup, "Failed to execute walinfo CLI with -r NoSuchRmgr");
+   MCTF_ASSERT_INT_EQ(exit_code != 0, 1, cleanup, "walinfo -r NoSuchRmgr should fail, output: %s", output ? output : "<null>");
+
+cleanup:
+   free(output);
+   if (pgmoneta_exists(path))
+   {
+      unlink(path);
+   }
+   if (wf != NULL)
+   {
+      pgmoneta_destroy_walfile(wf);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_walinfo_cli_filter_rmgr_exclude_xlog)
 {
    char path[MAX_PATH];

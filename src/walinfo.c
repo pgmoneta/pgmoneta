@@ -53,6 +53,7 @@
 #include <libgen.h>
 #include <signal.h> // for signal handling
 #include <stdio.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -5313,7 +5314,34 @@ main(int argc, char** argv)
             }
          }
 
-         pgmoneta_deque_add(rms, NULL, (uintptr_t)optarg, ValueString);
+         char* rm_name = NULL;
+
+         /* Resource manager names are matched case-insensitively, like pg_waldump */
+         for (int id = 0; id <= RM_MAX_ID; id++)
+         {
+            if (rmgr_table[id].name != NULL && strcasecmp(rmgr_table[id].name, optarg) == 0)
+            {
+               rm_name = (char*)rmgr_table[id].name;
+               break;
+            }
+         }
+
+         if (rm_name == NULL)
+         {
+            fprintf(stderr, "Invalid resource manager: %s\n", optarg);
+            fprintf(stderr, "Valid resource managers:");
+            for (int id = 0; id <= RM_MAX_ID; id++)
+            {
+               if (rmgr_table[id].name != NULL)
+               {
+                  fprintf(stderr, " %s", rmgr_table[id].name);
+               }
+            }
+            fprintf(stderr, "\n");
+            exit(1);
+         }
+
+         pgmoneta_deque_add(rms, NULL, (uintptr_t)rm_name, ValueString);
       }
       else if (pgmoneta_compare_string(optname, "s") || pgmoneta_compare_string(optname, "start"))
       {
