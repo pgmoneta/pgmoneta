@@ -465,3 +465,65 @@ cleanup:
    pgmoneta_test_basedir_cleanup();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_muse_refuses_duplicate_label_in_chain)
+{
+   char conf[MAX_PATH];
+   char path[MAX_PATH];
+   char content[4 * MAX_PATH];
+   char* saved_tz = NULL;
+   const char* prev_tz = getenv("TZ");
+   char* output = NULL;
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   if (prev_tz != NULL)
+   {
+      saved_tz = strdup(prev_tz);
+      MCTF_ASSERT_PTR_NONNULL(saved_tz, cleanup, "strdup failed");
+   }
+
+   /* 2026-11-01 01:30:00 EDT and 01:30:00 EST both format to 20261101013000 */
+   MCTF_ASSERT_INT_EQ(setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1), 0, cleanup, "setenv TZ failed");
+   tzset();
+
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), true), cleanup, "could not prepare the migration");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/backup.info", muse_dir);
+   pgmoneta_snprintf(content, sizeof(content),
+                     "[backup:current]\n"
+                     "%s={\"backup-archive-start\":\"000000010000000000000002\",\"backup-archive-stop\":\"000000010000000000000002\","
+                     "\"backup-info-size\":1000,\"backup-lsn-start\":\"0/2000028\",\"backup-lsn-stop\":\"0/2000100\","
+                     "\"backup-timestamp-start\":1793511000,\"backup-type\":\"full\",\"db-id\":1}\n"
+                     "%s={\"backup-archive-start\":\"000000010000000000000004\",\"backup-archive-stop\":\"000000010000000000000004\","
+                     "\"backup-info-size\":1000,\"backup-lsn-start\":\"0/4000028\",\"backup-lsn-stop\":\"0/4000100\","
+                     "\"backup-prior\":\"%s\",\"backup-reference\":[\"%s\"],"
+                     "\"backup-timestamp-start\":1793514600,\"backup-type\":\"incr\",\"db-id\":1}\n"
+                     "\n[db:history]\n"
+                     "1={\"db-system-id\":" MUSE_SYSTEM_ID ",\"db-version\":\"17\"}\n",
+                     MUSE_BACKUP_ID, MUSE_INCR_ID, MUSE_BACKUP_ID, MUSE_BACKUP_ID);
+   MCTF_ASSERT(!write_file(path, content), cleanup, "could not write DST backup.info");
+
+   MCTF_ASSERT(!run_muse_with(conf, "-b " MUSE_INCR_ID, &exit_code, &output), cleanup, "could not run pgmoneta-muse");
+   MCTF_ASSERT(exit_code != 0, cleanup, "pgmoneta-muse must refuse a chain with colliding target labels");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary", muse_dir);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "refused migration must not write anything into the target");
+
+cleanup:
+   if (saved_tz != NULL)
+   {
+      setenv("TZ", saved_tz, 1);
+      free(saved_tz);
+   }
+   else
+   {
+      unsetenv("TZ");
+   }
+   tzset();
+   free(output);
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
