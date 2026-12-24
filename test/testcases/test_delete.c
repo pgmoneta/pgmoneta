@@ -26,9 +26,12 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <configuration.h>
+#include <delete.h>
 #include <management.h>
 #include <pgmoneta.h>
 #include <server.h>
+#include <storage.h>
 #include <tsclient.h>
 #include <tsclient_helpers.h>
 #include <tscommon.h>
@@ -37,6 +40,8 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 MCTF_TEST(test_pgmoneta_delete_full)
 {
@@ -328,5 +333,115 @@ cleanup:
       pgmoneta_json_destroy(response);
    }
    pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_pgmoneta_delete_keeps_backup_when_repoint_fails)
+{
+   /* The middle and the newest backup link to the files of the oldest */
+   const char* labels[] = {"20261201000000", "20261202000000", "20261203000000"};
+   const char* names[] = {"a", "b"};
+   struct main_configuration* config = calloc(1, sizeof(struct main_configuration));
+   void* saved_shmem = shmem;
+   char base[] = "/tmp/pgmoneta-delete-repoint-XXXXXX";
+   char label[] = "20261201000000";
+   char path[MAX_PATH];
+   char oldest_info[MAX_PATH];
+   char oldest_file[MAX_PATH];
+   char blocker[MAX_PATH];
+   FILE* file = NULL;
+   bool created = false;
+   bool initialized = false;
+
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration allocation failed");
+   shmem = config;
+   MCTF_ASSERT_INT_EQ(pgmoneta_init_main_configuration(config), 0, cleanup, "configuration init failed");
+   pgmoneta_test_setup();
+   initialized = true;
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(base), cleanup, "backup base creation failed");
+   created = true;
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", base);
+   config->storage_engine = STORAGE_ENGINE_LOCAL;
+   config->common.number_of_servers = 1;
+   pgmoneta_snprintf(config->common.servers[0].name, MISC_LENGTH, "primary");
+
+   for (int i = 0; i < 3; i++)
+   {
+      pgmoneta_snprintf(path, sizeof(path), "%s/primary/backup/%s/data", base, labels[i]);
+      MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(path), 0, cleanup, "backup directory creation failed");
+
+      pgmoneta_snprintf(path, sizeof(path), "%s/primary/backup/%s/backup.info", base, labels[i]);
+      file = fopen(path, "w");
+      MCTF_ASSERT_PTR_NONNULL(file, cleanup, "cannot create backup metadata");
+      fprintf(file, "STATUS=1\nLABEL=%s\n", labels[i]);
+      fclose(file);
+      file = NULL;
+
+      pgmoneta_snprintf(path, sizeof(path), "%s/primary/backup/%s/backup.sha512", base, labels[i]);
+      file = fopen(path, "w");
+      MCTF_ASSERT_PTR_NONNULL(file, cleanup, "cannot create backup checksum file");
+      fclose(file);
+      file = NULL;
+
+      for (int j = 0; j < 2; j++)
+      {
+         pgmoneta_snprintf(oldest_file, sizeof(oldest_file), "%s/primary/backup/%s/data/%s", base, labels[0], names[j]);
+         pgmoneta_snprintf(path, sizeof(path), "%s/primary/backup/%s/data/%s", base, labels[i], names[j]);
+         if (i == 0)
+         {
+            file = fopen(path, "w");
+            MCTF_ASSERT_PTR_NONNULL(file, cleanup, "cannot create backup file");
+            fprintf(file, "%s", names[j]);
+            fclose(file);
+            file = NULL;
+         }
+         else
+         {
+            MCTF_ASSERT_INT_EQ(pgmoneta_symlink_file(path, oldest_file), 0, cleanup, "cannot create backup link");
+         }
+      }
+   }
+
+   /* A directory in place of the temporary link makes moving the link "b" fail, also for root */
+   pgmoneta_snprintf(blocker, sizeof(blocker), "%s/primary/backup/%s/data/b.tmp", base, labels[2]);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(blocker), 0, cleanup, "blocking directory creation failed");
+   pgmoneta_snprintf(oldest_info, sizeof(oldest_info), "%s/primary/backup/%s/backup.info", base, labels[0]);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_delete(0, label), 1, cleanup, "delete ignored a link that could not be moved");
+   MCTF_ASSERT(pgmoneta_exists(oldest_info), cleanup, "failed delete removed the backup");
+   for (int j = 0; j < 2; j++)
+   {
+      pgmoneta_snprintf(path, sizeof(path), "%s/primary/backup/%s/data/%s", base, labels[2], names[j]);
+      MCTF_ASSERT(pgmoneta_is_symlink_valid(path), cleanup, "failed delete broke the link %s", names[j]);
+   }
+
+   MCTF_ASSERT_INT_EQ(rmdir(blocker), 0, cleanup, "cannot remove the blocking directory");
+   MCTF_ASSERT_INT_EQ(pgmoneta_delete(0, label), 0, cleanup, "delete retry failed");
+   MCTF_ASSERT(!pgmoneta_exists(oldest_info), cleanup, "successful retry left the backup");
+   for (int j = 0; j < 2; j++)
+   {
+      pgmoneta_snprintf(path, sizeof(path), "%s/primary/backup/%s/data/%s", base, labels[2], names[j]);
+      file = fopen(path, "r");
+      MCTF_ASSERT_PTR_NONNULL(file, cleanup, "the newest backup lost the file %s", names[j]);
+      MCTF_ASSERT_INT_EQ(fgetc(file), names[j][0], cleanup, "the newest backup has the wrong content in %s", names[j]);
+      fclose(file);
+      file = NULL;
+   }
+
+cleanup:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   if (created)
+   {
+      pgmoneta_delete_directory(base);
+   }
+   if (initialized)
+   {
+      pgmoneta_test_teardown();
+   }
+   shmem = saved_shmem;
+   free(config);
    MCTF_FINISH();
 }
