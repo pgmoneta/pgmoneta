@@ -123,6 +123,10 @@ static int plan_target_labels(struct art* backups, struct pgbackrest_backup_info
 static int check_reusable(struct pgbackrest_backup_info* b, char* target_data_dir);
 static bool has_comment(char* comments, char* expected);
 static void report_plan(struct art* backups, struct pgbackrest_backup_info* bck);
+static int check_source_wal(char* source_wal_dir, struct art* backups, struct pgbackrest_backup_info* bck);
+static bool source_wal_exists(char* source_wal_dir, char* segment);
+static int wal_segment_size(char* wal, char* lsn, size_t* segsize);
+static uint64_t wal_segno(char* wal, size_t segsize);
 static int remove_left_over(struct pgbackrest_backup_info* b, char* target_data_dir);
 static int load_migrated_manifest(struct art* manifests, struct pgbackrest_backup_info* b, char* target_data_dir);
 static int get_existing_wal(char* target_wal_dir, struct art** existing);
@@ -251,6 +255,10 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
 
    if (dry_run)
    {
+      if (check_source_wal(source_wal_dir, backups, bck))
+      {
+         goto error;
+      }
       report_plan(backups, bck);
       goto done;
    }
@@ -576,7 +584,157 @@ report_plan(struct art* backups, struct pgbackrest_backup_info* bck)
       pgmoneta_log_info("%s: %s as %s", b->backup_id, what, b->target_backup_id);
    }
 }
+/* Every WAL segment each backup to migrate needs must be in the pgBackRest archive */
+static int
+check_source_wal(char* source_wal_dir, struct art* backups, struct pgbackrest_backup_info* bck)
+{
+   struct pgbackrest_backup_info* b = NULL;
+   char* name = NULL;
+   size_t segsize = 0;
+   uint32_t start_tli = 0;
+   uint32_t stop_tli = 0;
+   bool found = false;
 
+   for (int i = 0; i <= bck->backup_chain_size; i++)
+   {
+      b = chain_backup(backups, bck, i);
+      if (b->action == LABEL_REUSE)
+      {
+         continue;
+      }
+
+      if (get_current_timeline(b->archive_start, &start_tli) || get_current_timeline(b->archive_stop, &stop_tli))
+      {
+         return 1;
+      }
+
+      /* The archive is compressed, so the segment size comes from where the LSNs fall in their segments */
+      if (wal_segment_size(b->archive_start, b->lsn_start, &segsize) &&
+          wal_segment_size(b->archive_stop, b->lsn_stop, &segsize))
+      {
+         /* Both LSNs are in the first segment of their log, so only the ends can be checked */
+         if (!source_wal_exists(source_wal_dir, b->archive_start) ||
+             !source_wal_exists(source_wal_dir, b->archive_stop))
+         {
+            goto missing;
+         }
+         continue;
+      }
+
+      for (uint64_t segno = wal_segno(b->archive_start, segsize); segno <= wal_segno(b->archive_stop, segsize); segno++)
+      {
+         found = false;
+         for (uint32_t tli = start_tli; tli <= stop_tli && !found; tli++)
+         {
+            name = pgmoneta_wal_file_name(tli, segno, (int)segsize);
+            if (name == NULL)
+            {
+               return 1;
+            }
+            found = source_wal_exists(source_wal_dir, name);
+            if (!found && tli == stop_tli)
+            {
+               printf("%s: WAL segment %s is missing from %s\n", b->backup_id, name, source_wal_dir);
+               pgmoneta_log_error("%s: WAL segment %s is missing from %s", b->backup_id, name, source_wal_dir);
+            }
+            free(name);
+            name = NULL;
+         }
+         if (!found)
+         {
+            return 1;
+         }
+      }
+   }
+
+   return 0;
+
+missing:
+   printf("%s: WAL from %s to %s is missing from %s\n", b->backup_id, b->archive_start, b->archive_stop, source_wal_dir);
+   pgmoneta_log_error("%s: WAL from %s to %s is missing from %s", b->backup_id, b->archive_start, b->archive_stop, source_wal_dir);
+   return 1;
+}
+
+/*
+ * The log part of a segment name is the high half of an LSN in it, and the
+ * segment part is the low half divided by the segment size
+ */
+static int
+wal_segment_size(char* wal, char* lsn, size_t* segsize)
+{
+   char seg_hex[9];
+   char* slash = NULL;
+   uint64_t seg = 0;
+   uint64_t low = 0;
+
+   if (wal == NULL || lsn == NULL || (slash = strchr(lsn, '/')) == NULL)
+   {
+      return 1;
+   }
+
+   memset(seg_hex, 0, sizeof(seg_hex));
+   memcpy(seg_hex, wal + 16, 8);
+   seg = strtoull(seg_hex, NULL, 16);
+   low = strtoull(slash + 1, NULL, 16);
+
+   if (seg == 0)
+   {
+      return 1;
+   }
+
+   /* PostgreSQL allows 1 MB to 1 GB segments */
+   for (uint64_t size = 1024 * 1024; size <= 1024 * 1024 * 1024; size *= 2)
+   {
+      if (low / size == seg)
+      {
+         *segsize = (size_t)size;
+         return 0;
+      }
+   }
+
+   return 1;
+}
+
+static uint64_t
+wal_segno(char* wal, size_t segsize)
+{
+   char log_hex[9];
+   char seg_hex[9];
+
+   memset(log_hex, 0, sizeof(log_hex));
+   memset(seg_hex, 0, sizeof(seg_hex));
+   memcpy(log_hex, wal + 8, 8);
+   memcpy(seg_hex, wal + 16, 8);
+
+   return strtoull(log_hex, NULL, 16) * (0x100000000ULL / segsize) + strtoull(seg_hex, NULL, 16);
+}
+
+/* pgBackRest keeps a segment as <16 hex dir>/<segment>-<checksum>[.ext] */
+static bool
+source_wal_exists(char* source_wal_dir, char* segment)
+{
+   char dir[MAX_PATH];
+   DIR* d = NULL;
+   struct dirent* entry = NULL;
+   size_t len = strlen(segment);
+   bool found = false;
+
+   pgmoneta_snprintf(dir, sizeof(dir), "%s%.16s", source_wal_dir, segment);
+   d = opendir(dir);
+   if (d == NULL)
+   {
+      return false;
+   }
+
+   while (!found && (entry = readdir(d)) != NULL)
+   {
+      found = !strncmp(entry->d_name, segment, len) &&
+              (entry->d_name[len] == '-' || entry->d_name[len] == '.' || entry->d_name[len] == '\0');
+   }
+
+   closedir(d);
+   return found;
+}
 static int
 remove_left_over(struct pgbackrest_backup_info* b, char* target_data_dir)
 {

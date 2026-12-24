@@ -112,14 +112,40 @@ prepare_muse(char* conf, size_t size, bool with_chain)
                         "%s={\"backup-archive-start\":\"000000010000000000000002\",\"backup-archive-stop\":\"000000010000000000000002\","
                         "\"backup-info-size\":1000,\"backup-lsn-start\":\"0/2000028\",\"backup-lsn-stop\":\"0/2000100\","
                         "\"backup-timestamp-start\":%d,\"backup-type\":\"full\",\"db-id\":1}\n"
-                        "%s={\"backup-archive-start\":\"000000010000000000000004\",\"backup-archive-stop\":\"000000010000000000000004\","
-                        "\"backup-info-size\":1000,\"backup-lsn-start\":\"0/4000028\",\"backup-lsn-stop\":\"0/4000100\","
+                        "%s={\"backup-archive-start\":\"000000010000000000000004\",\"backup-archive-stop\":\"000000010000000000000006\","
+                        "\"backup-info-size\":1000,\"backup-lsn-start\":\"0/4000028\",\"backup-lsn-stop\":\"0/6000100\","
                         "\"backup-prior\":\"%s\",\"backup-reference\":[\"%s\"],"
                         "\"backup-timestamp-start\":%d,\"backup-type\":\"incr\",\"db-id\":1}\n"
                         "\n[db:history]\n"
                         "1={\"db-system-id\":" MUSE_SYSTEM_ID ",\"db-version\":\"17\"}\n",
                         MUSE_BACKUP_ID, MUSE_FULL_START, MUSE_INCR_ID, MUSE_BACKUP_ID, MUSE_BACKUP_ID, MUSE_INCR_START);
       if (write_file(path, content))
+      {
+         return 1;
+      }
+      /* The WAL the full and the incremental need, as pgBackRest archives it */
+      pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000", muse_dir);
+      if (pgmoneta_mkdir(path))
+      {
+         return 1;
+      }
+      pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000/000000010000000000000002-abc.gz", muse_dir);
+      if (write_file(path, ""))
+      {
+         return 1;
+      }
+      pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000/000000010000000000000004-def.gz", muse_dir);
+      if (write_file(path, ""))
+      {
+         return 1;
+      }
+      pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000/000000010000000000000005-123.gz", muse_dir);
+      if (write_file(path, ""))
+      {
+         return 1;
+      }
+      pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000/000000010000000000000006-456.gz", muse_dir);
+      if (write_file(path, ""))
       {
          return 1;
       }
@@ -458,6 +484,61 @@ MCTF_TEST(test_muse_already_migrated_writes_nothing)
    MCTF_ASSERT(output != NULL && strstr(output, "already migrated") != NULL, cleanup, "pgmoneta-muse didn't say the backup is already migrated");
    pgmoneta_snprintf(path, sizeof(path), "%s/target/primary/wal", muse_dir);
    MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "pgmoneta-muse wrote into the target");
+
+cleanup:
+   free(output);
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+MCTF_TEST(test_muse_dry_run_missing_wal)
+{
+   char conf[MAX_PATH];
+   char path[MAX_PATH];
+   char* output = NULL;
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   /* A pgBackRest repository with a backup, but nothing in the WAL archive */
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), true), cleanup, "could not prepare the migration");
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000", muse_dir);
+   pgmoneta_delete_directory(path);
+
+   MCTF_ASSERT(!run_muse_with(conf, "-d -b " MUSE_BACKUP_ID, &exit_code, &output), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code != 0, cleanup, "the dry run passed without the WAL the backup needs");
+   MCTF_ASSERT(output != NULL && strstr(output, "is missing from") != NULL, cleanup, "the dry run didn't say the WAL is missing");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary", muse_dir);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "the dry run wrote into the target");
+
+cleanup:
+   free(output);
+   pgmoneta_delete_directory(muse_dir);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_muse_dry_run_missing_wal_in_range)
+{
+   char conf[MAX_PATH];
+   char path[MAX_PATH];
+   char* output = NULL;
+   int exit_code = 0;
+
+   pgmoneta_test_setup();
+
+   /* The incremental needs 04 to 06, and only the segment in the middle is gone */
+   MCTF_ASSERT(!prepare_muse(conf, sizeof(conf), true), cleanup, "could not prepare the migration");
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000/000000010000000000000005-123.gz", muse_dir);
+   MCTF_ASSERT(!pgmoneta_delete_file(path, NULL), cleanup, "could not remove the WAL segment");
+
+   MCTF_ASSERT(!run_muse_with(conf, "-d -b " MUSE_INCR_ID, &exit_code, &output), cleanup, "could not run pgmoneta-muse");
+
+   MCTF_ASSERT(exit_code != 0, cleanup, "the dry run passed with a WAL segment missing in the range");
+   MCTF_ASSERT(output != NULL && strstr(output, "000000010000000000000005 is missing from") != NULL, cleanup, "the dry run didn't name the missing segment");
+   pgmoneta_snprintf(path, sizeof(path), "%s/target/primary", muse_dir);
+   MCTF_ASSERT(!pgmoneta_exists(path), cleanup, "the dry run wrote into the target");
 
 cleanup:
    free(output);
