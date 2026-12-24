@@ -129,6 +129,12 @@ pgmoneta_parse_yaml_config(const char* filename, config_t* config)
                free(current_key);
                current_key = NULL;
             }
+            else if (current_key)
+            {
+               fprintf(stderr, "Unknown key in YAML configuration: %s\n", current_key);
+               rc = -1;
+               done = 1;
+            }
             break;
 
          case YAML_SEQUENCE_END_EVENT:
@@ -211,6 +217,17 @@ handle_scalar_event(yaml_event_t* event, parser_state_t* state,
             {
                pgmoneta_copy_string(value, &config->configuration_file);
             }
+            else if (pgmoneta_compare_string(*current_key, "rules") && strlen(value) == 0)
+            {
+               /* An empty "rules:" means no rules */
+            }
+            else
+            {
+               fprintf(stderr, "Unknown key in YAML configuration: %s\n", *current_key);
+               free(*current_key);
+               *current_key = NULL;
+               return 1;
+            }
             free(*current_key);
             *current_key = NULL;
          }
@@ -223,9 +240,10 @@ handle_scalar_event(yaml_event_t* event, parser_state_t* state,
          }
          else
          {
-            // Handle other rule properties if needed
+            fprintf(stderr, "Unknown rule in YAML configuration: %s (a rule is a list of operations or xids)\n", *current_key);
             free(*current_key);
             *current_key = NULL;
+            return 1;
          }
          break;
 
