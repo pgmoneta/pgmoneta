@@ -36,6 +36,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -79,6 +80,63 @@ cleanup:
    if (config != NULL)
    {
       /* Don't leave the lock held for the following tests */
+      atomic_store(&config->common.log_lock, STATE_FREE);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_logging_error_under_rlimit_nproc)
+{
+   struct main_configuration* config = NULL;
+   int old_level = PGMONETA_LOGGING_LEVEL_INFO;
+   pid_t pid = -1;
+   int status = 0;
+   bool finished = false;
+
+   pgmoneta_test_setup();
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration is null");
+
+   old_level = config->common.log_level;
+   config->common.log_level = PGMONETA_LOGGING_LEVEL_DEBUG5;
+
+   pid = fork();
+   if (pid == 0)
+   {
+#ifdef RLIMIT_NPROC
+      struct rlimit rl = {0, 0};
+      setrlimit(RLIMIT_NPROC, &rl);
+#endif
+      pgmoneta_log_error("test_logging_error_under_rlimit_nproc: error under RLIMIT_NPROC");
+      _exit(0);
+   }
+
+   MCTF_ASSERT(pid > 0, cleanup, "could not fork child");
+
+   for (int i = 0; i < 500; i++)
+   {
+      if (waitpid(pid, &status, WNOHANG) == pid)
+      {
+         finished = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+         pid = -1;
+         break;
+      }
+      usleep(10000);
+   }
+
+   MCTF_ASSERT(finished, cleanup, "logging error hung under RLIMIT_NPROC");
+   MCTF_ASSERT_INT_EQ(atomic_load(&config->common.log_lock), STATE_FREE, cleanup, "log lock not released");
+
+cleanup:
+   if (pid > 0)
+   {
+      stop(pid);
+   }
+   if (config != NULL)
+   {
+      config->common.log_level = old_level;
       atomic_store(&config->common.log_lock, STATE_FREE);
    }
    pgmoneta_test_teardown();
