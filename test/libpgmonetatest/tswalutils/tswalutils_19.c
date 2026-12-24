@@ -33,7 +33,9 @@
 #include <deque.h>
 #include <walfile/pg_control.h>
 #include <walfile/rm_heap.h>
+#include <walfile/rm_xact.h>
 #include <walfile/rmgr.h>
+#include <walfile/sinval.h>
 #include <utils.h>
 #include <value.h>
 #include <tsclient.h>
@@ -362,4 +364,98 @@ error:
    }
    pgmoneta_destroy_walfile(wf);
    return NULL;
+}
+
+/* A dropped stats item from PostgreSQL 18 on, where the object id is split in two halves */
+struct prepare_stats_item_v18
+{
+   int kind;
+   oid dboid;
+   uint32_t objid_lo;
+   uint32_t objid_hi;
+};
+
+/* Appends one array at a MAXALIGN'ed cursor, the way PostgreSQL lays out a PREPARE record */
+static uint32_t
+append_prepare_array(char* payload, uint32_t offset, const void* src, size_t len)
+{
+   memcpy(payload + offset, src, len);
+
+   return offset + (uint32_t)MAXALIGN(len);
+}
+
+struct walfile*
+pgmoneta_test_generate_prepare_stats_wal_v19(void)
+{
+   struct walfile* wf = NULL;
+   struct decoded_xlog_record* rec = NULL;
+   struct xl_xact_prepare_v15 hdr;
+   struct rel_file_node commit_rels[PREPARE_COMMIT_RELS] = {
+      {PREPARE_SPC, PREPARE_DB, 16384},
+      {PREPARE_SPC, PREPARE_DB, 16385}};
+   struct rel_file_node abort_rels[PREPARE_ABORT_RELS] = {
+      {PREPARE_SPC, PREPARE_DB, 16386},
+      {PREPARE_SPC, PREPARE_DB, 16387}};
+   struct prepare_stats_item_v18 commit_stats[PREPARE_COMMIT_STATS] = {
+      {PREPARE_STATS_KIND, PREPARE_DB, 16384, 1},
+      {PREPARE_STATS_KIND, PREPARE_DB, 16385, 0}};
+   struct prepare_stats_item_v18 abort_stats[PREPARE_ABORT_STATS] = {
+      {PREPARE_STATS_KIND, PREPARE_DB, 16386, 0}};
+   transaction_id subxacts[PREPARE_SUBXACTS] = {PREPARE_SUBXACT_FIRST, PREPARE_SUBXACT_SECOND};
+   union shared_invalidation_message msgs[PREPARE_INVALMSGS];
+   uint16_t gidlen = (uint16_t)strlen(PREPARE_GID) + 1;
+   char payload[512];
+   uint32_t len = 0;
+
+   memset(msgs, 0, sizeof(msgs));
+   msgs[0].cc.id = PREPARE_INVAL_FIRST;
+   msgs[0].cc.db_id = PREPARE_DB;
+   msgs[1].cc.id = PREPARE_INVAL_SECOND;
+   msgs[1].cc.db_id = PREPARE_DB;
+
+   memset(&hdr, 0, sizeof(hdr));
+   hdr.xid = PREPARE_XID;
+   hdr.database = PREPARE_DB;
+   hdr.prepared_at = RANDOM_TIME;
+   hdr.nsubxacts = PREPARE_SUBXACTS;
+   hdr.ncommitrels = PREPARE_COMMIT_RELS;
+   hdr.nabortrels = PREPARE_ABORT_RELS;
+   hdr.ncommitstats = PREPARE_COMMIT_STATS;
+   hdr.nabortstats = PREPARE_ABORT_STATS;
+   hdr.ninvalmsgs = PREPARE_INVALMSGS;
+   hdr.gidlen = gidlen;
+
+   memset(payload, 0, sizeof(payload));
+
+   len = append_prepare_array(payload, len, &hdr, sizeof(hdr));
+   len = append_prepare_array(payload, len, PREPARE_GID, gidlen);
+   len = append_prepare_array(payload, len, subxacts, sizeof(subxacts));
+   len = append_prepare_array(payload, len, commit_rels, sizeof(commit_rels));
+   len = append_prepare_array(payload, len, abort_rels, sizeof(abort_rels));
+   len = append_prepare_array(payload, len, commit_stats, sizeof(commit_stats));
+   len = append_prepare_array(payload, len, abort_stats, sizeof(abort_stats));
+   len = append_prepare_array(payload, len, msgs, sizeof(msgs));
+
+   hdr.total_len = len;
+   memcpy(payload, &hdr, sizeof(hdr));
+
+   wf = create_walfile_shell();
+   if (wf == NULL)
+   {
+      return NULL;
+   }
+
+   rec = create_record(RM_XACT_ID, XLOG_XACT_PREPARE, PREPARE_XID, payload, len);
+   if (rec == NULL || pgmoneta_deque_add(wf->records, NULL, (uintptr_t)rec, ValueRef))
+   {
+      if (rec != NULL)
+      {
+         free(rec->main_data);
+         free(rec);
+      }
+      pgmoneta_destroy_walfile(wf);
+      return NULL;
+   }
+
+   return wf;
 }

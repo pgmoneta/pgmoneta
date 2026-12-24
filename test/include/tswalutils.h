@@ -123,6 +123,92 @@ enum walfilter_later_record {
 struct walfile*
 pgmoneta_test_generate_walfilter_conflict_wal_v17(enum walfilter_later_record later);
 
+/* What the prepare generators below put in their XLOG_XACT_PREPARE record */
+#define PREPARE_GID            "pgmoneta_prepare_gid"
+#define PREPARE_XID            4242
+#define PREPARE_DB             5
+#define PREPARE_SPC            1663
+#define PREPARE_SUBXACTS       2
+#define PREPARE_SUBXACT_FIRST  4243
+#define PREPARE_SUBXACT_SECOND 4244
+#define PREPARE_COMMIT_RELS    2
+#define PREPARE_ABORT_RELS     2
+#define PREPARE_INVALMSGS      2
+#define PREPARE_INVAL_FIRST    82
+#define PREPARE_INVAL_SECOND   81
+
+/* How RELPATHPERM() renders the four relations, in order */
+#define PREPARE_COMMIT_RELPATHS "base/5/16384 base/5/16385"
+#define PREPARE_ABORT_RELPATHS  "base/5/16386 base/5/16387"
+
+/* The dropped stats of PREPARE_SHAPE_DROPPED_STATS, and how pg_waldump prints them */
+#define PREPARE_STATS_KIND        2
+#define PREPARE_COMMIT_STATS      2
+#define PREPARE_ABORT_STATS       1
+#define PREPARE_COMMIT_STATS_TEXT "commit dropped stats: 2/5/16384 2/5/16385"
+#define PREPARE_ABORT_STATS_TEXT  "abort dropped stats: 2/5/16386"
+
+/* From PostgreSQL 18 the object id is 64 bits, and the first commit stat uses the upper half */
+#define PREPARE_COMMIT_STATS_TEXT_V18 "commit dropped stats: 2/5/4294983680 2/5/16385"
+
+/* The replication origin of PREPARE_SHAPE_ORIGIN, and how pg_waldump prints it */
+#define PREPARE_ORIGIN_NODE 3
+#define PREPARE_ORIGIN_LSN  (((uint64_t)1 << 32) | 0x28)
+#define PREPARE_ORIGIN_TEXT "; origin: node 3, lsn 1/28, at "
+
+/* The counts and lengths that the corrupt shapes claim */
+#define PREPARE_BAD_INVALMSGS 1000
+#define PREPARE_SHORT_DATALEN 40
+
+/**
+ * What a prepare generator puts in its XLOG_XACT_PREPARE record.
+ *
+ * PREPARE_SHAPE_WELL_FORMED is what PostgreSQL writes. The others are records that a
+ * truncated segment or a corrupted header could present, and none of them may make
+ * pgmoneta read outside the record.
+ */
+enum prepare_shape {
+   PREPARE_SHAPE_WELL_FORMED,          /**< Two of every array, initfileinval off */
+   PREPARE_SHAPE_DROPPED_STATS,        /**< Also two commit and one abort dropped stat (PostgreSQL 15 and later) */
+   PREPARE_SHAPE_INITFILEINVAL,        /**< Well formed, with initfileinval set */
+   PREPARE_SHAPE_ORIGIN,               /**< Well formed, from replication origin PREPARE_ORIGIN_NODE (PostgreSQL 15 and later) */
+   PREPARE_SHAPE_GID_PAST_END,         /**< gidlen reaches past the end of the record */
+   PREPARE_SHAPE_GID_PADDING_PAST_END, /**< The GID ends at the record end, so its alignment padding does not fit */
+   PREPARE_SHAPE_COUNT_PAST_END,       /**< ninvalmsgs claims PREPARE_BAD_INVALMSGS messages */
+   PREPARE_SHAPE_NEGATIVE_COUNT,       /**< nsubxacts and ninvalmsgs are negative */
+   PREPARE_SHAPE_SHORT_RECORD,         /**< The record is shorter than the on-disk header */
+};
+
+/**
+ * Generate a WAL file with a single XLOG_XACT_PREPARE record in the PostgreSQL 15 and
+ * later on-disk layout, in a segment carrying the PostgreSQL 17 WAL magic number.
+ * @param shape The record to build
+ * @return The generated walfile, or NULL on failure
+ */
+struct walfile*
+pgmoneta_test_generate_prepare_wal_v17(enum prepare_shape shape);
+
+/**
+ * The PostgreSQL 14 counterpart of pgmoneta_test_generate_prepare_wal_v17(): the same
+ * contents in the PostgreSQL 14 on-disk layout, which has no dropped-stats arrays, in
+ * a segment carrying the PostgreSQL 14 WAL magic number so that the version 14 decoder
+ * is used. PREPARE_SHAPE_DROPPED_STATS and PREPARE_SHAPE_ORIGIN are not available and
+ * return NULL.
+ * @param shape The record to build
+ * @return The generated walfile, or NULL on failure
+ */
+struct walfile*
+pgmoneta_test_generate_prepare_wal_v14(enum prepare_shape shape);
+
+/**
+ * Generate a WAL file with the PREPARE_SHAPE_DROPPED_STATS record in the PostgreSQL 18
+ * and later on-disk layout, where each dropped stats item is 4 bytes larger, in a
+ * segment carrying the PostgreSQL 19 WAL magic number.
+ * @return The generated walfile, or NULL on failure
+ */
+struct walfile*
+pgmoneta_test_generate_prepare_stats_wal_v19(void);
+
 /**
  * Generate a PostgreSQL 19 WAL file with CHECKPOINT_SHUTDOWN record.
  * Uses the official PostgreSQL 19 WAL magic number (0xD122) and XLP flags.
