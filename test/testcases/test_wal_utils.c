@@ -50,6 +50,7 @@
 #include <err.h>
 #include <getopt.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1025,6 +1026,67 @@ cleanup:
       unlink(path);
       free(path);
    }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_MAX(test_wal_logicalmsg_desc_payload, 3)
+{
+   const unsigned char payload[] = {0x00, 0xFF, 0x0A, 0x7F, 0x80, 0x00};
+   const size_t sizes[] = {0, 1, sizeof(payload)};
+   const char* expected[] = {
+      "transactional, prefix \"p\"; payload (0 bytes): ",
+      "transactional, prefix \"p\"; payload (1 bytes): 00",
+      "transactional, prefix \"p\"; payload (6 bytes): 00 FF 0A 7F 80 00"};
+   const char* header = "transactional, prefix \"p\"; payload (524288 bytes): ";
+   const size_t large = 512 * 1024;
+   struct decoded_xlog_record record = {0};
+   struct xl_logical_message* msg = NULL;
+   char* desc = NULL;
+
+   pgmoneta_test_setup();
+
+   msg = calloc(1, offsetof(struct xl_logical_message, message) + 2 + large);
+   MCTF_ASSERT_PTR_NONNULL(msg, cleanup, "failed to allocate logical message");
+
+   msg->transactional = true;
+   msg->prefix_size = 2;
+   memcpy(msg->message, "p", 2);
+   memcpy(msg->message + msg->prefix_size, payload, sizeof(payload));
+
+   record.header.xl_info = XLOG_LOGICAL_MESSAGE;
+   record.main_data = (char*)msg;
+
+   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+   {
+      msg->message_size = sizes[i];
+      record.main_data_len = offsetof(struct xl_logical_message, message) + msg->prefix_size + sizes[i];
+
+      desc = pgmoneta_wal_logicalmsg_desc(NULL, &record);
+      MCTF_ASSERT_STR_EQ(desc, expected[i], cleanup, "logical message description mismatch");
+      free(desc);
+      desc = NULL;
+   }
+
+   /* The time must not grow with the square of the payload size */
+   msg->message_size = large;
+   record.main_data_len = offsetof(struct xl_logical_message, message) + msg->prefix_size + large;
+
+   desc = pgmoneta_wal_logicalmsg_desc(NULL, &record);
+   MCTF_ASSERT_PTR_NONNULL(desc, cleanup, "no description for a large logical message");
+   MCTF_ASSERT(strlen(desc) == strlen(header) + 3 * large - 1, cleanup, "large logical message has the wrong length");
+   free(desc);
+   desc = NULL;
+
+   /* A payload that is one byte larger than the record is not read */
+   record.main_data_len--;
+
+   desc = pgmoneta_wal_logicalmsg_desc(NULL, &record);
+   MCTF_ASSERT_STR_EQ(desc, header, cleanup, "payload larger than the record must not be read");
+
+cleanup:
+   free(desc);
+   free(msg);
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
