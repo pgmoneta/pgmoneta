@@ -20,7 +20,7 @@ For installation, configuration and usage see **21-walbridge.md**.
 
 ## How it works
 
-1. **Startup**: `pgmoneta-walbridge` loads configuration and credentials, then opens the configured server WAL directory. The LSN map is `<wal dir>/walbridge.lsnmap`.
+1. **Startup**: `pgmoneta-walbridge` loads configuration and credentials, then opens the configured server WAL directory. The LSN map is `<base_dir>/<server>/walbridge/walbridge.lsnmap`, outside the raw WAL directory that the WAL client scans, compresses and encrypts; a map left in the raw WAL directory by an earlier version is moved there on startup. It also caches the primary's `server_version_num`, so the WAL client can start from the replication slot.
 
 2. **Receiver**: runs the existing pgmoneta WAL client to fetch and durably retain raw PostgreSQL 18 WAL. It does not translate or create a target-version WAL cache. It supervises the client and prunes raw segments only after persisted downstream feedback permits it.
 
@@ -35,7 +35,7 @@ For installation, configuration and usage see **21-walbridge.md**.
 
 5. **Downstream stream layout**: records are laid out at 8-byte aligned positions starting at LSN 40 (after the 40-byte long page header with 19.x magic `0xD122`), chained via `xl_prev`, padded with `MAXALIGN`, and finished with a segment switch + tail pad. Exactly like PostgreSQL, a record that does not fit in the remaining page space continues across the page boundary (partial header or data, then a continuation page carrying `XLP_FIRST_IS_CONTRECORD` and `xlp_rem_len`), so no zero gap is ever left between records. The downstream LSNs are entirely independent of the upstream LSNs.
 
-6. **LSN map and retention**: the map stores `upstream_lsn downstream_lsn` pairs. On a standby status update, the sender maps durable downstream flush feedback backwards and atomically persists it in `<wal dir>/walbridge.lsnmap.feedback`. The receiver retains the raw segment containing that upstream LSN and prunes only older raw segments. `READ_REPLICATION_SLOT` reports the retained downstream floor.
+6. **LSN map and retention**: the map stores `upstream_lsn downstream_lsn` pairs. On a standby status update, the sender maps durable downstream flush feedback backwards and atomically persists it in `<base_dir>/<server>/walbridge/walbridge.lsnmap.feedback`. The receiver retains the raw segment containing that upstream LSN and prunes only older raw segments. `READ_REPLICATION_SLOT` reports the retained downstream floor.
 
 7. **Protocol**: the sender is a raw-socket physical replication server (no TLS or metrics). It authenticates against `pgmoneta_users.conf`, answers `IDENTIFY_SYSTEM` and `READ_REPLICATION_SLOT`, and accepts `START_REPLICATION`.
 

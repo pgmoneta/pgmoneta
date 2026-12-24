@@ -25,7 +25,10 @@ only when serving a downstream physical replication client.
 - Both links of the chain use **SCRAM-SHA-256**: the upstream connection from the receiver to the PostgreSQL 18 primary, and the downstream connection from the PostgreSQL 19 client to the sender. Credentials on both links come from the per-server `user` and `pgmoneta_users.conf`.
 - The raw upstream WAL archive is `<base_dir>/<server-section>/wal/`. The LSN
   map and durable feedback watermark are `walbridge.lsnmap` and
-  `walbridge.lsnmap.feedback` in that directory.
+  `walbridge.lsnmap.feedback` in `<base_dir>/<server-section>/walbridge/`.
+  Earlier versions kept them in the raw WAL archive; walbridge moves them on
+  startup. If a map there was already compressed or encrypted, walbridge
+  stops: restore it in place with `pgmoneta-cli decrypt` / `decompress` first.
 
 ## Usage
 
@@ -104,7 +107,8 @@ from its downstream LSN. It is not a bootable PG19 standby.
   raw WAL → decode → translate → encode.
 - A replica reconnect after the map was reset (restart) requires the replica to be re-based on the rebuilt stream.
 - Only physical replication is supported; `BASE_BACKUP`/extended-protocol requests are rejected.
-- Timeline changes during a stream are not supported.
+- Upstream timeline changes (a failover or promotion of the primary) are not
+  supported; the downstream client needs a fresh base backup afterwards.
 - If the LSN map is removed or rebuilt, existing downstream LSNs are no
   longer usable and the downstream client must be re-based.
 - Upstream WAL is fetched via the existing pgmoneta WAL client; the primary must be at `wal_level = replica` or `logical`.
