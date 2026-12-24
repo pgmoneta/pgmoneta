@@ -287,6 +287,11 @@ MCTF_TEST(test_walfilter_cli_invalid_rules)
       "  - xids:\n    - -5\n",
       "  - xids:\n    - 99999999999\n",
       "  - operations:\n    - DELET\n",
+      "  - xid:\n    - 5880\n",
+      "  - operation:\n    - DELETE\n",
+      "  - xids: 1000\n",
+      "  - xids:\n    - 1000\nrule:\n  - xids:\n    - 1000\n",
+      "  - xids:\n    - 1000\ncompresion: zstd\n",
    };
 
    pgmoneta_test_setup();
