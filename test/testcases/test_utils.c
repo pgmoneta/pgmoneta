@@ -1257,6 +1257,55 @@ cleanup:
    MCTF_FINISH();
 }
 
+/* The size is not a multiple of the block size, so the tail is written without O_DIRECT (#2086) */
+MCTF_TEST(test_utils_copy_file_direct_io)
+{
+   struct main_configuration* config = (struct main_configuration*)shmem;
+   int modes[2] = {DIRECT_IO_AUTO, DIRECT_IO_ON};
+   char base[MAX_PATH];
+   char from[MAX_PATH];
+   char to[MAX_PATH];
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(base, sizeof(base), "%s/copy_direct_io", TEST_BASE_DIR);
+   pgmoneta_snprintf(from, sizeof(from), "%s/from", base);
+   pgmoneta_snprintf(to, sizeof(to), "%s/to", base);
+
+   pgmoneta_delete_directory(base);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(base), 0, cleanup, "mkdir failed");
+
+   f = fopen(from, "w");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "fopen failed");
+   for (int i = 0; i < 20000; i++)
+   {
+      fputc('a' + (i / 4096), f);
+   }
+   MCTF_ASSERT_INT_EQ(fclose(f), 0, cleanup, "fclose failed");
+   f = NULL;
+
+   for (int i = 0; i < 2; i++)
+   {
+      if (modes[i] == DIRECT_IO_ON && !pgmoneta_direct_io_supported(base))
+      {
+         continue;
+      }
+
+      config->common.direct_io = modes[i];
+      MCTF_ASSERT_INT_EQ(pgmoneta_copy_file(from, to, NULL), 0, cleanup, "copy_file failed");
+      MCTF_ASSERT_INT_EQ((int)pgmoneta_get_file_size(to), 20000, cleanup, "copied file has the wrong size");
+      MCTF_ASSERT(pgmoneta_compare_files(from, to), cleanup, "copied file differs");
+   }
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   config->common.direct_io = DIRECT_IO_OFF;
+   pgmoneta_delete_directory(base);
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_utils_misc)
 {
    char* os = NULL;
