@@ -41,7 +41,23 @@ static int get_controlfile_by_exact_path(int pg_version, const char* control_fil
 int
 pgmoneta_read_control_data(int server, char* directory, struct control_file_data** controldata)
 {
-   struct main_configuration* config = NULL;
+   struct main_configuration* config = (struct main_configuration*)shmem;
+
+   if (config == NULL)
+   {
+      if (controldata != NULL)
+      {
+         *controldata = NULL;
+      }
+      return 1;
+   }
+
+   return pgmoneta_read_control_data_version(config->common.servers[server].version, directory, controldata);
+}
+
+int
+pgmoneta_read_control_data_version(int pg_version, char* directory, struct control_file_data** controldata)
+{
    char* control_data_dir = NULL;
    struct control_file_data* cntldata = NULL;
    bool crc_ok = false;
@@ -50,11 +66,8 @@ pgmoneta_read_control_data(int server, char* directory, struct control_file_data
    {
       return 1;
    }
-
    *controldata = NULL;
-
-   config = (struct main_configuration*)shmem;
-   if (directory == NULL || config == NULL)
+   if (directory == NULL)
    {
       return 1;
    }
@@ -62,7 +75,7 @@ pgmoneta_read_control_data(int server, char* directory, struct control_file_data
    control_data_dir = pgmoneta_append(control_data_dir, directory);
    control_data_dir = pgmoneta_append(control_data_dir, "/global/pg_control");
 
-   if (get_controlfile_by_exact_path(config->common.servers[server].version, control_data_dir, &cntldata, &crc_ok))
+   if (get_controlfile_by_exact_path(pg_version, control_data_dir, &cntldata, &crc_ok))
    {
       pgmoneta_log_error("Failed to retrieve control file from '%s'", control_data_dir);
       goto error;
