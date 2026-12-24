@@ -4361,9 +4361,14 @@ MCTF_TEST(test_walbridge_encoder_reserves_switch_space)
    MCTF_ASSERT_INT_EQ(pgmoneta_wal_store_create(downstream_dir, seed_map, 987654321, wal_size, 8192, 1, &seed), 0, cleanup, "seed store create failed");
    pgmoneta_wal_store_set_checksums(seed, false);
 
-   for (uint32_t image_size = 65350; image_size < 65440; image_size++)
+   for (uint32_t image_size = 65200; image_size < 65440; image_size++)
    {
       uint32_t total_len;
+      uint64_t aligned_len;
+      uint64_t page_rem = 8192 - SIZE_OF_XLOG_LONG_PHD;
+      uint64_t usable_per_page = 8192 - SIZE_OF_XLOG_SHORT_PHD;
+      uint64_t extra_pages;
+      uint64_t placed;
       char* encoded = NULL;
       struct decoded_xlog_record* cand = create_fpi_record(0, image_size);
       if (!cand)
@@ -4379,8 +4384,12 @@ MCTF_TEST(test_walbridge_encoder_reserves_switch_space)
       total_len = ((struct xlog_record*)encoded)->xl_tot_len;
       free(encoded);
 
-      if (SIZE_OF_XLOG_LONG_PHD + MAXALIGN(total_len) > resume_lsn &&
-          SIZE_OF_XLOG_LONG_PHD + MAXALIGN(total_len) <= wal_size - SIZE_OF_XLOG_RECORD)
+      aligned_len = MAXALIGN(total_len);
+      extra_pages = aligned_len <= page_rem ? 0 : (aligned_len - page_rem + usable_per_page - 1) / usable_per_page;
+      placed = aligned_len + extra_pages * SIZE_OF_XLOG_SHORT_PHD;
+
+      if (SIZE_OF_XLOG_LONG_PHD + placed > resume_lsn &&
+          SIZE_OF_XLOG_LONG_PHD + placed <= wal_size - SIZE_OF_XLOG_RECORD)
       {
          filler = create_fpi_record(0, image_size);
          MCTF_ASSERT_PTR_NONNULL(filler, cleanup, "create filler record failed");
@@ -6827,5 +6836,74 @@ MCTF_TEST(test_walbridge_cli_help_flag)
 cleanup:
    free(output);
    pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_wal_store_multipage_segment_boundary)
+{
+   struct lsn_map* map = NULL;
+   struct wal_store* store = NULL;
+   struct decoded_xlog_record* rec = NULL;
+   uint8_t prune[2] = {0x01, 0x07};
+   uint8_t* big_payload = NULL;
+   char base[PATH_MAX];
+   char map_path[PATH_MAX];
+   char downstream_dir[PATH_MAX];
+   uint64_t fsegno = 0;
+   uint64_t fprev = 0;
+   uint64_t fnext = 0;
+
+   pgmoneta_snprintf(base, sizeof(base), "%s", "/tmp/walbridge_test_store_boundary");
+   pgmoneta_delete_directory(base);
+   pgmoneta_mkdir(base);
+   pgmoneta_snprintf(map_path, sizeof(map_path), "%s/lsn.map", base);
+   pgmoneta_snprintf(downstream_dir, sizeof(downstream_dir), "%s/wal", base);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_lsn_map_create(map_path, &map), 0, cleanup, "lsn_map_create failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_store_create(downstream_dir, map, 123456789, 32768, 8192, 1, &store), 0, cleanup,
+                      "wal_store_create failed");
+
+   /* Fill page 0 and page 1 up to 16352 (32 bytes remaining on page 1) */
+   for (int i = 0; i < 600; i++)
+   {
+      pgmoneta_wal_store_get_state(store, &fsegno, &fprev, &fnext);
+      if (fnext >= 16352)
+      {
+         break;
+      }
+      rec = create_decoded_record(RM_HEAP2_ID, XLOG_HEAP2_PRUNE_VACUUM_CLEANUP, fnext, prune, sizeof(prune));
+      MCTF_ASSERT_PTR_NONNULL(rec, cleanup, "create filler record failed");
+      MCTF_ASSERT_INT_EQ(pgmoneta_wal_store_write_record(store, rec), 0, cleanup, "filler write_record failed");
+      destroy_decoded_record(rec);
+      rec = NULL;
+   }
+
+   pgmoneta_wal_store_get_state(store, &fsegno, &fprev, &fnext);
+   MCTF_ASSERT_INT_EQ((int)fnext, 16352, cleanup, "expected next_lsn at 16352 before multi-page record");
+   MCTF_ASSERT_INT_EQ((int)fsegno, 0, cleanup, "expected segment 0 before multi-page record");
+
+   /* total_len = 16381 (MAXALIGN = 16384): 16352 + 16384 = 32736 <= 32744 without headers,
+    * but crosses 3 continuation pages (+72 header bytes) past seg_end (32768), so it must rotate first */
+   big_payload = calloc(1, 16352);
+   MCTF_ASSERT_PTR_NONNULL(big_payload, cleanup, "calloc big_payload failed");
+   rec = create_decoded_record(RM_HEAP2_ID, XLOG_HEAP2_PRUNE_VACUUM_CLEANUP, 16352, big_payload, 16352);
+   MCTF_ASSERT_PTR_NONNULL(rec, cleanup, "create big record failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_store_write_record(store, rec), 0, cleanup,
+                      "multi-page write_record near segment boundary failed");
+   destroy_decoded_record(rec);
+   rec = NULL;
+
+   pgmoneta_wal_store_get_state(store, &fsegno, &fprev, &fnext);
+   MCTF_ASSERT_INT_EQ((int)fsegno, 1, cleanup, "store must rotate to segment 1 before placing multi-page record");
+   /* Segment 1 starts with long header (40) + 16384-byte record + 2 continuation short headers (48) = 16472 */
+   MCTF_ASSERT_INT_EQ((int)fnext, 32768 + 40 + 16384 + 2 * 24, cleanup,
+                      "unexpected next_lsn after placing multi-page record in segment 1");
+
+cleanup:
+   destroy_decoded_record(rec);
+   free(big_payload);
+   pgmoneta_wal_store_destroy(store);
+   pgmoneta_lsn_map_destroy(map);
+   pgmoneta_delete_directory(base);
    MCTF_FINISH();
 }
