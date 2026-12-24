@@ -670,6 +670,16 @@ gcs_upload_files(char* local_root, char* gcs_root, int server, int compression, 
    iter = NULL;
    paths = NULL;
 
+   /* upload data/backup_manifest before the commit markers when present */
+   if (pgmoneta_object_has_backup_manifest(local_root))
+   {
+      if (gcs_send_upload_request(local_root, gcs_root, "data/backup_manifest", NULL, server))
+      {
+         pgmoneta_log_error("GCS upload: failed to upload data/backup_manifest");
+         goto error;
+      }
+   }
+
    /* upload metadata file last (commit marker) */
    if (gcs_send_upload_request(local_root, gcs_root, "backup.manifest", NULL, server))
    {
@@ -1620,6 +1630,29 @@ gcs_download(int server, char* label, char* local_root)
    gcs_root = gcs_get_basepath(server, label);
 
    rc = pgmoneta_object_download(&gcs_ops, gcs_root, server, label, local_root);
+
+   free(gcs_root);
+   return rc;
+}
+
+int
+gcs_download_file(int server, char* label, char* relative_path, char* local_path)
+{
+   char* gcs_root = NULL;
+   int rc = 1;
+
+   if (label == NULL || relative_path == NULL || local_path == NULL)
+   {
+      return 1;
+   }
+
+   gcs_root = gcs_get_basepath(server, label);
+   if (gcs_root == NULL)
+   {
+      return 1;
+   }
+
+   rc = pgmoneta_object_download_file(&gcs_ops, gcs_root, server, relative_path, local_path);
 
    free(gcs_root);
    return rc;

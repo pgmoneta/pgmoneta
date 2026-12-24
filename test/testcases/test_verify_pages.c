@@ -93,7 +93,7 @@ set_page_lsn(struct backup* backup, uint64_t lsn)
       stored = pgmoneta_append(stored, ".aes");
    }
 
-   if (pgmoneta_extract_backup_file(PRIMARY_SERVER, backup->label, stored, NULL, &plain))
+   if (pgmoneta_extract_backup_file(PRIMARY_SERVER, NULL, backup->label, stored, NULL, &plain))
    {
       goto done;
    }
