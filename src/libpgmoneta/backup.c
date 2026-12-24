@@ -90,6 +90,13 @@ pgmoneta_backup(int client_fd, int server, uint8_t compression, uint8_t encrypti
 
    config = (struct main_configuration*)shmem;
 
+   if (config->common.servers[server].cluster_source[0] != '\0')
+   {
+      ec = MANAGEMENT_ERROR_BACKUP_INVALID;
+      pgmoneta_log_error("Backup: Cannot create a backup in a received scope");
+      goto error;
+   }
+
    if (!config->common.servers[server].valid)
    {
       ec = MANAGEMENT_ERROR_BACKUP_INVALID;
@@ -398,6 +405,8 @@ job_error:
       pgmoneta_log_error("Backup: Could not remove %s", incomplete);
       goto error;
    }
+
+   pgmoneta_clustering_changed(server);
 
    if (async)
    {
@@ -834,6 +843,12 @@ pgmoneta_delete_backup(int client_fd, int srv, uint8_t compression, uint8_t encr
    pgmoneta_start_logging();
 
    config = (struct main_configuration*)shmem;
+   if (config->common.servers[srv].cluster_source[0] != '\0')
+   {
+      ec = MANAGEMENT_ERROR_DELETE_BACKUP_RETAINED;
+      pgmoneta_log_error("Delete: Received backups are protected from deletion");
+      goto error;
+   }
 
 #ifdef HAVE_FREEBSD
    clock_gettime(CLOCK_MONOTONIC_FAST, &start_t);
@@ -933,6 +948,8 @@ job_error:
    {
       goto error;
    }
+
+   pgmoneta_clustering_changed(srv);
    if (pgmoneta_management_create_response(payload, srv, &response))
    {
       ec = MANAGEMENT_ERROR_ALLOCATION;
