@@ -121,6 +121,8 @@ gzip_execute_compress(char* name __attribute__((unused)), struct art* nodes)
    server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
    label = (char*)pgmoneta_art_search(nodes, NODE_LABEL);
    backup = (struct backup*)pgmoneta_art_search(nodes, NODE_BACKUP);
+   backup_base = (char*)pgmoneta_art_search(nodes, NODE_BACKUP_BASE);
+   server_backup = (char*)pgmoneta_art_search(nodes, NODE_SERVER_BACKUP);
 
    pgmoneta_log_debug("GZip (compress): %s/%s", config->common.servers[server].name, label);
 
@@ -133,10 +135,6 @@ gzip_execute_compress(char* name __attribute__((unused)), struct art* nodes)
       {
          pgmoneta_workers_initialize(number_of_workers, &workers);
       }
-
-      backup_base = (char*)pgmoneta_art_search(nodes, NODE_BACKUP_BASE);
-      server_backup = (char*)pgmoneta_art_search(nodes, NODE_SERVER_BACKUP);
-      backup = (struct backup*)pgmoneta_art_search(nodes, NODE_BACKUP);
 
       if (pgmoneta_deque_create(true, &excludes))
       {

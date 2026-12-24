@@ -28,6 +28,7 @@
  */
 
 #include <pgmoneta.h>
+#include <art.h>
 #include <compression.h>
 #include <bzip2_compression.h>
 #include <gzip_compression.h>
@@ -35,6 +36,7 @@
 #include <zstandard_compression.h>
 #include <configuration.h>
 #include <fault_inject.h>
+#include <shmem.h>
 #include <stream.h>
 #include <tsclient.h>
 #include <tscommon.h>
@@ -47,7 +49,10 @@
 #include <dirent.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <unistd.h>
 #include <utils.h>
+#include <workflow.h>
+#include <workflow_funcs.h>
 #include <tsclient_helpers.h>
 
 #include <lz4frame.h>
@@ -1736,5 +1741,130 @@ MCTF_TEST_NEGATIVE(test_compression_bzip2_string_invalid_and_null)
 
 cleanup:
    free(out);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_archive_compression_saves_backup_info)
+{
+   static const struct
+   {
+      const char* suffix;
+      struct workflow* (*create)(bool);
+   } cases[] = {
+      {".gz", pgmoneta_create_gzip},
+      {".bz2", pgmoneta_create_bzip2},
+   };
+   char base_dir[MAX_PATH] = {0};
+   char backup_dir[MAX_PATH] = {0};
+   char server_backup[MAX_PATH] = {0};
+   char backup_base[MAX_PATH] = {0};
+   char tarfile[MAX_PATH] = {0};
+   char compressed[MAX_PATH] = {0};
+   char info_file[MAX_PATH] = {0};
+   const char* label = "20260101000000";
+   struct workflow* wf = NULL;
+   struct art* nodes = NULL;
+   struct backup* backup = NULL;
+   FILE* f = NULL;
+   bool shmem_allocated = false;
+   bool config_saved = false;
+
+   pgmoneta_test_setup();
+
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem), 0,
+                         cleanup, "failed to create shared memory");
+      shmem_allocated = true;
+   }
+   else
+   {
+      pgmoneta_test_config_save();
+      config_saved = true;
+   }
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_test_load_conf(TEST_CONF_DIR "/progress/02.conf"), 0, cleanup,
+                      "failed to load test configuration");
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s/archive_compression_%d", pgmoneta_get_tmpdir(), getpid());
+   pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%s/backup", base_dir);
+   pgmoneta_snprintf(server_backup, sizeof(server_backup), "%s/", backup_dir);
+   pgmoneta_snprintf(backup_base, sizeof(backup_base), "%s%s", server_backup, label);
+   pgmoneta_snprintf(tarfile, sizeof(tarfile), "%s/archive-primary-%s.tar", base_dir, label);
+   pgmoneta_snprintf(info_file, sizeof(info_file), "%s/backup.info", backup_base);
+
+   pgmoneta_delete_directory(base_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(base_dir), 0, cleanup, "failed to create %s", base_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(backup_dir), 0, cleanup, "failed to create %s", backup_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(backup_base), 0, cleanup, "failed to create %s", backup_base);
+
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      pgmoneta_snprintf(compressed, sizeof(compressed), "%s%s", tarfile, cases[i].suffix);
+      remove(compressed);
+      remove(info_file);
+
+      f = fopen(tarfile, "w");
+      MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to create %s", tarfile);
+      fputs("archive payload", f);
+      fclose(f);
+      f = NULL;
+
+      backup = calloc(1, sizeof(struct backup));
+      MCTF_ASSERT_PTR_NONNULL(backup, cleanup, "failed to allocate backup");
+      pgmoneta_snprintf(backup->label, sizeof(backup->label), "%s", label);
+      backup->valid = VALID_TRUE;
+
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "failed to create art");
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32), 0, cleanup,
+                         "failed to insert server id");
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)label, ValueString), 0, cleanup,
+                         "failed to insert label");
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_BACKUP, (uintptr_t)backup, ValueMem), 0, cleanup,
+                         "failed to insert backup");
+      backup = NULL;
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_BACKUP_BASE, (uintptr_t)backup_base, ValueString), 0,
+                         cleanup, "failed to insert backup base");
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)server_backup, ValueString), 0,
+                         cleanup, "failed to insert server backup");
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_TARGET_FILE, (uintptr_t)tarfile, ValueString), 0,
+                         cleanup, "failed to insert target file");
+
+      wf = cases[i].create(true);
+      MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "failed to create compression workflow");
+      MCTF_ASSERT_INT_EQ(wf->execute(wf->name(), nodes), 0, cleanup,
+                         "archive compression failed for %s", cases[i].suffix);
+
+      MCTF_ASSERT(pgmoneta_exists(compressed), cleanup, "compressed archive missing: %s", compressed);
+      MCTF_ASSERT(pgmoneta_exists(info_file), cleanup, "backup.info was not saved");
+
+      free(wf);
+      wf = NULL;
+      pgmoneta_art_destroy(nodes);
+      nodes = NULL;
+   }
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   free(backup);
+   free(wf);
+   pgmoneta_art_destroy(nodes);
+   if (base_dir[0] != '\0')
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   if (shmem_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   else if (config_saved)
+   {
+      pgmoneta_test_config_restore();
+   }
+   pgmoneta_test_teardown();
    MCTF_FINISH();
 }
