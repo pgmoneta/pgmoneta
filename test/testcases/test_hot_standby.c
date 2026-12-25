@@ -188,6 +188,9 @@ MCTF_TEST(test_pgmoneta_hot_standby_update)
    char* old_db = NULL;
    char* new_db = NULL;
    char* dropped = NULL;
+   char* backup_dir = NULL;
+   int number_of_backups = 0;
+   struct backup** backups = NULL;
    int found_files = 0;
    char* before[] = {
       "CREATE TABLE hs_dropped (i int); INSERT INTO hs_dropped VALUES (1)",
@@ -244,6 +247,14 @@ MCTF_TEST(test_pgmoneta_hot_standby_update)
    pgmoneta_snprintf(relative, sizeof(relative), "base/%s", old_db);
    MCTF_ASSERT(!standby_has(standby_dir, relative), cleanup, "deleted database still in hot standby: %s", relative);
 
+   /* Without the WAL of the second backup PostgreSQL can't start from the hot standby */
+   backup_dir = pgmoneta_get_server_backup(PRIMARY_SERVER);
+   MCTF_ASSERT(pgmoneta_load_infos(backup_dir, &number_of_backups, &backups) == 0 && number_of_backups == 2, cleanup, "failed to load the backups");
+   pgmoneta_snprintf(relative, sizeof(relative), "pg_wal/%s", backups[1]->wal);
+   MCTF_ASSERT(standby_has(standby_dir, relative), cleanup, "WAL of the second backup missing in hot standby: %s", relative);
+   pgmoneta_snprintf(relative, sizeof(relative), "pg_wal/%s", backups[0]->wal);
+   MCTF_ASSERT(!standby_has(standby_dir, relative), cleanup, "WAL of the first backup still in hot standby: %s", relative);
+
    if (pg17)
    {
       MCTF_ASSERT(relation_in_standby(standby_dir, "hs_in_ts1") == 0, cleanup, "tablespace file missing or wrong size in hot standby");
@@ -251,6 +262,12 @@ MCTF_TEST(test_pgmoneta_hot_standby_update)
 
 cleanup:
    run_queries(cleanup_queries);
+   for (int i = 0; i < number_of_backups; i++)
+   {
+      free(backups[i]);
+   }
+   free(backups);
+   free(backup_dir);
    free(old_db);
    free(new_db);
    free(dropped);
