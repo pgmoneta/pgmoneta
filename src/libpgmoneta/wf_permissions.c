@@ -239,6 +239,7 @@ permissions_execute_archive(char* name __attribute__((unused)), struct art* node
    char* d = NULL;
    int number_of_backups = 0;
    struct backup** backups = NULL;
+   struct backup* backup = NULL;
    /* char* id = NULL; */
    char* path = NULL;
    struct main_configuration* config;
@@ -254,6 +255,7 @@ permissions_execute_archive(char* name __attribute__((unused)), struct art* node
 
    server = (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
    label = (char*)pgmoneta_art_search(nodes, NODE_LABEL);
+   backup = (struct backup*)pgmoneta_art_search(nodes, NODE_BACKUP);
 
    pgmoneta_log_debug("Permissions (archive): %s/%s", config->common.servers[server].name, label);
 
@@ -262,14 +264,17 @@ permissions_execute_archive(char* name __attribute__((unused)), struct art* node
    {
       path = pgmoneta_append(path, "/");
    }
+   path = pgmoneta_append(path, "archive-");
    path = pgmoneta_append(path, config->common.servers[server].name);
    path = pgmoneta_append(path, "-");
    path = pgmoneta_append(path, label);
    path = pgmoneta_append(path, ".tar");
 
    {
+      int compression = backup != NULL ? backup->compression : config->compression_type;
+      int encryption = backup != NULL ? backup->encryption : config->common.encryption;
       char* suffix = NULL;
-      if (pgmoneta_extraction_get_suffix(config->compression_type, config->common.encryption, &suffix))
+      if (pgmoneta_extraction_get_suffix(compression, encryption, &suffix))
       {
          free(path);
          return 1;
