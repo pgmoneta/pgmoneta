@@ -45,7 +45,7 @@
 
 static char* hot_standby_name(void);
 static int hot_standby_execute(char*, struct art*);
-static void copy_entry(char*, char*, char*, char*, struct workers*);
+static int copy_entry(char*, char*, char*, char*, struct workers*);
 static bool same_tablespaces(struct backup*, struct backup*);
 
 struct workflow*
@@ -244,12 +244,20 @@ hot_standby_execute(char* name __attribute__((unused)), struct art* nodes)
 
             while (pgmoneta_art_iterator_next(changed_iter))
             {
-               copy_entry(newest, destination, changed_iter->key, suffix, workers);
+               if (copy_entry(newest, destination, changed_iter->key, suffix, workers))
+               {
+                  error = true;
+                  goto cleanup;
+               }
             }
 
             while (pgmoneta_art_iterator_next(added_iter))
             {
-               copy_entry(newest, destination, added_iter->key, suffix, workers);
+               if (copy_entry(newest, destination, added_iter->key, suffix, workers))
+               {
+                  error = true;
+                  goto cleanup;
+               }
             }
          }
          else
@@ -429,11 +437,12 @@ cleanup:
    return failed_count;
 }
 
-static void
+static int
 copy_entry(char* source, char* destination, char* key, char* suffix, struct workers* workers)
 {
    char* from = NULL;
    char* to = NULL;
+   int ret = 0;
 
    to = pgmoneta_append(to, destination);
    if (!pgmoneta_ends_with(to, "/"))
@@ -444,7 +453,7 @@ copy_entry(char* source, char* destination, char* key, char* suffix, struct work
 
    if (pgmoneta_ends_with(key, "/"))
    {
-      pgmoneta_mkdir(to);
+      ret = pgmoneta_mkdir(to);
    }
    else
    {
@@ -456,17 +465,24 @@ copy_entry(char* source, char* destination, char* key, char* suffix, struct work
           !pgmoneta_compare_string(key, "backup_label") &&
           !pgmoneta_compare_string(key, "backup_manifest"))
       {
+         /* Remove any existing unsuffixed destination file synchronously before
+          * copying the suffixed replacement so decryption can recreate it cleanly. */
+         if (pgmoneta_exists(to))
+         {
+            pgmoneta_delete_file(to, NULL);
+         }
          from = pgmoneta_append(from, suffix);
          to = pgmoneta_append(to, suffix);
       }
 
       pgmoneta_log_trace("hot_standby: %s -> %s", from, to);
 
-      pgmoneta_copy_file(from, to, workers);
+      ret = pgmoneta_copy_file(from, to, workers);
    }
 
    free(from);
    free(to);
+   return ret;
 }
 
 static bool
