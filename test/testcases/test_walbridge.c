@@ -3601,6 +3601,66 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_walbridge_store_segment_filename_rollover)
+{
+   char base[512];
+   char map_path[512];
+   char downstream_dir[512];
+   char expected_partial[512];
+   char wrong_partial[512];
+   const uint32_t wal_seg_size = DEFAULT_WAL_SEGZ_BYTES;
+   struct lsn_map* map = NULL;
+   struct wal_store* store = NULL;
+   struct decoded_xlog_record* rec = NULL;
+   struct stat st;
+   uint8_t data[2] = {0x01, 0x07};
+
+   pgmoneta_snprintf(base, sizeof(base), "%s", "/tmp/walbridge_test_seg_rollover");
+   pgmoneta_snprintf(map_path, sizeof(map_path), "%s/lsn.map", base);
+   pgmoneta_snprintf(downstream_dir, sizeof(downstream_dir), "%s/wal", base);
+   pgmoneta_snprintf(expected_partial, sizeof(expected_partial), "%s/000000010000000100000000.partial", downstream_dir);
+   pgmoneta_snprintf(wrong_partial, sizeof(wrong_partial), "%s/000000010000000000000100.partial", downstream_dir);
+
+   pgmoneta_mkdir(base);
+   pgmoneta_mkdir(downstream_dir);
+   unlink(map_path);
+   unlink(expected_partial);
+   unlink(wrong_partial);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_lsn_map_create(map_path, &map), 0, cleanup, "map create failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_store_create(downstream_dir, map, 123456789,
+                                                wal_seg_size, 8192, 1, &store),
+                      0, cleanup, "store create failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_store_resume(store, 0, 0x100000000ULL),
+                      0, cleanup, "resume at 4 GiB boundary failed");
+
+   rec = create_decoded_record(RM_HEAP2_ID, XLOG_HEAP2_PRUNE_VACUUM_CLEANUP,
+                               0x30000000, data, sizeof(data));
+   MCTF_ASSERT_PTR_NONNULL(rec, cleanup, "record creation failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_migration_engine_translate(rec, WAL_MAGIC_V18,
+                                                          WAL_MAGIC_V19, map, false),
+                      PGMONETA_MIGRATION_MODIFIED, cleanup, "record translation failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_store_write_record(store, rec),
+                      0, cleanup, "record write at 4 GiB boundary failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_wal_store_flush(store), 0, cleanup, "store flush failed");
+
+   MCTF_ASSERT_INT_EQ(stat(expected_partial, &st), 0, cleanup,
+                      "segment at 0x100000000 must be named 000000010000000100000000.partial");
+   MCTF_ASSERT(stat(wrong_partial, &st) != 0, cleanup,
+               "misnamed 000000010000000000000100.partial must not be created");
+
+cleanup:
+   destroy_decoded_record(rec);
+   pgmoneta_wal_store_destroy(store);
+   pgmoneta_lsn_map_destroy(map);
+   unlink(expected_partial);
+   unlink(wrong_partial);
+   unlink(map_path);
+   rmdir(downstream_dir);
+   rmdir(base);
+   MCTF_FINISH();
+}
+
 /* Build a full-page-image record large enough to force page crossing and
  * (with many copies) downstream segment rotation. */
 static struct decoded_xlog_record*
