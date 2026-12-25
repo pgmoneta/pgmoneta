@@ -47,6 +47,7 @@ static char* hot_standby_name(void);
 static int hot_standby_execute(char*, struct art*);
 static void copy_entry(char*, char*, char*, char*, struct workers*);
 static bool same_tablespaces(struct backup*, struct backup*);
+static int update_wal(char*, char*, struct workers*);
 
 struct workflow*
 pgmoneta_create_hot_standby(void)
@@ -250,6 +251,12 @@ hot_standby_execute(char* name __attribute__((unused)), struct art* nodes)
             while (pgmoneta_art_iterator_next(added_iter))
             {
                copy_entry(newest, destination, added_iter->key, suffix, workers);
+            }
+
+            if (update_wal(newest, destination, workers))
+            {
+               error = true;
+               goto cleanup;
             }
          }
          else
@@ -486,4 +493,28 @@ same_tablespaces(struct backup* b1, struct backup* b2)
    }
 
    return true;
+}
+
+/* The manifest has no WAL segments, so pg_wal is always replaced by the one of the backup */
+static int
+update_wal(char* source, char* destination, struct workers* workers)
+{
+   int ret = 0;
+   char* from = NULL;
+   char* to = NULL;
+
+   from = pgmoneta_format_and_append(NULL, "%sdata/pg_wal", source);
+   to = pgmoneta_format_and_append(NULL, "%s/pg_wal", destination);
+
+   if ((pgmoneta_exists(to) && pgmoneta_delete_directory(to)) ||
+       pgmoneta_copy_directory(-1, from, to, NULL, workers))
+   {
+      pgmoneta_log_error("Hot standby: Could not copy %s to %s", from, to);
+      ret = 1;
+   }
+
+   free(from);
+   free(to);
+
+   return ret;
 }
