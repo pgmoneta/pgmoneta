@@ -11,6 +11,12 @@ on:
       - 0.21.x
   workflow_dispatch:
 
+# Cancel outdated pull_request runs; isolate push, workflow_dispatch, and re-runs
+# by run_id so main/0.21.x runs and newer PR pushes are never cancelled or blocked.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
 jobs:
   static-analysis:
     runs-on: ubuntu-latest
