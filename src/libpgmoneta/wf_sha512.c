@@ -28,6 +28,7 @@
 
 /* pgmoneta */
 #include <pgmoneta.h>
+#include <art.h>
 #include <logging.h>
 #include <progress.h>
 #include <security.h>
@@ -39,6 +40,8 @@
 #include <assert.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -47,6 +50,7 @@ static int sha512_execute(char*, struct art*);
 
 static void do_sha512(struct worker_common* wc);
 static int sha512_file_task(struct worker_input* wi);
+static int read_sha512(char* path, struct art** hashes);
 static int dispatch_sha512_tasks(int server, char* root, char* relative_path,
                                  struct workers* workers, struct deque* all_deque);
 
@@ -571,6 +575,203 @@ error:
    free(absolute_file_path);
    free(new_sha512);
    free(new_line);
+
+   return 1;
+}
+
+/* Each line is <hash> *./<path> */
+static int
+read_sha512(char* path, struct art** hashes)
+{
+   char line[4096];
+   FILE* file = NULL;
+   struct art* h = NULL;
+
+   if (pgmoneta_art_create(&h))
+   {
+      goto error;
+   }
+
+   if (pgmoneta_fopen_secure(path, "r", &file))
+   {
+      pgmoneta_log_error("Could not open file %s due to %s", path, strerror(errno));
+      goto error;
+   }
+
+   while (fgets(&line[0], sizeof(line), file) != NULL)
+   {
+      char* name = strstr(&line[0], " *./");
+
+      if (name != NULL)
+      {
+         name[0] = '\0';
+         name += 4;
+         name[strcspn(name, "\n")] = '\0';
+
+         if (pgmoneta_art_insert(h, name, (uintptr_t)&line[0], ValueString))
+         {
+            goto error;
+         }
+      }
+   }
+
+   if (ferror(file))
+   {
+      pgmoneta_log_error("Could not read %s: %s", path, strerror(errno));
+      goto error;
+   }
+
+   fclose(file);
+   *hashes = h;
+
+   return 0;
+
+error:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   pgmoneta_art_destroy(h);
+
+   return 1;
+}
+
+int
+pgmoneta_update_linked_sha512(char* root_dir, char* linked_dir)
+{
+   char line[4096];
+   char resolved[PATH_MAX];
+   char linked_root[PATH_MAX];
+   size_t linked_length = 0;
+   bool changed = false;
+   char* sha512_path = NULL;
+   char* sha512_tmp_path = NULL;
+   char* linked_sha512_path = NULL;
+   char* linked_old_path = NULL;
+   char* path = NULL;
+   FILE* source_file = NULL;
+   FILE* dest_file = NULL;
+   struct art* hashes = NULL;
+   struct art* old_hashes = NULL;
+
+   if (realpath(linked_dir, linked_root) == NULL)
+   {
+      pgmoneta_log_error("Could not resolve %s due to %s", linked_dir, strerror(errno));
+      goto error;
+   }
+   linked_length = strlen(linked_root);
+
+   sha512_path = pgmoneta_format_and_append(NULL, "%s/backup.sha512", root_dir);
+   sha512_tmp_path = pgmoneta_format_and_append(NULL, "%s/backup.sha512.tmp", root_dir);
+   linked_sha512_path = pgmoneta_format_and_append(NULL, "%s/backup.sha512", linked_dir);
+   linked_old_path = pgmoneta_format_and_append(NULL, "%s/backup.sha512.old", linked_dir);
+
+   /* A migrated backup has no backup.sha512, so there is nothing to update */
+   if (!pgmoneta_exists(sha512_path) || !pgmoneta_exists(linked_sha512_path) || !pgmoneta_exists(linked_old_path))
+   {
+      goto done;
+   }
+
+   if (read_sha512(linked_sha512_path, &hashes) || read_sha512(linked_old_path, &old_hashes))
+   {
+      goto error;
+   }
+
+   if (pgmoneta_fopen_secure(sha512_path, "r", &source_file))
+   {
+      pgmoneta_log_error("Could not open file %s due to %s", sha512_path, strerror(errno));
+      goto error;
+   }
+
+   if (pgmoneta_fopen_secure(sha512_tmp_path, "w", &dest_file))
+   {
+      pgmoneta_log_error("Could not open file %s due to %s", sha512_tmp_path, strerror(errno));
+      goto error;
+   }
+
+   while (fgets(&line[0], sizeof(line), source_file) != NULL)
+   {
+      char* name = strstr(&line[0], " *./");
+      char* hash = NULL;
+      char* old_hash = NULL;
+
+      if (name != NULL)
+      {
+         name += 4;
+         path = pgmoneta_format_and_append(NULL, "%s/%.*s", root_dir, (int)strcspn(name, "\n"), name);
+
+         if (realpath(path, resolved) != NULL && !strncmp(resolved, linked_root, linked_length) && resolved[linked_length] == '/')
+         {
+            hash = (char*)pgmoneta_art_search(hashes, &resolved[linked_length + 1]);
+            old_hash = (char*)pgmoneta_art_search(old_hashes, &resolved[linked_length + 1]);
+         }
+
+         free(path);
+         path = NULL;
+      }
+
+      /* a line with another hash is about another content, so the damage has to stay visible */
+      if (hash != NULL && old_hash != NULL && strcmp(hash, old_hash) && pgmoneta_starts_with(&line[0], old_hash))
+      {
+         fprintf(dest_file, "%s *./%s", hash, name);
+         changed = true;
+      }
+      else
+      {
+         fputs(&line[0], dest_file);
+      }
+   }
+
+   if (ferror(source_file) || ferror(dest_file) || fflush(dest_file) != 0 || fsync(fileno(dest_file)) != 0)
+   {
+      pgmoneta_log_error("Could not write %s: %s", sha512_tmp_path, strerror(errno));
+      goto error;
+   }
+
+   fclose(source_file);
+   source_file = NULL;
+   fclose(dest_file);
+   dest_file = NULL;
+
+   if (!changed)
+   {
+      pgmoneta_delete_file(sha512_tmp_path, NULL);
+   }
+   else if (pgmoneta_move_file(sha512_tmp_path, sha512_path))
+   {
+      pgmoneta_delete_file(sha512_tmp_path, NULL);
+      goto error;
+   }
+
+done:
+   pgmoneta_art_destroy(hashes);
+   pgmoneta_art_destroy(old_hashes);
+   free(linked_sha512_path);
+   free(linked_old_path);
+   free(sha512_tmp_path);
+   free(sha512_path);
+
+   return 0;
+
+error:
+   if (source_file != NULL)
+   {
+      fclose(source_file);
+   }
+
+   if (dest_file != NULL)
+   {
+      fclose(dest_file);
+      pgmoneta_delete_file(sha512_tmp_path, NULL);
+   }
+
+   pgmoneta_art_destroy(hashes);
+   pgmoneta_art_destroy(old_hashes);
+   free(linked_sha512_path);
+   free(linked_old_path);
+   free(sha512_tmp_path);
+   free(sha512_path);
+   free(path);
 
    return 1;
 }
