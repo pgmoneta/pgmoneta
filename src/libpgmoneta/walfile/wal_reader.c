@@ -991,7 +991,12 @@ finish:
 
 error:
    // Cleanup all allocated resources
+   if (wal_file != NULL && wal_file->long_phd == long_header)
+   {
+      wal_file->long_phd = NULL;
+   }
    free(long_header);
+   long_header = NULL;
    free(page_header);
    free(temp_buffer);
    free(buffer);
