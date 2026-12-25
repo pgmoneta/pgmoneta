@@ -459,9 +459,12 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
                         trimmed_token = pgmoneta_remove_whitespace(token);
                         if (trimmed_token != NULL)
                         {
-                           pgmoneta_snprintf(srv.extra[count], MAX_EXTRA_PATH, "%s", trimmed_token);
+                           if (strlen(trimmed_token) > 0)
+                           {
+                              pgmoneta_snprintf(srv.extra[count], MAX_EXTRA_PATH, "%s", trimmed_token);
+                              count++;
+                           }
                            free(trimmed_token);
-                           count++;
                         }
 
                         token = strtok(NULL, ",");
@@ -606,13 +609,16 @@ pgmoneta_read_main_configuration(void* shm, char* filename)
                      {
                         char* path = pgmoneta_remove_whitespace(token);
 
-                        max = strlen(path);
-                        if (max > MAX_PATH - 1)
+                        if (path != NULL && strlen(path) > 0)
                         {
-                           max = MAX_PATH - 1;
+                           max = strlen(path);
+                           if (max > MAX_PATH - 1)
+                           {
+                              max = MAX_PATH - 1;
+                           }
+                           memcpy(&srv.hot_standby[count], path, max);
+                           ++count;
                         }
-                        memcpy(&srv.hot_standby[count], path, max);
-                        ++count;
                         free(path);
 
                         token = strtok(NULL, ",");
@@ -5919,8 +5925,9 @@ as_ciphers(char* str)
 
    converted = pgmoneta_remove_whitespace(str);
 
-   if (converted == str)
+   if (converted == NULL || strlen(converted) == 0)
    {
+      free(converted);
       char* default_ciphers = NULL;
       pgmoneta_copy_string("aes256-ctr,aes192-ctr,aes128-ctr", &default_ciphers);
       return default_ciphers;
