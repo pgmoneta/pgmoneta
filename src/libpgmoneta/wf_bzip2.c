@@ -166,6 +166,7 @@ bzip2_execute_compress(char* name __attribute__((unused)), struct art* nodes)
          }
       }
       pgmoneta_workers_destroy(workers);
+      workers = NULL;
 
       pgmoneta_deque_destroy(excludes);
       excludes = NULL;

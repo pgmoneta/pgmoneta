@@ -602,6 +602,7 @@ pgmoneta_object_download_files(const struct object_storage_ops* ops, char* root,
       goto error;
    }
    pgmoneta_workers_destroy(workers);
+   workers = NULL;
 
    pgmoneta_deque_iterator_destroy(iter);
    pgmoneta_deque_destroy(paths);

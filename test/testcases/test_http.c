@@ -27,9 +27,12 @@
  *
  */
 #include <http.h>
+#include <art.h>
 #include <configuration.h>
 #include <delete.h>
+#include <storage.h>
 #include <utils.h>
+#include <workflow.h>
 #include <prometheus_client.h>
 #include <tsclient.h>
 #include <tscommon.h>
@@ -77,6 +80,115 @@ static void setup_echo_server_binary(char* response, size_t response_len);
 static void setup_echo_server_segmented(const char* const* segments, size_t num_segments);
 static void teardown_echo_server(void);
 static int run_echo_request(char* response_text, const char* path, int* out_status);
+
+MCTF_TEST_NEGATIVE(test_object_upload_metadata_failure_no_workers_uaf)
+{
+   char error_resp[] = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+   struct main_configuration* config = calloc(1, sizeof(struct main_configuration));
+   void* saved_shmem = shmem;
+   char base[] = "/tmp/pgmoneta-upload-uaf-XXXXXX";
+   char label[] = "20261201000000";
+   char path[MAX_PATH];
+   struct art* nodes = NULL;
+   struct workflow* wf = NULL;
+   FILE* file = NULL;
+   bool created = false;
+   bool initialized = false;
+
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration allocation failed");
+   shmem = config;
+   MCTF_ASSERT_INT_EQ(pgmoneta_init_main_configuration(config), 0, cleanup, "configuration init failed");
+   pgmoneta_test_setup();
+   initialized = true;
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(base), cleanup, "backup base creation failed");
+   created = true;
+
+   snprintf(config->base_dir, sizeof(config->base_dir), "%s", base);
+   config->workers = 2;
+   config->common.number_of_servers = 1;
+   snprintf(config->common.servers[0].name, MISC_LENGTH, "primary");
+   config->common.servers[0].workers = 2;
+   snprintf(config->s3.endpoint, sizeof(config->s3.endpoint), "127.0.0.1");
+   snprintf(config->s3.region, sizeof(config->s3.region), "us-east-1");
+   snprintf(config->s3.bucket, sizeof(config->s3.bucket), "backups");
+   snprintf(config->s3.access_key_id, sizeof(config->s3.access_key_id), "test");
+   snprintf(config->s3.secret_access_key, sizeof(config->s3.secret_access_key), "test");
+   config->s3.use_tls = false;
+   snprintf(config->azure_storage_account, sizeof(config->azure_storage_account), "devstoreaccount1");
+   snprintf(config->azure_container, sizeof(config->azure_container), "test");
+   snprintf(config->azure_shared_key, sizeof(config->azure_shared_key), "dGVzdA==");
+   snprintf(config->azure_endpoint, sizeof(config->azure_endpoint), "127.0.0.1");
+   config->azure_use_tls = false;
+
+   snprintf(path, sizeof(path), "%s/primary/backup/%s/data", base, label);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(path), 0, cleanup, "backup data directory creation failed");
+
+   snprintf(path, sizeof(path), "%s/primary/backup/%s/backup.info", base, label);
+   file = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "cannot create backup.info");
+   fprintf(file, "STATUS=1\nLABEL=%s\nCOMPRESSION=0\nENCRYPTION=0\n", label);
+   fclose(file);
+   file = NULL;
+
+   snprintf(path, sizeof(path), "%s/primary/backup/%s/backup.sha512", base, label);
+   file = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "cannot create backup.sha512");
+   fclose(file);
+   file = NULL;
+
+   /* Empty manifest: worker pool is created, waited on, and destroyed before metadata upload fails */
+   snprintf(path, sizeof(path), "%s/primary/backup/%s/backup.manifest", base, label);
+   file = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "cannot create backup.manifest");
+   fclose(file);
+   file = NULL;
+
+   MCTF_ASSERT_INT_EQ(start_echo_server(0, error_resp, strlen(error_resp), NULL, 0, NULL, NULL),
+                      0, cleanup, "cannot start HTTP 500 fixture");
+   config->s3.port = test_server->port;
+   config->azure_port = test_server->port;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "cannot create ART nodes");
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32), 0, cleanup, "cannot insert server id");
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)label, ValueString), 0, cleanup, "cannot insert label");
+
+   config->storage_engine = STORAGE_ENGINE_S3;
+   wf = pgmoneta_storage_create_s3(WORKFLOW_TYPE_BACKUP);
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "cannot create S3 backup workflow");
+   MCTF_ASSERT_INT_EQ(wf->execute(wf->name(), nodes), 1, cleanup, "S3 metadata upload failure must return 1 cleanly");
+   free(wf);
+   wf = NULL;
+
+   config->storage_engine = STORAGE_ENGINE_AZURE;
+   wf = pgmoneta_storage_create_azure(WORKFLOW_TYPE_BACKUP);
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "cannot create Azure backup workflow");
+   MCTF_ASSERT_INT_EQ(wf->execute(wf->name(), nodes), 1, cleanup, "Azure metadata upload failure must return 1 cleanly");
+   free(wf);
+   wf = NULL;
+
+cleanup:
+   stop_echo_server();
+   free(wf);
+   if (nodes != NULL)
+   {
+      pgmoneta_art_destroy(nodes);
+   }
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   if (created)
+   {
+      pgmoneta_delete_directory(base);
+   }
+   if (initialized)
+   {
+      pgmoneta_test_teardown();
+   }
+   shmem = saved_shmem;
+   free(config);
+   MCTF_FINISH();
+}
 
 MCTF_TEST(test_s3_delete_failure_keeps_backup_retryable)
 {
