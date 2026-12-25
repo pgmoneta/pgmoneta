@@ -503,6 +503,205 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_pgmoneta_hot_standby_update_encrypted_uncompressed)
+{
+   void* mem = NULL;
+   void* saved_shmem = shmem;
+   size_t size = sizeof(struct main_configuration);
+   struct main_configuration* config = NULL;
+   char base[] = "/tmp/pgmoneta-hs-enc-XXXXXX";
+   char backup_root[MAX_PATH];
+   char hs_root[MAX_PATH];
+   char hs_dest[MAX_PATH];
+   char hs_sub[MAX_PATH];
+   char hs_file[MAX_PATH];
+   char hs_aes[MAX_PATH];
+   char hs_added_file[MAX_PATH];
+   char hs_added_aes[MAX_PATH];
+   char b1_dir[MAX_PATH];
+   char b1_data[MAX_PATH];
+   char b1_sub[MAX_PATH];
+   char b1_plain[MAX_PATH];
+   char b1_enc[MAX_PATH];
+   char b1_manifest[MAX_PATH];
+   char b2_dir[MAX_PATH];
+   char b2_data[MAX_PATH];
+   char b2_sub[MAX_PATH];
+   char b2_plain[MAX_PATH];
+   char b2_enc[MAX_PATH];
+   char b2_added_plain[MAX_PATH];
+   char b2_added_enc[MAX_PATH];
+   char b2_manifest[MAX_PATH];
+   struct backup b1;
+   struct backup b2;
+   struct workflow* wf = NULL;
+   struct art* nodes = NULL;
+   FILE* fp = NULL;
+   char buf[16];
+   size_t n = 0;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(mkdtemp(base) != NULL, cleanup, "mkdtemp failed");
+
+   MCTF_ASSERT(pgmoneta_create_shared_memory(size, HUGEPAGE_OFF, &mem) == 0, cleanup, "failed to create shared memory");
+   pgmoneta_init_main_configuration(mem);
+   config = (struct main_configuration*)mem;
+   config->compression_type = COMPRESSION_NONE;
+   config->common.encryption = ENCRYPTION_AES_256_GCM;
+   config->common.number_of_servers = 1;
+   pgmoneta_snprintf(config->common.servers[0].name, sizeof(config->common.servers[0].name), "primary");
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s/base", base);
+   config->common.servers[0].number_of_hot_standbys = 1;
+   pgmoneta_snprintf(hs_root, sizeof(hs_root), "%s/hs", base);
+   pgmoneta_snprintf(config->common.servers[0].hot_standby[0],
+                     sizeof(config->common.servers[0].hot_standby[0]), "%s", hs_root);
+   config->common.servers[0].workers = 0;
+   shmem = mem;
+
+   pgmoneta_snprintf(backup_root, sizeof(backup_root), "%s/base/primary/backup/", base);
+   pgmoneta_snprintf(b1_dir, sizeof(b1_dir), "%s20260101000000", backup_root);
+   pgmoneta_snprintf(b1_data, sizeof(b1_data), "%s/data", b1_dir);
+   pgmoneta_snprintf(b1_sub, sizeof(b1_sub), "%s/pg_commit_ts", b1_data);
+   pgmoneta_snprintf(b1_plain, sizeof(b1_plain), "%s/0000", b1_sub);
+   pgmoneta_snprintf(b1_enc, sizeof(b1_enc), "%s.aes", b1_plain);
+   pgmoneta_snprintf(b1_manifest, sizeof(b1_manifest), "%s/backup.manifest", b1_dir);
+
+   pgmoneta_snprintf(b2_dir, sizeof(b2_dir), "%s20260101000100", backup_root);
+   pgmoneta_snprintf(b2_data, sizeof(b2_data), "%s/data", b2_dir);
+   pgmoneta_snprintf(b2_sub, sizeof(b2_sub), "%s/pg_commit_ts", b2_data);
+   pgmoneta_snprintf(b2_plain, sizeof(b2_plain), "%s/0000", b2_sub);
+   pgmoneta_snprintf(b2_enc, sizeof(b2_enc), "%s.aes", b2_plain);
+   pgmoneta_snprintf(b2_added_plain, sizeof(b2_added_plain), "%s/0001", b2_sub);
+   pgmoneta_snprintf(b2_added_enc, sizeof(b2_added_enc), "%s.aes", b2_added_plain);
+   pgmoneta_snprintf(b2_manifest, sizeof(b2_manifest), "%s/backup.manifest", b2_dir);
+
+   pgmoneta_snprintf(hs_dest, sizeof(hs_dest), "%s/primary", hs_root);
+   pgmoneta_snprintf(hs_sub, sizeof(hs_sub), "%s/pg_commit_ts", hs_dest);
+   pgmoneta_snprintf(hs_file, sizeof(hs_file), "%s/0000", hs_sub);
+   pgmoneta_snprintf(hs_aes, sizeof(hs_aes), "%s.aes", hs_file);
+   pgmoneta_snprintf(hs_added_file, sizeof(hs_added_file), "%s/0001", hs_sub);
+   pgmoneta_snprintf(hs_added_aes, sizeof(hs_added_aes), "%s.aes", hs_added_file);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b1_sub), 0, cleanup, "mkdir b1_sub failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b2_sub), 0, cleanup, "mkdir b2_sub failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(hs_sub), 0, cleanup, "mkdir hs_sub failed");
+
+   memset(&b1, 0, sizeof(b1));
+   pgmoneta_snprintf(b1.label, sizeof(b1.label), "20260101000000");
+   b1.valid = VALID_TRUE;
+   b1.major_version = 18;
+   MCTF_ASSERT_INT_EQ(pgmoneta_save_info(backup_root, &b1), 0, cleanup, "save b1 info failed");
+
+   memset(&b2, 0, sizeof(b2));
+   pgmoneta_snprintf(b2.label, sizeof(b2.label), "20260101000100");
+   b2.valid = VALID_TRUE;
+   b2.major_version = 18;
+   MCTF_ASSERT_INT_EQ(pgmoneta_save_info(backup_root, &b2), 0, cleanup, "save b2 info failed");
+
+   fp = fopen(b1_manifest, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "open b1_manifest failed");
+   fprintf(fp, "pg_commit_ts/0000,hash_v1\n");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(b2_manifest, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "open b2_manifest failed");
+   fprintf(fp, "pg_commit_ts/0000,hash_v2\n");
+   fprintf(fp, "pg_commit_ts/0001,hash_added\n");
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(b1_plain, "wb");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "open b1_plain failed");
+   fputs("v1", fp);
+   fclose(fp);
+   fp = NULL;
+   MCTF_ASSERT_INT_EQ(pgmoneta_encrypt_file(b1_plain, b1_enc, NULL), 0, cleanup, "encrypt b1 failed");
+   unlink(b1_plain);
+
+   fp = fopen(b2_plain, "wb");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "open b2_plain failed");
+   fputs("v2", fp);
+   fclose(fp);
+   fp = NULL;
+   MCTF_ASSERT_INT_EQ(pgmoneta_encrypt_file(b2_plain, b2_enc, NULL), 0, cleanup, "encrypt b2 failed");
+   unlink(b2_plain);
+
+   fp = fopen(b2_added_plain, "wb");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "open b2_added_plain failed");
+   fputs("a1", fp);
+   fclose(fp);
+   fp = NULL;
+   MCTF_ASSERT_INT_EQ(pgmoneta_encrypt_file(b2_added_plain, b2_added_enc, NULL), 0, cleanup, "encrypt b2_added failed");
+   unlink(b2_added_plain);
+
+   /* Simulate hot standby already populated and decrypted from first full backup,
+    * plus an added file already present on standby (e.g. replayed or from an incremental). */
+   fp = fopen(hs_file, "wb");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "open hs_file failed");
+   fputs("v1", fp);
+   fclose(fp);
+   fp = NULL;
+
+   fp = fopen(hs_added_file, "wb");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "open hs_added_file failed");
+   fputs("a0", fp);
+   fclose(fp);
+   fp = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "art create failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_SERVER_ID, 0, ValueInt32), 0, cleanup, "art insert server failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)b2.label, ValueString), 0, cleanup, "art insert label failed");
+
+   wf = pgmoneta_create_hot_standby();
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "create hot standby workflow failed");
+   MCTF_ASSERT_INT_EQ(wf->execute(NULL, nodes), 0, cleanup,
+                      "hot_standby execute must succeed when updating encrypted uncompressed standby");
+
+   MCTF_ASSERT(pgmoneta_exists(hs_file), cleanup, "updated plaintext file missing from hot standby");
+   MCTF_ASSERT(!pgmoneta_exists(hs_aes), cleanup, "encrypted .aes file must not remain in hot standby");
+   MCTF_ASSERT(pgmoneta_exists(hs_added_file), cleanup, "added plaintext file missing from hot standby");
+   MCTF_ASSERT(!pgmoneta_exists(hs_added_aes), cleanup, "added encrypted .aes file must not remain in hot standby");
+
+   memset(buf, 0, sizeof(buf));
+   fp = fopen(hs_file, "rb");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "open updated hs_file failed");
+   n = fread(buf, 1, sizeof(buf) - 1, fp);
+   fclose(fp);
+   fp = NULL;
+   MCTF_ASSERT_INT_EQ((int)n, 2, cleanup, "unexpected updated file length");
+   MCTF_ASSERT_STR_EQ(buf, "v2", cleanup, "hot standby file content was not updated");
+
+   memset(buf, 0, sizeof(buf));
+   fp = fopen(hs_added_file, "rb");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "open added hs_added_file failed");
+   n = fread(buf, 1, sizeof(buf) - 1, fp);
+   fclose(fp);
+   fp = NULL;
+   MCTF_ASSERT_INT_EQ((int)n, 2, cleanup, "unexpected added file length");
+   MCTF_ASSERT_STR_EQ(buf, "a1", cleanup, "hot standby added file content was not updated");
+
+cleanup:
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   free(wf);
+   pgmoneta_art_destroy(nodes);
+   if (base[0] != '\0' && pgmoneta_exists(base))
+   {
+      pgmoneta_delete_directory(base);
+   }
+   if (mem != NULL)
+   {
+      shmem = saved_shmem;
+      pgmoneta_destroy_shared_memory(mem, size);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 /*
  * Set hot_standby in the [primary] section of a configuration file.
  * An existing hot_standby line is replaced, otherwise one is added
