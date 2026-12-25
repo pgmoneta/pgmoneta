@@ -11,6 +11,11 @@ on:
       - 0.21.x
   workflow_dispatch:
 
+# Cancel outdated pull_request runs; give push/workflow_dispatch unique groups so main/0.21.x runs are never dropped.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   static-analysis:
     runs-on: ubuntu-latest
