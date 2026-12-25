@@ -1681,6 +1681,13 @@ MCTF_TEST(test_utils_wal_unit)
    free(s);
    s = NULL;
 
+   /* PostgreSQL only finds the history file with upper case digits */
+   s = pgmoneta_wal_history_file_name(10);
+   MCTF_ASSERT_PTR_NONNULL(s, cleanup, "wal_history_file_name failed");
+   MCTF_ASSERT_STR_EQ(s, "0000000A.history", cleanup, "wal_history_file_name result mismatch");
+   free(s);
+   s = NULL;
+
 cleanup:
    if (s != NULL)
    {
