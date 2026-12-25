@@ -27,6 +27,7 @@
  */
 
 #include <management.h>
+#include <info.h>
 #include <pgmoneta.h>
 #include <server.h>
 #include <tsclient.h>
@@ -287,6 +288,37 @@ cleanup:
    {
       pgmoneta_json_destroy(response_after);
    }
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+// The scheduled verification marked the oldest backup as not valid, but the newest still links into it
+MCTF_TEST_NEGATIVE(test_pgmoneta_delete_invalid_backup_keeps_links)
+{
+   char* backup_dir = NULL;
+   int number_of_backups = 0;
+   struct backup** backups = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "first backup failed");
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "second backup failed");
+
+   backup_dir = pgmoneta_get_server_backup(PRIMARY_SERVER);
+   MCTF_ASSERT(pgmoneta_load_infos(backup_dir, &number_of_backups, &backups) == 0 && number_of_backups == 2, cleanup, "failed to load the backups");
+   backups[0]->valid = VALID_FALSE;
+   MCTF_ASSERT(pgmoneta_save_info(backup_dir, backups[0]) == 0, cleanup, "failed to mark the oldest backup");
+
+   MCTF_ASSERT(pgmoneta_tsclient_delete("primary", "oldest", false, 0) == 0, cleanup, "delete of the oldest backup failed");
+   MCTF_ASSERT(pgmoneta_tsclient_restore("primary", "newest", "current", false, 0) == 0, cleanup, "restore of the remaining backup failed");
+
+cleanup:
+   for (int i = 0; i < number_of_backups; i++)
+   {
+      free(backups[i]);
+   }
+   free(backups);
+   free(backup_dir);
    pgmoneta_test_basedir_cleanup();
    MCTF_FINISH();
 }

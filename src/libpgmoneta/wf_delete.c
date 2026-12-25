@@ -280,8 +280,10 @@ delete_backup(int server, int index, struct backup* backup __attribute__((unused
    }
 
    d = pgmoneta_get_server_backup_identifier(server, backups[index]->label);
+   from = pgmoneta_get_server_backup_identifier_data(server, backups[index]->label);
 
-   if (pgmoneta_is_backup_struct_valid(server, backups[index]) && next_index != -1)
+   /* Newer backups can also link into a backup that was marked as not valid later on */
+   if ((pgmoneta_is_backup_struct_valid(server, backups[index]) || pgmoneta_exists(from)) && next_index != -1)
    {
       number_of_workers = pgmoneta_get_number_of_workers(server);
       if (number_of_workers > 0 && pgmoneta_workers_initialize(number_of_workers, &workers))
@@ -290,7 +292,6 @@ delete_backup(int server, int index, struct backup* backup __attribute__((unused
          workers = NULL;
       }
 
-      from = pgmoneta_get_server_backup_identifier_data(server, backups[index]->label);
       to = pgmoneta_get_server_backup_identifier_data(server, backups[next_index]->label);
       if (relink_and_wait(from, to, &workers, nodes))
       {

@@ -1447,6 +1447,16 @@ MCTF_TEST_NEGATIVE(test_relink_copy_failure)
    MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to open other.dat");
    MCTF_ASSERT_INT_EQ((int)fread(buf, 1, sizeof(buf) - 1, fp), 4, cleanup, "other.dat has the wrong size");
    MCTF_ASSERT_STR_EQ(buf, "KEEP", cleanup, "the copy must not write through the stale .tmp link");
+   fclose(fp);
+   fp = NULL;
+
+   /* a link to the file of another backup must stay */
+   MCTF_ASSERT_INT_EQ(pgmoneta_delete_file(to_file, NULL), 0, cleanup, "Failed to delete to same.dat");
+   MCTF_ASSERT_INT_EQ(pgmoneta_symlink_file(to_file, other_file), 0, cleanup, "Failed to create the link to other.dat");
+   MCTF_ASSERT_INT_EQ(pgmoneta_relink(from_dir, to_dir, NULL), 0, cleanup, "pgmoneta_relink must skip the link");
+   target = pgmoneta_get_symlink(to_file);
+   MCTF_ASSERT_PTR_NONNULL(target, cleanup, "the link to other.dat was replaced");
+   MCTF_ASSERT_STR_EQ(target, other_file, cleanup, "the link must still point to other.dat");
 
 cleanup:
    if (fp != NULL)
