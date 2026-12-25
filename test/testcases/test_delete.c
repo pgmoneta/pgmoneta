@@ -26,17 +26,23 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <art.h>
+#include <configuration.h>
+#include <info.h>
 #include <management.h>
 #include <pgmoneta.h>
 #include <server.h>
+#include <shmem.h>
 #include <tsclient.h>
 #include <tsclient_helpers.h>
 #include <tscommon.h>
 #include <utils.h>
+#include <workflow.h>
 #include <mctf.h>
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 MCTF_TEST(test_pgmoneta_delete_full)
 {
@@ -328,5 +334,77 @@ cleanup:
       pgmoneta_json_destroy(response);
    }
    pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pgmoneta_delete_backup_destroys_workers)
+{
+   void* saved_shmem = shmem;
+   void* mem = NULL;
+   struct main_configuration* config = NULL;
+   char tmpl[] = "/tmp/pgmoneta_del_workers_XXXXXX";
+   char* base_dir = NULL;
+   char* bck_dir = NULL;
+   char* server_bck_dir = NULL;
+   struct backup* bck = NULL;
+   struct art* nodes = NULL;
+   struct workflow* wf = NULL;
+
+   base_dir = mkdtemp(tmpl);
+   MCTF_ASSERT_PTR_NONNULL(base_dir, cleanup, "mkdtemp failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &mem), 0, cleanup, "create_shared_memory failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_init_main_configuration(mem), 0, cleanup, "init_main_configuration failed");
+   shmem = mem;
+
+   config = (struct main_configuration*)shmem;
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", base_dir);
+   config->common.number_of_servers = 1;
+   pgmoneta_snprintf(config->common.servers[0].name, sizeof(config->common.servers[0].name), "primary");
+   config->common.servers[0].workers = 2;
+
+   bck = calloc(1, sizeof(struct backup));
+   MCTF_ASSERT_PTR_NONNULL(bck, cleanup, "calloc backup failed");
+   pgmoneta_snprintf(bck->label, sizeof(bck->label), "20260101000000");
+   bck->valid = VALID_TRUE;
+
+   bck_dir = pgmoneta_format_and_append(NULL, "%s/primary/backup/%s", base_dir, bck->label);
+   MCTF_ASSERT_PTR_NONNULL(bck_dir, cleanup, "format bck_dir failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(bck_dir), 0, cleanup, "mkdir bck_dir failed");
+
+   server_bck_dir = pgmoneta_get_server_backup(0);
+   MCTF_ASSERT_PTR_NONNULL(server_bck_dir, cleanup, "get_server_backup failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_save_info(server_bck_dir, bck), 0, cleanup, "save_info failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "art_create failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32), 0, cleanup, "insert server_id failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)bck->label, ValueString), 0, cleanup, "insert label failed");
+
+   wf = pgmoneta_workflow_create(WORKFLOW_TYPE_DELETE_BACKUP, NULL);
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "workflow_create failed");
+   MCTF_ASSERT_INT_EQ(wf->execute(NULL, nodes), 0, cleanup, "delete_backup workflow failed");
+   MCTF_ASSERT(!pgmoneta_exists(bck_dir), cleanup, "backup directory should be removed");
+
+cleanup:
+   if (wf != NULL)
+   {
+      pgmoneta_workflow_destroy(wf);
+   }
+   if (nodes != NULL)
+   {
+      pgmoneta_art_destroy(nodes);
+   }
+   free(server_bck_dir);
+   free(bck_dir);
+   free(bck);
+   if (base_dir != NULL)
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   shmem = saved_shmem;
+   if (mem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(mem, sizeof(struct main_configuration));
+   }
    MCTF_FINISH();
 }

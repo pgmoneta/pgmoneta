@@ -329,6 +329,13 @@ delete_backup(int server, int index, struct backup* backup __attribute__((unused
       }
    }
 
+   if (workers != NULL)
+   {
+      pgmoneta_workers_wait(workers);
+      pgmoneta_workers_destroy(workers);
+      workers = NULL;
+   }
+
    free(temp_backup);
    free(backup_dir);
    free(d);
