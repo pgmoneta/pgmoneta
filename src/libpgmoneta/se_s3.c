@@ -1128,6 +1128,7 @@ s3_upload_files(char* local_root, char* s3_root, int server, int compression, in
       goto error;
    }
    pgmoneta_workers_destroy(workers);
+   workers = NULL;
 
    pgmoneta_deque_iterator_destroy(iter);
    pgmoneta_deque_destroy(paths);
