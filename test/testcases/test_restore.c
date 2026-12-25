@@ -27,13 +27,19 @@
  */
 
 #include <pgmoneta.h>
+#include <art.h>
+#include <configuration.h>
+#include <deque.h>
 #include <info.h>
 #include <management.h>
 #include <restore.h>
+#include <shmem.h>
 #include <tsclient.h>
 #include <tscommon.h>
 #include <utils.h>
 #include <verify.h>
+#include <workflow.h>
+#include <workflow_funcs.h>
 #include <mctf.h>
 
 #include <stdio.h>
@@ -346,5 +352,74 @@ cleanup:
    }
    pgmoneta_delete_directory(base);
    pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+// Older versions saved the history file in lower case, the restore writes the name PostgreSQL reads
+MCTF_TEST(test_pgmoneta_restore_history_file_name)
+{
+   struct main_configuration* config = calloc(1, sizeof(struct main_configuration));
+   struct backup* backup = calloc(1, sizeof(struct backup));
+   void* saved_shmem = shmem;
+   struct workflow* wf = NULL;
+   struct art* nodes = NULL;
+   struct deque* files = NULL;
+   char base[] = "/tmp/pgmoneta-history-XXXXXX";
+   char path[MAX_PATH];
+   FILE* file = NULL;
+   bool created = false;
+   bool initialized = false;
+
+   MCTF_ASSERT(config != NULL && backup != NULL, cleanup, "allocation failed");
+   shmem = config;
+   MCTF_ASSERT_INT_EQ(pgmoneta_init_main_configuration(config), 0, cleanup, "configuration init failed");
+   pgmoneta_test_setup();
+   initialized = true;
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(base), cleanup, "mkdtemp failed");
+   created = true;
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", base);
+   config->common.number_of_servers = 1;
+   pgmoneta_snprintf(config->common.servers[0].name, MISC_LENGTH, "primary");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/primary/wal", base);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(path), 0, cleanup, "mkdir wal failed");
+   pgmoneta_snprintf(path, sizeof(path), "%s/primary/wal/0000000a.history", base);
+   file = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "history file failed");
+   fclose(file);
+   pgmoneta_snprintf(path, sizeof(path), "%s/primary-1/pg_wal", base);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(path), 0, cleanup, "mkdir pg_wal failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "nodes failed");
+   pgmoneta_art_insert(nodes, NODE_COPY_WAL, (uintptr_t)true, ValueBool);
+   pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32);
+   pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)"1", ValueString);
+   pgmoneta_art_insert(nodes, NODE_TARGET_ROOT, (uintptr_t)base, ValueString);
+   pgmoneta_art_insert(nodes, NODE_BACKUP, (uintptr_t)backup, ValueRef);
+
+   wf = pgmoneta_create_copy_wal();
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "workflow failed");
+   MCTF_ASSERT_INT_EQ(wf->execute(wf->name(), nodes), 0, cleanup, "copy of the WAL failed");
+
+   /* Read the name from the directory, so a file system that ignores case can't hide a wrong one */
+   MCTF_ASSERT_INT_EQ(pgmoneta_get_files(PGMONETA_FILE_TYPE_ALL, path, false, &files), 0, cleanup, "listing pg_wal failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_deque_size(files), 1, cleanup, "expected one file");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_deque_peek(files, NULL), "0000000A.history", cleanup, "wrong history file name");
+
+cleanup:
+   pgmoneta_deque_destroy(files);
+   pgmoneta_art_destroy(nodes);
+   free(wf);
+   if (created)
+   {
+      pgmoneta_delete_directory(base);
+   }
+   if (initialized)
+   {
+      pgmoneta_test_teardown();
+   }
+   shmem = saved_shmem;
+   free(backup);
+   free(config);
    MCTF_FINISH();
 }

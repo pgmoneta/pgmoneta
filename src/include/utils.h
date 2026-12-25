@@ -1523,6 +1523,15 @@ char*
 pgmoneta_wal_file_name(uint32_t tli, size_t segno, int segsize);
 
 /**
+ * Derive the timeline history file name from the timeline_id
+ *
+ * @param tli The timeline id
+ * @return The history file name
+ */
+char*
+pgmoneta_wal_history_file_name(uint32_t tli);
+
+/**
  * Is the string a number ?
  * @param str The string
  * @param base The base (10 or 16)

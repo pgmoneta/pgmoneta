@@ -4222,6 +4222,12 @@ pgmoneta_wal_file_name(uint32_t tli, size_t segno, int segsize)
    return f;
 }
 
+char*
+pgmoneta_wal_history_file_name(uint32_t tli)
+{
+   return pgmoneta_format_and_append(NULL, "%08X.history", tli);
+}
+
 int
 pgmoneta_read_wal(char* directory, char** wal)
 {

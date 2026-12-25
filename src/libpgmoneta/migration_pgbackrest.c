@@ -2554,8 +2554,8 @@ pgbackrest_handle_pg_wal(uint32_t start_tli, uint32_t stop_tli, char* wal_dir, c
    {
       memset(wal_history_to, 0, sizeof(wal_history_to));
       memset(wal_history_from, 0, sizeof(wal_history_from));
-      snprintf(wal_history_to, sizeof(wal_history_to), "%s" PG_WAL_DIR "%08x.history", target_backup_data_path, stop_tli);
-      snprintf(wal_history_from, sizeof(wal_history_from), "%s%08x.history", wal_dir, stop_tli);
+      snprintf(wal_history_to, sizeof(wal_history_to), "%s" PG_WAL_DIR "%08X.history", target_backup_data_path, stop_tli);
+      snprintf(wal_history_from, sizeof(wal_history_from), "%s%08X.history", wal_dir, stop_tli);
       pgmoneta_log_info("Try copying history file from %s to %s", wal_history_from, wal_history_to);
       if (!pgmoneta_exists(wal_history_from))
       {
