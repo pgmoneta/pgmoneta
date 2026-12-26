@@ -236,11 +236,10 @@ permissions_execute_archive(char* name __attribute__((unused)), struct art* node
 {
    int server = -1;
    char* label = NULL;
-   char* d = NULL;
-   int number_of_backups = 0;
-   struct backup** backups = NULL;
-   /* char* id = NULL; */
    char* path = NULL;
+   char* suffix = NULL;
+   struct backup* backup = NULL;
+   int ret = 1;
    struct main_configuration* config;
 
    config = (struct main_configuration*)shmem;
@@ -257,42 +256,23 @@ permissions_execute_archive(char* name __attribute__((unused)), struct art* node
 
    pgmoneta_log_debug("Permissions (archive): %s/%s", config->common.servers[server].name, label);
 
-   path = pgmoneta_append(path, (char*)pgmoneta_art_search(nodes, NODE_TARGET_ROOT));
-   if (!pgmoneta_ends_with(path, "/"))
+   backup = (struct backup*)pgmoneta_art_search(nodes, NODE_BACKUP);
+   path = pgmoneta_append(path, (char*)pgmoneta_art_search(nodes, NODE_TARGET_FILE));
+   if (pgmoneta_extraction_get_suffix(backup->compression, backup->encryption, &suffix))
    {
-      path = pgmoneta_append(path, "/");
+      goto done;
    }
-   path = pgmoneta_append(path, config->common.servers[server].name);
-   path = pgmoneta_append(path, "-");
-   path = pgmoneta_append(path, label);
-   path = pgmoneta_append(path, ".tar");
-
+   if (suffix != NULL)
    {
-      char* suffix = NULL;
-      if (pgmoneta_extraction_get_suffix(config->compression_type, config->common.encryption, &suffix))
-      {
-         free(path);
-         return 1;
-      }
-      if (suffix != NULL)
-      {
-         path = pgmoneta_append(path, suffix);
-         free(suffix);
-      }
+      path = pgmoneta_append(path, suffix);
    }
 
-   pgmoneta_permission(path, 6, 0, 0);
+   ret = pgmoneta_permission(path, 6, 0, 0);
 
-   for (int i = 0; i < number_of_backups; i++)
-   {
-      free(backups[i]);
-   }
-   free(backups);
-
-   free(d);
+done:
+   free(suffix);
    free(path);
-
-   return 0;
+   return ret;
 }
 
 static void

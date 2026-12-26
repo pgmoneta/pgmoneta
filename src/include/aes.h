@@ -194,6 +194,16 @@ int
 pgmoneta_encrypt_file(char* from, char* to, struct workers* workers);
 
 /**
+ * Encrypt a file using the specified mode and remove the source on success.
+ * @param from The source file.
+ * @param to The destination file.
+ * @param mode The encryption mode.
+ * @return 0 on success, otherwise 1.
+ */
+int
+pgmoneta_encrypt_file_with_mode(char* from, char* to, int mode);
+
+/**
  * Decrypt a single file, also remove the original file
  * @param from The from file
  * @param to The to file

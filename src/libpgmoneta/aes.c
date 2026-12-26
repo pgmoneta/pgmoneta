@@ -64,6 +64,7 @@ static const EVP_CIPHER* (*get_cipher(int mode))(void);
 static const EVP_CIPHER* (*get_cipher_buffer(int mode))(void);
 static int get_key_length(int mode);
 static int encrypt_file(char* from, char* to, int enc);
+static int crypt_file_with_mode(char* from, char* to, int enc, int mode);
 static int pgmoneta_encrypt_data(int server, char* d, struct workers* workers, struct deque* excludes);
 static int decrypt_data(int server, char* d, struct workers* workers, struct deque* excludes);
 static int dispatch_aes_operation(int server, char* from, char* to, int enc, struct workers* workers);
@@ -449,12 +450,21 @@ pgmoneta_encrypt_file(char* from, char* to, struct workers* workers)
       return ret;
    }
 
-   if (encrypt_file(from, to, 1) != 0)
+   struct main_configuration* config = (struct main_configuration*)shmem;
+   ret = pgmoneta_encrypt_file_with_mode(from, to, config->common.encryption);
+
+   if (flag)
    {
-      if (flag)
-      {
-         free(to);
-      }
+      free(to);
+   }
+   return ret;
+}
+
+int
+pgmoneta_encrypt_file_with_mode(char* from, char* to, int mode)
+{
+   if (crypt_file_with_mode(from, to, 1, mode))
+   {
       return 1;
    }
 
@@ -462,15 +472,7 @@ pgmoneta_encrypt_file(char* from, char* to, struct workers* workers)
    {
       pgmoneta_delete_file(from, NULL);
    }
-   else
-   {
-      pgmoneta_log_debug("%s doesn't exists", from);
-   }
 
-   if (flag)
-   {
-      free(to);
-   }
    return 0;
 }
 
@@ -1218,13 +1220,20 @@ static const EVP_CIPHER* (*get_cipher(int mode))(void)
 static int
 encrypt_file(char* from, char* to, int enc)
 {
+   struct main_configuration* config = (struct main_configuration*)shmem;
+
+   return crypt_file_with_mode(from, to, enc, enc == 1 ? config->common.encryption : ENCRYPTION_NONE);
+}
+
+static int
+crypt_file_with_mode(char* from, char* to, int enc, int mode)
+{
    unsigned char key[EVP_MAX_KEY_LENGTH];
    unsigned char iv[EVP_MAX_IV_LENGTH];
    unsigned char salt[PBKDF2_SALT_LENGTH];
    unsigned char tag[GCM_TAG_LENGTH];
    char* master_key = NULL;
    EVP_CIPHER_CTX* ctx = NULL;
-   struct main_configuration* config;
    const EVP_CIPHER* (*cipher_fp)(void) = NULL;
    int cipher_block_size = 0;
    int inbuf_size = 0;
@@ -1240,22 +1249,15 @@ encrypt_file(char* from, char* to, int enc)
    unsigned char* inbuf = NULL;
    unsigned char* outbuf = NULL;
    long remaining = 0;
-   int mode = ENCRYPTION_NONE;
    unsigned char format_byte = 0;
 
-   config = (struct main_configuration*)shmem;
-
-   if (enc == 1)
+   if (enc == 1 && mode == ENCRYPTION_NONE)
    {
-      if (config->common.encryption == ENCRYPTION_NONE)
-      {
-         pgmoneta_log_error("encrypt_file: encryption is not configured (encryption = none)");
-         goto error;
-      }
-
-      mode = config->common.encryption;
+      pgmoneta_log_error("encrypt_file: encryption mode is none");
+      goto error;
    }
-   else
+
+   if (enc != 1)
    {
       /* The mode comes from the file, not from the configuration */
       in = fopen(from, "rb");
