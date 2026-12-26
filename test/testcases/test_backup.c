@@ -542,6 +542,45 @@ cleanup:
    MCTF_FINISH();
 }
 
+/* An incremental backup must be refused when an earlier backup in its chain isn't valid */
+MCTF_TEST_NEGATIVE(test_pgmoneta_backup_incremental_invalid_chain)
+{
+   struct json* response = NULL;
+   struct json* full = NULL;
+   struct backup* bck = NULL;
+   char* backup_dir = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(pgmoneta_test_add_backup_chain() == 0, cleanup, "backup chain failed");
+
+   MCTF_ASSERT(pgmoneta_tsclient_list_backup("primary", NULL, &response, 0) == 0, cleanup, "list backup failed");
+
+   full = pgmoneta_tsclient_get_backup(response, 0);
+   MCTF_ASSERT_PTR_NONNULL(full, cleanup, "full backup null");
+
+   backup_dir = pgmoneta_get_server_backup(PRIMARY_SERVER);
+   MCTF_ASSERT_PTR_NONNULL(backup_dir, cleanup, "backup directory null");
+
+   MCTF_ASSERT(pgmoneta_load_info(backup_dir, pgmoneta_tsclient_get_backup_label(full), &bck) == 0, cleanup, "load info failed");
+   MCTF_ASSERT_PTR_NONNULL(bck, cleanup, "backup info null");
+
+   bck->valid = VALID_FALSE;
+   MCTF_ASSERT(pgmoneta_save_info(backup_dir, bck) == 0, cleanup, "save info failed");
+
+   MCTF_ASSERT(pgmoneta_tsclient_backup("primary", "newest", false, NULL, MANAGEMENT_ERROR_BACKUP_INVALID_PARENT) == 0, cleanup, "incremental backup on an invalid chain was not refused");
+
+cleanup:
+   free(bck);
+   free(backup_dir);
+   if (response != NULL)
+   {
+      pgmoneta_json_destroy(response);
+   }
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_pgmoneta_replica_backup_full)
 {
    if (!check_replica_start())
