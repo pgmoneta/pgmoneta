@@ -26,14 +26,22 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <art.h>
+#include <configuration.h>
+#include <info.h>
 #include <pgmoneta.h>
+#include <shmem.h>
 #include <tar.h>
 #include <mctf.h>
 #include <tscommon.h>
 #include <utils.h>
+#include <workflow.h>
+#include <workflow_funcs.h>
 
 #include <archive.h>
 #include <archive_entry.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -154,5 +162,86 @@ cleanup:
       pgmoneta_delete_directory(root);
    }
    pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pgmoneta_archive_permissions)
+{
+   void* saved_shmem = shmem;
+   void* mem = NULL;
+   struct main_configuration* config = NULL;
+   char tmpl[] = "/tmp/pgmoneta_arch_perm_XXXXXX";
+   char* root = NULL;
+   char* archive_path = NULL;
+   FILE* fp = NULL;
+   struct art* nodes = NULL;
+   struct backup* bck = NULL;
+   struct workflow* wf = NULL;
+   struct stat st;
+
+   root = mkdtemp(tmpl);
+   MCTF_ASSERT_PTR_NONNULL(root, cleanup, "mkdtemp failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &mem), 0, cleanup, "create_shared_memory failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_init_main_configuration(mem), 0, cleanup, "init_main_configuration failed");
+   shmem = mem;
+
+   config = (struct main_configuration*)shmem;
+   config->common.number_of_servers = 1;
+   pgmoneta_snprintf(config->common.servers[0].name, sizeof(config->common.servers[0].name), "primary");
+   config->compression_type = COMPRESSION_CLIENT_ZSTD;
+   config->common.encryption = ENCRYPTION_AES_256_GCM;
+
+   archive_path = pgmoneta_format_and_append(NULL, "%s/archive-primary-20260101000000.tar", root);
+   MCTF_ASSERT_PTR_NONNULL(archive_path, cleanup, "format archive_path failed");
+   fp = fopen(archive_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "fopen archive_path failed");
+   fclose(fp);
+   fp = NULL;
+   MCTF_ASSERT_INT_EQ(chmod(archive_path, 0644), 0, cleanup, "chmod failed");
+
+   bck = calloc(1, sizeof(struct backup));
+   MCTF_ASSERT_PTR_NONNULL(bck, cleanup, "calloc backup failed");
+   bck->compression = COMPRESSION_NONE;
+   bck->encryption = ENCRYPTION_NONE;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "art_create failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32), 0, cleanup, "insert server_id failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)"20260101000000", ValueString), 0, cleanup, "insert label failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_TARGET_ROOT, (uintptr_t)root, ValueString), 0, cleanup, "insert target_root failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_BACKUP, (uintptr_t)bck, ValueMem), 0, cleanup, "insert backup failed");
+   bck = NULL;
+
+   wf = pgmoneta_create_permissions(PERMISSION_TYPE_ARCHIVE);
+   MCTF_ASSERT_PTR_NONNULL(wf, cleanup, "create_permissions failed");
+   MCTF_ASSERT_INT_EQ(wf->execute(NULL, nodes), 0, cleanup, "permissions workflow failed");
+
+   MCTF_ASSERT_INT_EQ(stat(archive_path, &st), 0, cleanup, "stat failed");
+   MCTF_ASSERT_INT_EQ((int)(st.st_mode & 0777), 0600, cleanup, "archive permissions should be 0600");
+
+cleanup:
+   if (wf != NULL)
+   {
+      pgmoneta_workflow_destroy(wf);
+   }
+   if (nodes != NULL)
+   {
+      pgmoneta_art_destroy(nodes);
+   }
+   if (fp != NULL)
+   {
+      fclose(fp);
+   }
+   free(bck);
+   free(archive_path);
+   if (root != NULL)
+   {
+      pgmoneta_delete_directory(root);
+   }
+   shmem = saved_shmem;
+   if (mem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(mem, sizeof(struct main_configuration));
+   }
    MCTF_FINISH();
 }
