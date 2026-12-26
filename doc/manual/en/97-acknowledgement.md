@@ -90,6 +90,7 @@ Rounak Dey <tech@rounakd.simplelogin.com>
 Abdulrahman Nader <a0xnader.oss@outlook.com>
 Saad Hassan <shgit29@gmail.com>
 Hitesh Patil <hitesh.200711@gmail.com>
+Pranav Kashyap <142421671+PrnvCodr@users.noreply.github.com>
 ```
 
 ## Committers

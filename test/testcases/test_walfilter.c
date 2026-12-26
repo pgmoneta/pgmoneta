@@ -269,7 +269,7 @@ write_raw_yaml(const char* yaml_path, const char* source_dir, const char* target
 
    fprintf(f, "source_dir: %s\n", source_dir);
    fprintf(f, "target_dir: %s\n", target_dir);
-   fprintf(f, "rules:\n%s", rules);
+   fprintf(f, "%s", rules);
    fclose(f);
    return 0;
 }
@@ -285,11 +285,34 @@ MCTF_TEST(test_walfilter_cli_invalid_rules)
    int exit_code = 0;
    struct walfile* wf = NULL;
    const char* invalid[] = {
-      "  - xids:\n    - abc\n",
-      "  - xids:\n    - 0\n",
-      "  - xids:\n    - -5\n",
-      "  - xids:\n    - 99999999999\n",
-      "  - operations:\n    - DELET\n",
+      "rules:\n  - DELETE\n",
+      "rule:\n  - xids:\n    - 1000\n",
+      "ruls:\n  - xids:\n    - 1000\n",
+      "Rules:\n  - xids:\n    - 1000\n",
+      "filters:\n  xids: [1000]\n",
+      "compresion: zstd\n",
+      "rules:\n  - xids: [1000]\nfilters: []\n",
+      "rules: ''\n",
+      "rules: null\n",
+      "rules: DELETE\n",
+      "rules:\n  - [DELETE]\n",
+      "rules:\n  - xids:\n",
+      "rules:\n  - xids: 1000\n",
+      "rules:\n  - operations: DELETE\n",
+      "rules:\n  xids:\n    - 1000\n",
+      "rules:\n  - xid:\n    - 1000\n",
+      "rules:\n  - xids: {first: 1000}\n",
+      "rules:\n  - xids:\n    - abc\n",
+      "rules:\n  - xids:\n    - 0\n",
+      "rules:\n  - xids:\n    - -5\n",
+      "rules:\n  - xids:\n    - 99999999999\n",
+      "rules:\n  - operations:\n    - DELET\n",
+   };
+   const char* valid[] = {
+      "rules:\n",
+      "rules:\n  # - xids: [1000]\ncompression: none\n",
+      "rules: []\n",
+      "rules:\n  - xids:\n    - 1000\n",
    };
 
    pgmoneta_test_setup();
@@ -331,14 +354,21 @@ MCTF_TEST(test_walfilter_cli_invalid_rules)
       output = NULL;
    }
 
-   /* A valid XID is still accepted */
-   MCTF_ASSERT_INT_EQ(write_raw_yaml(yaml_path, source_dir, target_dir, "  - xids:\n    - 1000\n"), 0,
-                      cleanup, "Failed to write YAML config");
-   exit_code = 1;
-   MCTF_ASSERT_INT_EQ(pgmoneta_walfilter_cli(yaml_path, NULL, &output, &exit_code), 0,
-                      cleanup, "Failed to execute walfilter CLI");
-   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walfilter should accept xid 1000, output: %s",
-                      output ? output : "<null>");
+   for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++)
+   {
+      MCTF_ASSERT_INT_EQ(write_raw_yaml(yaml_path, source_dir, target_dir, valid[i]), 0,
+                         cleanup, "Failed to write YAML config");
+      exit_code = 1;
+      MCTF_ASSERT_INT_EQ(pgmoneta_walfilter_cli(yaml_path, NULL, &output, &exit_code), 0,
+                         cleanup, "Failed to execute walfilter CLI");
+      MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walfilter should accept rules: %s output: %s",
+                         valid[i], output ? output : "<null>");
+      MCTF_ASSERT(pgmoneta_exists(target_dir), cleanup, "Expected a WAL output directory");
+
+      free(output);
+      output = NULL;
+      pgmoneta_delete_directory(target_dir);
+   }
 
 cleanup:
    free(output);

@@ -75,6 +75,30 @@ pgmoneta_parse_yaml_config(const char* filename, config_t* config)
          break;
       }
 
+      if (state == STATE_RULES_SEQUENCE && event.type != YAML_MAPPING_START_EVENT && event.type != YAML_SEQUENCE_END_EVENT)
+      {
+         fprintf(stderr, "Expected a mapping for each item in rules\n");
+         rc = -1;
+      }
+      else if (current_key && (state == STATE_RULE_MAPPING || (state == STATE_ROOT && pgmoneta_compare_string(current_key, "rules"))) &&
+               event.type != YAML_SEQUENCE_START_EVENT)
+      {
+         /* Libyaml emits an implicit empty scalar for a bare rules key. */
+         if (state != STATE_ROOT || event.type != YAML_SCALAR_EVENT ||
+             !event.data.scalar.plain_implicit || event.data.scalar.length != 0)
+         {
+            fprintf(stderr, "Expected a sequence for %s%s\n", current_key,
+                    state == STATE_RULE_MAPPING ? " in rules" : "");
+            rc = -1;
+         }
+      }
+
+      if (rc != 0)
+      {
+         yaml_event_delete(&event);
+         break;
+      }
+
       switch (event.type)
       {
          case YAML_STREAM_START_EVENT:
@@ -187,7 +211,17 @@ handle_scalar_event(yaml_event_t* event, parser_state_t* state,
       case STATE_ROOT:
          if (*current_key == NULL)
          {
-            pgmoneta_copy_string(value, current_key);
+            if (!pgmoneta_compare_string(value, "source_dir") &&
+                !pgmoneta_compare_string(value, "target_dir") &&
+                !pgmoneta_compare_string(value, "encryption") &&
+                !pgmoneta_compare_string(value, "compression") &&
+                !pgmoneta_compare_string(value, "configuration_file") &&
+                !pgmoneta_compare_string(value, "rules"))
+            {
+               fprintf(stderr, "Unknown key in YAML configuration: %s\n", value);
+               return 1;
+            }
+            return pgmoneta_copy_string(value, current_key);
          }
          else
          {
@@ -217,17 +251,13 @@ handle_scalar_event(yaml_event_t* event, parser_state_t* state,
          break;
 
       case STATE_RULE_MAPPING:
-         if (*current_key == NULL)
+         if (!pgmoneta_compare_string(value, "operations") &&
+             !pgmoneta_compare_string(value, "xids"))
          {
-            pgmoneta_copy_string(value, current_key);
+            fprintf(stderr, "Unknown key in rules: %s\n", value);
+            return 1;
          }
-         else
-         {
-            // Handle other rule properties if needed
-            free(*current_key);
-            *current_key = NULL;
-         }
-         break;
+         return pgmoneta_copy_string(value, current_key);
 
       case STATE_OPERATIONS_SEQUENCE:
          // Add operation to operations array
