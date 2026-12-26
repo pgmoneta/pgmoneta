@@ -456,6 +456,12 @@ copy_entry(char* source, char* destination, char* key, char* suffix, struct work
           !pgmoneta_compare_string(key, "backup_label") &&
           !pgmoneta_compare_string(key, "backup_manifest"))
       {
+         /* Remove any existing unsuffixed destination file synchronously before
+          * copying the suffixed replacement so decryption can recreate it cleanly. */
+         if (pgmoneta_exists(to))
+         {
+            pgmoneta_delete_file(to, NULL);
+         }
          from = pgmoneta_append(from, suffix);
          to = pgmoneta_append(to, suffix);
       }
