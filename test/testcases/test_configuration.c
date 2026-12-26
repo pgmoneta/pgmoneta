@@ -1562,3 +1562,69 @@ cleanup:
    }
    MCTF_FINISH();
 }
+
+#ifdef __linux__
+/* The inode of the socket listening on a port, or 0 */
+static unsigned long
+listener_inode(int port)
+{
+   const char* files[] = {"/proc/net/tcp", "/proc/net/tcp6"};
+   unsigned long inode = 0;
+
+   for (int i = 0; i < 2 && inode == 0; i++)
+   {
+      char line[512];
+      FILE* f = fopen(files[i], "r");
+
+      while (f != NULL && inode == 0 && fgets(line, sizeof(line), f) != NULL)
+      {
+         unsigned int p = 0;
+         unsigned int state = 0;
+         unsigned long n = 0;
+
+         if (sscanf(line, " %*d: %*[0-9A-Fa-f]:%x %*[0-9A-Fa-f]:%*x %x %*s %*s %*s %*d %*d %lu", &p, &state, &n) == 3 &&
+             p == (unsigned int)port && state == 0x0A)
+         {
+            inode = n;
+         }
+      }
+
+      if (f != NULL)
+      {
+         fclose(f);
+      }
+   }
+
+   return inode;
+}
+
+/* A child that has not closed the inherited socket yet makes binding the port again fail */
+MCTF_TEST(test_configuration_set_keeps_listeners)
+{
+   unsigned long nagios = 0;
+   unsigned long metrics = 0;
+   struct main_configuration* config;
+
+   config = (struct main_configuration*)shmem;
+
+   pgmoneta_test_setup();
+
+   nagios = listener_inode(config->nagios);
+   metrics = listener_inode(config->metrics);
+   MCTF_ASSERT(nagios > 0 && metrics > 0, cleanup, "nagios and metrics are not listening");
+
+   MCTF_ASSERT(!pgmoneta_tsclient_conf_set("server.primary.max_rate", "0", 0), cleanup, "conf set failed");
+
+   /* The services are reloaded after the response */
+   for (int i = 0; i < 10; i++)
+   {
+      SLEEP(100000000L);
+      MCTF_ASSERT(listener_inode(config->nagios) == nagios, cleanup, "the nagios port was bound again");
+      MCTF_ASSERT(listener_inode(config->metrics) == metrics, cleanup, "the metrics port was bound again");
+   }
+
+cleanup:
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+#endif
