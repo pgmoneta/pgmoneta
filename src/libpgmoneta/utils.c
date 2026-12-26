@@ -3683,7 +3683,15 @@ pgmoneta_copy_wal_files(int server, char* from, char* to, char* start, struct wo
             {
                tf = pgmoneta_append(tf, "/");
             }
-            tf = pgmoneta_append(tf, wal_file);
+            tf = pgmoneta_append(tf, basename);
+
+            /* the backup has its own copy of the first segments: the WAL archive's one replaces it */
+            if (!pgmoneta_compare_string(wal_file, basename) && pgmoneta_exists(tf))
+            {
+               pgmoneta_delete_file(tf, NULL);
+            }
+
+            tf = pgmoneta_append(tf, wal_file + strlen(basename));
          }
 
          if (pgmoneta_copy_file(ff, tf, workers))
