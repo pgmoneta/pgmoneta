@@ -1370,3 +1370,54 @@ cleanup:
    pgmoneta_test_teardown_encryption_env(&env);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_aes_copy_wal_files_replaces_encrypted_segment)
+{
+   struct test_encryption_env env;
+   char dir[] = "/tmp/test_copy_wal_XXXXXX";
+   char from[MAX_PATH] = {0};
+   char to[MAX_PATH] = {0};
+   char archived[MAX_PATH] = {0};
+   char restored[MAX_PATH] = {0};
+   char content[8] = {0};
+   FILE* f = NULL;
+
+   MCTF_ASSERT(pgmoneta_test_setup_encryption_env(&env) == 0, cleanup, "encryption setup failed");
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(dir), cleanup, "mkdtemp failed");
+
+   pgmoneta_snprintf(from, sizeof(from), "%s/wal", dir);
+   pgmoneta_snprintf(to, sizeof(to), "%s/pg_wal", dir);
+   pgmoneta_snprintf(archived, sizeof(archived), "%s/000000010000000000000002", from);
+   pgmoneta_snprintf(restored, sizeof(restored), "%s/000000010000000000000002", to);
+   pgmoneta_mkdir(from);
+   pgmoneta_mkdir(to);
+
+   /* the WAL archive has the segment encrypted, the restored backup has it plain */
+   f = fopen(archived, "w");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "fopen archived failed");
+   fputs("archive", f);
+   fclose(f);
+   f = fopen(restored, "w");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "fopen restored failed");
+   fputs("backup", f);
+   fclose(f);
+   f = NULL;
+   MCTF_ASSERT_INT_EQ(pgmoneta_encrypt_file(archived, NULL, NULL), 0, cleanup, "encrypt failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_copy_wal_files(-1, from, to, "000000010000000000000002", NULL), 0, cleanup, "copy_wal_files failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_decrypt_directory(-1, to, NULL, NULL), 0, cleanup, "decrypt failed");
+
+   f = fopen(restored, "r");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "restored segment is missing");
+   MCTF_ASSERT_PTR_NONNULL(fgets(content, sizeof(content), f), cleanup, "restored segment is empty");
+   MCTF_ASSERT_STR_EQ(content, "archive", cleanup, "the segment must be the one of the WAL archive");
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   pgmoneta_delete_directory(dir);
+   pgmoneta_test_teardown_encryption_env(&env);
+   MCTF_FINISH();
+}
