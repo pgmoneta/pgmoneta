@@ -358,6 +358,25 @@ pgmoneta_validate_wal_filename(char* path, char** base_filename, xlog_seg_no* se
    return 0;
 }
 
+static int
+append_partial_record(struct walfile* wal_file, xlog_rec_ptr lsn)
+{
+   struct decoded_xlog_record* decoded = calloc(1, sizeof(struct decoded_xlog_record));
+
+   if (decoded == NULL)
+   {
+      return 1;
+   }
+   decoded->partial = true;
+   decoded->lsn = lsn;
+   if (pgmoneta_deque_add(wal_file->records, NULL, (uintptr_t)decoded, ValueRef))
+   {
+      free(decoded);
+      return 1;
+   }
+   return 0;
+}
+
 int
 pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
 {
@@ -389,6 +408,8 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
    FILE* file = NULL;
    struct xlog_page_header_data cont_header;
    bool abandoned = false;
+
+   wal_file->trailing_record_lsn = 0;
 
    /* Allocate partial_record if not already allocated */
    if (partial_record == NULL)
@@ -564,20 +585,10 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
        */
       if (partial_record->xlog_record_bytes_read == 0)
       {
-         decoded = malloc(sizeof(struct decoded_xlog_record));
-         if (decoded == NULL)
+         if (append_partial_record(wal_file, long_header->std.xlp_pageaddr))
          {
-            pgmoneta_log_fatal("Error: Could not allocate memory for decoded");
             goto error;
          }
-         decoded->partial = true;
-         if (pgmoneta_deque_add(wal_file->records, NULL, (uintptr_t)decoded, ValueRef))
-         {
-            free(decoded);
-            decoded = NULL;
-            goto error;
-         }
-         decoded = NULL;
       }
       else
       {
@@ -613,24 +624,6 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
          bytes_read = fread(page_header, SIZE_OF_XLOG_SHORT_PHD, 1, file);
          if (feof(file))
          {
-            decoded = calloc(1, sizeof(struct decoded_xlog_record));
-            if (decoded == NULL)
-            {
-               pgmoneta_log_fatal("Error: Could not allocate memory for decoded");
-               free(page_header);
-               page_header = NULL;
-               goto error;
-            }
-            decoded->partial = true;
-            if (pgmoneta_deque_add(wal_file->records, NULL, (uintptr_t)decoded, ValueRef))
-            {
-               free(decoded);
-               decoded = NULL;
-               free(page_header);
-               page_header = NULL;
-               goto error;
-            }
-            decoded = NULL;
             free(page_header);
             page_header = NULL;
             goto finish;
@@ -682,7 +675,10 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
             partial_record->lsn = rec_start + base;
             free(temp_buffer);
             temp_buffer = NULL;
-            decoded = NULL;
+            if (bytes_read > 0 && ftell(file) == wal_segz_bytes)
+            {
+               wal_file->trailing_record_lsn = partial_record->lsn;
+            }
             goto finish;
          }
 
@@ -802,12 +798,15 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
                   partial_record->data_buffer_bytes_read = total_bytes_read;
                }
                partial_record->from_seg = logSegNo;
-               partial_record->lsn = rec_start + base;
+               partial_record->lsn = lsn;
                free(record);
                record = NULL;
-               decoded = NULL;
                free(buffer);
                buffer = NULL;
+               if (ftell(file) == wal_segz_bytes)
+               {
+                  wal_file->trailing_record_lsn = lsn;
+               }
                goto finish;
             }
             if (read_short_page_header(file, &cont_header))

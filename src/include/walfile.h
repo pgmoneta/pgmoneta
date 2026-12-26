@@ -96,6 +96,7 @@ struct walfile
    struct xlog_long_page_header_data* long_phd; /**< Extended XLOG page header. */
    struct deque* page_headers;                  /**< Deque of page headers in the WAL file. */
    struct deque* records;                       /**< Deque of records in the WAL file. */
+   xlog_rec_ptr trailing_record_lsn;            /**< Start LSN of a record split at segment end, or zero. */
    struct xid_timestamp_map* xid_ts_map;        /**< XID to timestamp mapping. */
 };
 
