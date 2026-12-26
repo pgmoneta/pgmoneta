@@ -472,7 +472,7 @@ struct common_configuration
    int log_rotation_size;             /**< bytes to force log rotation */
    pgmoneta_time_t log_rotation_age;  /**< Log rotation interval */
    char log_line_prefix[MISC_LENGTH]; /**< The logging prefix */
-   atomic_int log_lock;               /**< The logging lock: STATE_FREE or the pid of the holder */
+   atomic_ullong log_lock;            /**< The logging lock: STATE_FREE, or the pid (high 32 bits) and start time (low 32 bits) of the holder */
 
    int encryption;          /**< The AES encryption mode for file operations */
    unsigned char direct_io; /**< Direct I/O support (off, auto, on) for file operations */

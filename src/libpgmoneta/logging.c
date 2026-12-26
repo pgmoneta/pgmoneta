@@ -34,7 +34,10 @@
 
 /* system */
 #include <errno.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,6 +59,8 @@ time_t next_log_rotation_age; /* number of seconds at which the next location wi
 
 char current_log_path[MAX_PATH]; /* the current log file */
 
+static atomic_ullong log_identity = 0; /* the identity of this process for the log lock */
+
 static bool log_rotation_enabled(void);
 static void log_rotation_disable(void);
 static bool log_rotation_required(void);
@@ -66,7 +71,10 @@ static void log_file_rotate(void);
 static void output_log_line(char* l);
 
 static pid_t log_lock_acquire(struct common_configuration* config);
-static bool log_lock_holder_dead(pid_t pid);
+static unsigned long long log_lock_identity(void);
+static void log_lock_identity_reset(void);
+static bool log_lock_holder_dead(unsigned long long owner);
+static bool process_running(pid_t pid, uint32_t* start_time);
 
 // clang-format off
 static char* levels[] =
@@ -731,7 +739,7 @@ log_file_rotate(void)
 }
 
 /**
- * Take the log lock, which holds the pid of its holder. A process killed
+ * Take the log lock, which holds the identity of its holder. A process killed
  * while it holds the lock never releases it, so take the lock over when its
  * holder has exited, or is a zombie that its parent has not reaped yet.
  * @param config The configuration
@@ -740,9 +748,9 @@ log_file_rotate(void)
 static pid_t
 log_lock_acquire(struct common_configuration* config)
 {
-   int self = (int)getpid();
    int saved_errno = errno;
-   int owner;
+   unsigned long long self = log_lock_identity();
+   unsigned long long owner;
    int spins = 0;
 
    while (true)
@@ -759,7 +767,7 @@ log_lock_acquire(struct common_configuration* config)
       if (owner != self && ++spins >= 1000)
       {
          spins = 0;
-         if (log_lock_holder_dead((pid_t)owner) &&
+         if (log_lock_holder_dead(owner) &&
              atomic_compare_exchange_strong(&config->log_lock, &owner, self))
          {
             break;
@@ -771,16 +779,73 @@ log_lock_acquire(struct common_configuration* config)
 
    errno = saved_errno;
 
-   return (pid_t)owner;
+   return (pid_t)(owner >> 32);
 }
 
 /**
- * Is the process gone or a zombie
- * @param pid The pid
- * @return True if it is gone or a zombie, otherwise false
+ * Get the identity of this process for the log lock: the pid in the high
+ * 32 bits and the start time in the low 32 bits. The pid alone is not enough,
+ * since it can be reused after the holder has exited.
+ * @return The identity
+ */
+static unsigned long long
+log_lock_identity(void)
+{
+   unsigned long long identity = atomic_load(&log_identity);
+   uint32_t start_time = 0;
+
+   if (identity == 0)
+   {
+      process_running(getpid(), &start_time);
+      identity = ((unsigned long long)getpid() << 32) | start_time;
+
+      /* A child process must not use the identity of its parent */
+      if (pthread_atfork(NULL, NULL, log_lock_identity_reset) == 0)
+      {
+         atomic_store(&log_identity, identity);
+      }
+   }
+
+   return identity;
+}
+
+/**
+ * Forget the identity of the parent process after a fork
+ */
+static void
+log_lock_identity_reset(void)
+{
+   atomic_store(&log_identity, 0);
+}
+
+/**
+ * Is the holder of the log lock gone, a zombie, or is its pid used by
+ * another process now
+ * @param owner The identity of the holder
+ * @return True if the holder no longer runs, otherwise false
  */
 static bool
-log_lock_holder_dead(pid_t pid)
+log_lock_holder_dead(unsigned long long owner)
+{
+   uint32_t owner_start_time = (uint32_t)owner;
+   uint32_t start_time = 0;
+
+   if (!process_running((pid_t)(owner >> 32), &start_time))
+   {
+      return true;
+   }
+
+   return owner_start_time != 0 && start_time != 0 && owner_start_time != start_time;
+}
+
+/**
+ * Is the process running, so neither gone nor a zombie
+ * @param pid The pid
+ * @param start_time The low 32 bits of the start time, or 0 if it is unknown
+ * @return True if it is running, otherwise false
+ */
+static bool
+process_running(pid_t pid, uint32_t* start_time)
 {
 #if defined(HAVE_LINUX)
    char path[64];
@@ -794,9 +859,11 @@ log_lock_holder_dead(pid_t pid)
    size_t len = sizeof(kp);
 #endif
 
+   *start_time = 0;
+
    if (kill(pid, 0) == -1 && errno == ESRCH)
    {
-      return true;
+      return false;
    }
 
 #if defined(HAVE_LINUX)
@@ -804,7 +871,7 @@ log_lock_holder_dead(pid_t pid)
    f = fopen(path, "r");
    if (f == NULL)
    {
-      return errno == ENOENT;
+      return errno != ENOENT;
    }
 
    n = fread(buf, 1, sizeof(buf) - 1, f);
@@ -813,17 +880,50 @@ log_lock_holder_dead(pid_t pid)
 
    /* The state follows the command name, which is in parentheses */
    p = strrchr(buf, ')');
+   if (p == NULL || p[1] != ' ')
+   {
+      return true;
+   }
 
-   return p != NULL && p[1] == ' ' && p[2] == 'Z';
-#elif defined(HAVE_OSX)
-   memset(&kp, 0, sizeof(kp));
-   if (sysctl(mib, 4, &kp, &len, NULL, 0) == -1)
+   if (p[2] == 'Z')
    {
       return false;
    }
 
-   return len == 0 || kp.kp_proc.p_stat == SZOMB;
+   /* The state is field 3, and the start time is field 22 */
+   p += 2;
+   for (int i = 3; i < 22 && p != NULL; i++)
+   {
+      p = strchr(p, ' ');
+      if (p != NULL)
+      {
+         p++;
+      }
+   }
+
+   if (p != NULL)
+   {
+      *start_time = (uint32_t)strtoull(p, NULL, 10);
+   }
+
+   return true;
+#elif defined(HAVE_OSX)
+   memset(&kp, 0, sizeof(kp));
+   if (sysctl(mib, 4, &kp, &len, NULL, 0) == -1)
+   {
+      return true;
+   }
+
+   if (len == 0 || kp.kp_proc.p_stat == SZOMB)
+   {
+      return false;
+   }
+
+   /* In milliseconds */
+   *start_time = (uint32_t)((uint64_t)kp.kp_proc.p_starttime.tv_sec * 1000 + (uint64_t)kp.kp_proc.p_starttime.tv_usec / 1000);
+
+   return true;
 #else
-   return false;
+   return true;
 #endif
 }
