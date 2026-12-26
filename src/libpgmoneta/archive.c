@@ -255,7 +255,7 @@ job_error:
    filename = pgmoneta_append(filename, (char*)pgmoneta_art_search(nodes, NODE_TARGET_FILE));
    {
       char* suffix = NULL;
-      if (pgmoneta_extraction_get_suffix(config->compression_type, config->common.encryption, &suffix))
+      if (pgmoneta_extraction_get_suffix(backup->compression, backup->encryption, &suffix))
       {
          goto error;
       }

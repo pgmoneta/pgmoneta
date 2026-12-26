@@ -179,7 +179,7 @@ encryption_execute(char* name __attribute__((unused)), struct art* nodes)
    {
       const char* alg_suffix = NULL;
 
-      pgmoneta_compression_get_suffix(config->compression_type, &alg_suffix);
+      pgmoneta_compression_get_suffix(backup->compression, &alg_suffix);
       if (alg_suffix != NULL)
       {
          compress_suffix = (char*)alg_suffix;
@@ -203,7 +203,7 @@ encryption_execute(char* name __attribute__((unused)), struct art* nodes)
 
       enc_file = pgmoneta_append(enc_file, tarfile);
       enc_file = pgmoneta_append(enc_file, compress_suffix);
-      if (pgmoneta_encrypt_file(enc_file, d, NULL))
+      if (pgmoneta_encrypt_file_with_mode(enc_file, d, backup->encryption))
       {
          goto error;
       }

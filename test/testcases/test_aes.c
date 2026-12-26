@@ -28,6 +28,8 @@
 
 #include <pgmoneta.h>
 #include <aes.h>
+#include <art.h>
+#include <backup.h>
 #include <configuration.h>
 #include <fault_inject.h>
 #include <management.h>
@@ -35,6 +37,8 @@
 #include <shmem.h>
 #include <tscommon.h>
 #include <utils.h>
+#include <workflow.h>
+#include <workflow_funcs.h>
 
 #include <signal.h>
 #include <stdio.h>
@@ -522,6 +526,103 @@ cleanup:
 
    pgmoneta_test_teardown_encryption_env(&env);
    free(decrypted_content);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_archive_uses_backup_encryption_and_compression)
+{
+   struct test_encryption_env env;
+   struct backup backup = {0};
+   struct art* nodes = NULL;
+   struct workflow* encryption = NULL;
+   struct workflow* permissions = NULL;
+   char backup_root[MAX_PATH] = {0};
+   char backup_dir[MAX_PATH] = {0};
+   char tar_path[MAX_PATH] = {0};
+   char compressed[MAX_PATH] = {0};
+   char encrypted[MAX_PATH] = {0};
+   struct stat st;
+   FILE* file = NULL;
+   int old_compression = 0;
+   int mode = ENCRYPTION_NONE;
+   struct main_configuration* config = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_test_setup_encryption_env(&env), 0, cleanup, "encryption fixture failed");
+   config = (struct main_configuration*)shmem;
+   old_compression = config->compression_type;
+   config->compression_type = COMPRESSION_NONE;
+   config->common.encryption = ENCRYPTION_NONE;
+
+   pgmoneta_snprintf(backup.label, sizeof(backup.label), "%s", "20261226043645");
+   backup.compression = COMPRESSION_SERVER_ZSTD;
+   backup.encryption = ENCRYPTION_AES_256_GCM;
+   pgmoneta_snprintf(backup_root, sizeof(backup_root), "%s/", env.test_home);
+   pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%s%s", backup_root, backup.label);
+   MCTF_ASSERT_INT_EQ(mkdir(backup_dir, 0700), 0, cleanup, "backup directory creation failed");
+   pgmoneta_snprintf(tar_path, sizeof(tar_path), "%s/archive-primary-%s.tar", env.test_home, backup.label);
+   pgmoneta_snprintf(compressed, sizeof(compressed), "%s.zstd", tar_path);
+   pgmoneta_snprintf(encrypted, sizeof(encrypted), "%s.aes", compressed);
+
+   file = fopen(compressed, "wb");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "compressed input creation failed");
+   fputs("compressed archive fixture", file);
+   fclose(file);
+   file = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "archive nodes creation failed");
+   pgmoneta_art_insert(nodes, NODE_SERVER_ID, 0, ValueInt32);
+   pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)backup.label, ValueString);
+   pgmoneta_art_insert(nodes, NODE_BACKUP, (uintptr_t)&backup, ValueRef);
+   pgmoneta_art_insert(nodes, NODE_BACKUP_BASE, (uintptr_t)backup_dir, ValueString);
+   pgmoneta_art_insert(nodes, NODE_BACKUP_DATA, (uintptr_t)backup_dir, ValueString);
+   pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)backup_root, ValueString);
+   pgmoneta_art_insert(nodes, NODE_TARGET_ROOT, (uintptr_t)env.test_home, ValueString);
+   pgmoneta_art_insert(nodes, NODE_TARGET_FILE, (uintptr_t)tar_path, ValueString);
+
+   encryption = pgmoneta_encryption(true);
+   permissions = pgmoneta_create_permissions(PERMISSION_TYPE_ARCHIVE);
+   MCTF_ASSERT_PTR_NONNULL(encryption, cleanup, "encryption stage creation failed");
+   MCTF_ASSERT_PTR_NONNULL(permissions, cleanup, "permissions stage creation failed");
+   MCTF_ASSERT_INT_EQ(encryption->execute(encryption->name(), nodes), 0, cleanup, "archive encryption failed");
+   MCTF_ASSERT(!pgmoneta_exists(compressed), cleanup, "plaintext archive was left behind");
+   MCTF_ASSERT_INT_EQ(chmod(encrypted, 0644), 0, cleanup, "could not set fixture permissions");
+   MCTF_ASSERT_INT_EQ(permissions->execute(permissions->name(), nodes), 0, cleanup, "archive chmod failed");
+   MCTF_ASSERT_INT_EQ(stat(encrypted, &st), 0, cleanup, "encrypted archive is missing");
+   MCTF_ASSERT_INT_EQ(st.st_mode & 0777, 0600, cleanup, "archive permissions were not restricted");
+
+   file = fopen(encrypted, "rb");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "could not open encrypted archive");
+   int format = fgetc(file);
+   MCTF_ASSERT(format != EOF, cleanup, "encryption format byte is missing");
+   MCTF_ASSERT_INT_EQ(pgmoneta_encryption_mode_from_format((unsigned char)format, &mode), 0, cleanup,
+                      "invalid encryption format byte");
+   MCTF_ASSERT_INT_EQ(mode, backup.encryption, cleanup, "archive encryption mode differs from backup metadata");
+
+cleanup:
+   if (file != NULL)
+   {
+      fclose(file);
+   }
+   pgmoneta_workflow_destroy(encryption);
+   pgmoneta_workflow_destroy(permissions);
+   pgmoneta_art_destroy(nodes);
+   if (config != NULL)
+   {
+      config->compression_type = old_compression;
+   }
+   if (backup_dir[0] != '\0')
+   {
+      pgmoneta_delete_directory(backup_dir);
+   }
+   if (compressed[0] != '\0')
+   {
+      unlink(compressed);
+   }
+   if (encrypted[0] != '\0')
+   {
+      unlink(encrypted);
+   }
+   pgmoneta_test_teardown_encryption_env(&env);
    MCTF_FINISH();
 }
 
