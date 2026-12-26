@@ -35,6 +35,10 @@
 #include <tscommon.h>
 #include <mctf.h>
 #include <deque.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #include <pthread.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -43,13 +47,12 @@
 #include <sys/select.h>
 #include <sys/time.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
 #include <fcntl.h>
 #include <errno.h>
-#if !defined(MSG_NOSIGNAL) && !defined(SO_NOSIGPIPE)
 #include <signal.h>
-#endif
 
 struct echo_server
 {
@@ -1505,4 +1508,236 @@ cleanup:
    pgmoneta_http_destroy(connection);
    teardown_echo_server();
    return ret;
+}
+
+struct tls_server_args
+{
+   int listen_fd;
+   SSL_CTX* ctx;
+};
+
+static void
+tls_ctx_free_cb(void* parent __attribute__((unused)), void* ptr,
+                CRYPTO_EX_DATA* ad __attribute__((unused)), int idx __attribute__((unused)),
+                long argl __attribute__((unused)), void* argp __attribute__((unused)))
+{
+   if (ptr != NULL)
+   {
+      atomic_fetch_add((atomic_int*)ptr, 1);
+   }
+}
+
+static void*
+tls_accept_thread(void* arg)
+{
+   struct tls_server_args* args = (struct tls_server_args*)arg;
+   int client_fd = accept(args->listen_fd, NULL, NULL);
+   if (client_fd >= 0)
+   {
+      SSL* srv_ssl = SSL_new(args->ctx);
+      if (srv_ssl != NULL)
+      {
+         SSL_set_fd(srv_ssl, client_fd);
+         if (SSL_accept(srv_ssl) == 1)
+         {
+            char buf[16];
+            while (SSL_read(srv_ssl, buf, sizeof(buf)) > 0)
+            {
+            }
+            SSL_shutdown(srv_ssl);
+         }
+         SSL_free(srv_ssl);
+      }
+      close(client_fd);
+   }
+   return NULL;
+}
+
+static int
+generate_loopback_cert(EVP_PKEY** out_pkey, X509** out_x509)
+{
+   EVP_PKEY* pkey = NULL;
+   X509* x509 = NULL;
+   X509_NAME* name = NULL;
+   X509V3_CTX v3ctx;
+   X509_EXTENSION* ext = NULL;
+
+   pkey = EVP_EC_gen("P-256");
+   if (pkey == NULL)
+   {
+      goto error;
+   }
+
+   x509 = X509_new();
+   if (x509 == NULL)
+   {
+      goto error;
+   }
+
+   X509_set_version(x509, 2);
+   ASN1_INTEGER_set(X509_get_serialNumber(x509), 1);
+   X509_gmtime_adj(X509_getm_notBefore(x509), -60);
+   X509_gmtime_adj(X509_getm_notAfter(x509), 3600);
+   X509_set_pubkey(x509, pkey);
+
+   name = X509_get_subject_name(x509);
+   X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*)"127.0.0.1", -1, -1, 0);
+   X509_set_issuer_name(x509, name);
+
+   X509V3_set_ctx_nodb(&v3ctx);
+   X509V3_set_ctx(&v3ctx, x509, x509, NULL, NULL, 0);
+   ext = X509V3_EXT_conf_nid(NULL, &v3ctx, NID_basic_constraints, "critical,CA:TRUE");
+   if (ext == NULL || !X509_add_ext(x509, ext, -1))
+   {
+      goto error;
+   }
+   X509_EXTENSION_free(ext);
+   ext = NULL;
+
+   ext = X509V3_EXT_conf_nid(NULL, &v3ctx, NID_subject_alt_name, "IP:127.0.0.1");
+   if (ext == NULL || !X509_add_ext(x509, ext, -1))
+   {
+      goto error;
+   }
+   X509_EXTENSION_free(ext);
+   ext = NULL;
+
+   if (!X509_sign(x509, pkey, EVP_sha256()))
+   {
+      goto error;
+   }
+
+   *out_pkey = pkey;
+   *out_x509 = x509;
+   return 0;
+
+error:
+   X509_EXTENSION_free(ext);
+   X509_free(x509);
+   EVP_PKEY_free(pkey);
+   return 1;
+}
+
+MCTF_TEST(test_pgmoneta_http_destroy_frees_ssl_ctx)
+{
+   EVP_PKEY* pkey = NULL;
+   X509* x509 = NULL;
+   SSL_CTX* srv_ctx = NULL;
+   SSL_CTX* client_ctx = NULL;
+   struct http* connection = NULL;
+   char cert_tmpl[] = "/tmp/pgmoneta_http_cert_XXXXXX";
+   int cert_fd = -1;
+   FILE* cert_fp = NULL;
+   const char* prev_cert_file = getenv("SSL_CERT_FILE");
+   char* saved_cert_file = prev_cert_file != NULL ? strdup(prev_cert_file) : NULL;
+   int listen_fd = -1;
+   struct sockaddr_in addr;
+   socklen_t addr_len = sizeof(addr);
+   int opt = 1;
+   struct tls_server_args srv_args;
+   pthread_t tid;
+   bool thread_started = false;
+   atomic_int ctx_freed = 0;
+   int ex_idx = -1;
+   void (*saved_sigpipe)(int) = SIG_ERR;
+
+   pgmoneta_test_setup();
+
+   saved_sigpipe = signal(SIGPIPE, SIG_IGN);
+
+   MCTF_ASSERT_INT_EQ(generate_loopback_cert(&pkey, &x509), 0, cleanup, "failed to generate loopback cert");
+
+   cert_fd = mkstemp(cert_tmpl);
+   MCTF_ASSERT(cert_fd >= 0, cleanup, "mkstemp failed");
+   cert_fp = fdopen(cert_fd, "w");
+   MCTF_ASSERT_PTR_NONNULL(cert_fp, cleanup, "fdopen failed");
+   cert_fd = -1;
+   MCTF_ASSERT(PEM_write_X509(cert_fp, x509) == 1, cleanup, "PEM_write_X509 failed");
+   fclose(cert_fp);
+   cert_fp = NULL;
+
+   MCTF_ASSERT_INT_EQ(setenv("SSL_CERT_FILE", cert_tmpl, 1), 0, cleanup, "setenv SSL_CERT_FILE failed");
+
+   srv_ctx = SSL_CTX_new(TLS_server_method());
+   MCTF_ASSERT_PTR_NONNULL(srv_ctx, cleanup, "SSL_CTX_new failed");
+   MCTF_ASSERT(SSL_CTX_use_certificate(srv_ctx, x509) == 1, cleanup, "SSL_CTX_use_certificate failed");
+   MCTF_ASSERT(SSL_CTX_use_PrivateKey(srv_ctx, pkey) == 1, cleanup, "SSL_CTX_use_PrivateKey failed");
+
+   listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+   MCTF_ASSERT(listen_fd >= 0, cleanup, "socket failed");
+   setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+   memset(&addr, 0, sizeof(addr));
+   addr.sin_family = AF_INET;
+   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   addr.sin_port = 0;
+   MCTF_ASSERT_INT_EQ(bind(listen_fd, (struct sockaddr*)&addr, sizeof(addr)), 0, cleanup, "bind failed");
+   MCTF_ASSERT_INT_EQ(listen(listen_fd, 1), 0, cleanup, "listen failed");
+   MCTF_ASSERT_INT_EQ(getsockname(listen_fd, (struct sockaddr*)&addr, &addr_len), 0, cleanup, "getsockname failed");
+
+   srv_args.listen_fd = listen_fd;
+   srv_args.ctx = srv_ctx;
+   MCTF_ASSERT_INT_EQ(pthread_create(&tid, NULL, tls_accept_thread, &srv_args), 0, cleanup, "pthread_create failed");
+   thread_started = true;
+
+   ex_idx = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, tls_ctx_free_cb);
+   MCTF_ASSERT(ex_idx >= 0, cleanup, "SSL_CTX_get_ex_new_index failed");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_http_create("127.0.0.1", ntohs(addr.sin_port), true, &connection), PGMONETA_HTTP_STATUS_OK, cleanup, "pgmoneta_http_create TLS failed");
+   MCTF_ASSERT_PTR_NONNULL(connection, cleanup, "connection is NULL");
+   MCTF_ASSERT_PTR_NONNULL(connection->ssl, cleanup, "connection->ssl is NULL");
+
+   client_ctx = SSL_get_SSL_CTX(connection->ssl);
+   MCTF_ASSERT_PTR_NONNULL(client_ctx, cleanup, "client SSL_CTX is NULL");
+   MCTF_ASSERT(SSL_CTX_set_ex_data(client_ctx, ex_idx, &ctx_freed) == 1, cleanup, "SSL_CTX_set_ex_data failed");
+
+   pgmoneta_http_destroy(connection);
+   connection = NULL;
+
+   MCTF_ASSERT_INT_EQ(atomic_load(&ctx_freed), 1, cleanup, "SSL_CTX leaked after pgmoneta_http_destroy");
+
+cleanup:
+   if (connection != NULL)
+   {
+      pgmoneta_http_destroy(connection);
+   }
+   if (listen_fd >= 0)
+   {
+      shutdown(listen_fd, SHUT_RDWR);
+      close(listen_fd);
+      listen_fd = -1;
+   }
+   if (thread_started)
+   {
+      pthread_join(tid, NULL);
+   }
+   if (saved_sigpipe != SIG_ERR)
+   {
+      signal(SIGPIPE, saved_sigpipe);
+   }
+   if (srv_ctx != NULL)
+   {
+      SSL_CTX_free(srv_ctx);
+   }
+   X509_free(x509);
+   EVP_PKEY_free(pkey);
+   if (cert_fp != NULL)
+   {
+      fclose(cert_fp);
+   }
+   if (cert_fd >= 0)
+   {
+      close(cert_fd);
+   }
+   unlink(cert_tmpl);
+   if (saved_cert_file != NULL)
+   {
+      setenv("SSL_CERT_FILE", saved_cert_file, 1);
+      free(saved_cert_file);
+   }
+   else
+   {
+      unsetenv("SSL_CERT_FILE");
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
 }
