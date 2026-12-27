@@ -40,6 +40,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <limits.h>
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1962,6 +1963,64 @@ cleanup:
       fclose(f);
       f = NULL;
    }
+   pgmoneta_delete_directory(dir);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_utils_get_dirent_type)
+{
+   char dir[] = "test_dirent_type";
+   char* file = "test_dirent_type/file.txt";
+   char subdir[] = "test_dirent_type/subdir";
+   char* link = "test_dirent_type/file_link";
+   FILE* f = NULL;
+   DIR* d = NULL;
+
+   pgmoneta_delete_directory(dir);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(dir), 0, cleanup,
+                      "failed to create directory");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(subdir), 0, cleanup,
+                      "failed to create subdirectory");
+
+   f = fopen(file, "w");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to create file");
+   fclose(f);
+   f = NULL;
+
+   MCTF_ASSERT_INT_EQ(symlink("file.txt", link), 0, cleanup,
+                      "failed to create symlink");
+
+   d = opendir(dir);
+   MCTF_ASSERT_PTR_NONNULL(d, cleanup, "failed to open directory");
+
+   MCTF_ASSERT_INT_EQ(
+      pgmoneta_get_dirent_type(dirfd(d), dir, "file.txt", DT_UNKNOWN),
+      DT_REG, cleanup, "failed to detect regular file");
+
+   MCTF_ASSERT_INT_EQ(
+      pgmoneta_get_dirent_type(dirfd(d), dir, "subdir", DT_UNKNOWN),
+      DT_DIR, cleanup, "failed to detect directory");
+
+   MCTF_ASSERT_INT_EQ(
+      pgmoneta_get_dirent_type(dirfd(d), dir, "file_link", DT_UNKNOWN),
+      DT_LNK, cleanup, "failed to detect symbolic link");
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+      f = NULL;
+   }
+
+   if (d != NULL)
+   {
+      closedir(d);
+      d = NULL;
+   }
+
+   unlink(link);
    pgmoneta_delete_directory(dir);
    MCTF_FINISH();
 }

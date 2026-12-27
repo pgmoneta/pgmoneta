@@ -485,7 +485,8 @@ directory_size_excludes(char* directory, char** excludes)
 
    while ((entry = readdir(dir)) != NULL)
    {
-      if (entry->d_type == DT_DIR)
+      unsigned char dirent_type = pgmoneta_get_dirent_type(dirfd(dir), directory, entry->d_name, entry->d_type);
+      if (dirent_type == DT_DIR)
       {
          char path[1024];
          bool excluded = false;
@@ -514,7 +515,7 @@ directory_size_excludes(char* directory, char** excludes)
             total_size += directory_size_excludes(path, excludes);
          }
       }
-      else if (entry->d_type == DT_REG)
+      else if (dirent_type == DT_REG)
       {
          p = NULL;
 
@@ -537,7 +538,7 @@ directory_size_excludes(char* directory, char** excludes)
 
          free(p);
       }
-      else if (entry->d_type == DT_LNK)
+      else if (dirent_type == DT_LNK)
       {
          p = NULL;
 

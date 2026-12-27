@@ -1828,6 +1828,41 @@ pgmoneta_remove_suffix(char* orig, char* suffix)
    return new_str;
 }
 
+unsigned char
+pgmoneta_get_dirent_type(int dir_fd, char* directory, char* name, unsigned char type)
+{
+   struct stat st;
+
+   if (type != DT_UNKNOWN)
+   {
+      return type;
+   }
+
+   memset(&st, 0, sizeof(struct stat));
+
+   if (fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+   {
+      pgmoneta_log_warn("Could not determine type of %s/%s: %s",
+                        directory, name, strerror(errno));
+      return DT_UNKNOWN;
+   }
+
+   if (S_ISDIR(st.st_mode))
+   {
+      return DT_DIR;
+   }
+   else if (S_ISREG(st.st_mode))
+   {
+      return DT_REG;
+   }
+   else if (S_ISLNK(st.st_mode))
+   {
+      return DT_LNK;
+   }
+
+   return DT_UNKNOWN;
+}
+
 unsigned long
 pgmoneta_directory_size(char* directory)
 {
@@ -1852,7 +1887,8 @@ pgmoneta_directory_size(char* directory)
 
    while ((entry = readdir(dir)) != NULL)
    {
-      if (entry->d_type == DT_DIR)
+      unsigned char dirent_type = pgmoneta_get_dirent_type(dirfd(dir), directory, entry->d_name, entry->d_type);
+      if (dirent_type == DT_DIR)
       {
          char path[1024];
 
@@ -1865,7 +1901,7 @@ pgmoneta_directory_size(char* directory)
 
          total_size += pgmoneta_directory_size(path);
       }
-      else if (entry->d_type == DT_REG)
+      else if (dirent_type == DT_REG)
       {
          p = NULL;
 
@@ -1889,7 +1925,7 @@ pgmoneta_directory_size(char* directory)
 
          free(p);
       }
-      else if (entry->d_type == DT_LNK)
+      else if (dirent_type == DT_LNK)
       {
          p = NULL;
 
@@ -3842,7 +3878,8 @@ pgmoneta_biggest_file(char* directory)
 
    while ((entry = readdir(dir)) != NULL)
    {
-      if (entry->d_type == DT_DIR)
+      unsigned char dirent_type = pgmoneta_get_dirent_type(dirfd(dir), directory, entry->d_name, entry->d_type);
+      if (dirent_type == DT_DIR)
       {
          char path[MAX_PATH];
 
@@ -3861,7 +3898,7 @@ pgmoneta_biggest_file(char* directory)
             biggest_size = size;
          }
       }
-      else if (entry->d_type == DT_REG)
+      else if (dirent_type == DT_REG)
       {
          p = NULL;
 
@@ -3890,7 +3927,7 @@ pgmoneta_biggest_file(char* directory)
 
          free(p);
       }
-      else if (entry->d_type == DT_LNK)
+      else if (dirent_type == DT_LNK)
       {
          p = NULL;
 
