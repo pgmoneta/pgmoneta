@@ -715,6 +715,17 @@ char*
 pgmoneta_remove_suffix(char* orig, char* suffix);
 
 /**
+ * Get the directory entry type.
+ * @param dir_fd The directory file descriptor
+ * @param directory The directory path
+ * @param name The entry name
+ * @param type The current entry type
+ * @return The detected entry type
+ */
+unsigned char
+pgmoneta_get_dirent_type(int dir_fd, char* directory, char* name, unsigned char type);
+
+/**
  * Calculate the directory size
  * @param directory The directory
  * @return The size in bytes
