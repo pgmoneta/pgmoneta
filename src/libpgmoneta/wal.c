@@ -1877,6 +1877,22 @@ error:
    return 1;
 }
 
+void
+pgmoneta_free_oid_mappings(void)
+{
+   if (oidMappings != NULL)
+   {
+      for (int i = 0; i < mappings_size; i++)
+      {
+         free(oidMappings[i].name);
+      }
+      free(oidMappings);
+      oidMappings = NULL;
+   }
+   mappings_size = 0;
+   enable_translation = false;
+}
+
 int
 pgmoneta_read_mappings_from_server(int server_index)
 {

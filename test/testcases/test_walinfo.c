@@ -36,7 +36,14 @@
 #include <tscommon.h>
 #include <tswalutils.h>
 #include <tswalinfo.h>
+#include <wal.h>
 #include <walfile.h>
+#include <walfile/rm_database.h>
+#include <walfile/rm_heap.h>
+#include <walfile/rm_replorigin.h>
+#include <walfile/rm_tablespace.h>
+#include <walfile/rmgr.h>
+#include <walfile/wal_reader.h>
 #include <utils.h>
 
 #include <stdio.h>
@@ -1082,6 +1089,238 @@ cleanup:
    if (wf != NULL)
    {
       pgmoneta_destroy_walfile(wf);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walinfo_included_objects_oid_match)
+{
+   char map_path[MAX_PATH];
+   char out_path[MAX_PATH];
+   int map_fd = -1;
+   int out_fd = -1;
+   bool unlink_map = false;
+   bool unlink_out = false;
+   FILE* mf = NULL;
+   FILE* of = NULL;
+   struct server srv;
+   struct server* saved_server_config = server_config;
+   struct xl_dbase_create_file_copy_rec xlrec;
+   struct xl_tblspc_drop_rec ts_xlrec;
+   struct xl_replorigin_set repl_xlrec;
+   struct xl_heap_new_cid tid_xlrec;
+   struct decoded_xlog_record rec;
+   struct decoded_xlog_record ts_rec;
+   struct decoded_xlog_record repl_rec;
+   struct decoded_xlog_record tid_rec;
+   char* included_objects[] = {"otherdb", "mydb", NULL};
+   char* prefix_objects[] = {"prefixdb", NULL};
+   char* ts_objects[] = {"myts", NULL};
+   char* postgres_objects[] = {"postgres", NULL};
+   struct column_widths widths;
+   char out_buf[1024];
+   size_t n = 0;
+
+   pgmoneta_test_setup();
+
+   memset(&srv, 0, sizeof(srv));
+   srv.version = 17;
+   server_config = &srv;
+
+   pgmoneta_snprintf(map_path, sizeof(map_path), "%s/pgmoneta-oid-map-XXXXXX", TEST_BASE_DIR);
+   map_fd = mkstemp(map_path);
+   MCTF_ASSERT(map_fd != -1, cleanup, "mkstemp map_path failed");
+   mf = fdopen(map_fd, "w");
+   MCTF_ASSERT_PTR_NONNULL(mf, cleanup, "fdopen map_path failed");
+   map_fd = -1;
+   unlink_map = true;
+   fputs("{\"tablespaces\":{\"16999\":\"myts\"},\"databases\":{\"5\":\"postgres\",\"16384\":\"mydb\",\"1638\":\"prefixdb\"},\"relations\":{}}\n", mf);
+   fclose(mf);
+   mf = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_mappings_from_json(map_path), 0, cleanup, "read_mappings_from_json failed");
+
+   pgmoneta_snprintf(out_path, sizeof(out_path), "%s/pgmoneta-wal-out-XXXXXX", TEST_BASE_DIR);
+   out_fd = mkstemp(out_path);
+   MCTF_ASSERT(out_fd != -1, cleanup, "mkstemp out_path failed");
+   of = fdopen(out_fd, "w");
+   MCTF_ASSERT_PTR_NONNULL(of, cleanup, "fdopen out_path failed");
+   out_fd = -1;
+   unlink_out = true;
+
+   memset(&xlrec, 0, sizeof(xlrec));
+   xlrec.db_id = 16384;
+   xlrec.tablespace_id = 1663;
+   xlrec.src_db_id = 1;
+   xlrec.src_tablespace_id = 1663;
+
+   memset(&rec, 0, sizeof(rec));
+   rec.lsn = 0x1000000;
+   rec.header.xl_tot_len = SIZE_OF_XLOG_RECORD + sizeof(xlrec);
+   rec.header.xl_rmid = RM_DBASE_ID;
+   rec.header.xl_info = XLOG_DBASE_CREATE_FILE_COPY;
+   rec.main_data = (char*)&xlrec;
+   rec.main_data_len = sizeof(xlrec);
+   rec.max_block_id = -1;
+
+   memset(&widths, 0, sizeof(widths));
+   pgmoneta_wal_record_display(&rec, WAL_MAGIC_V17, ValueString, of, false, false,
+                               NULL, 0, 0, NULL, 0, included_objects, &widths, NULL);
+   fclose(of);
+   of = NULL;
+
+   of = fopen(out_path, "r");
+   MCTF_ASSERT_PTR_NONNULL(of, cleanup, "fopen out_path failed");
+   n = fread(out_buf, 1, sizeof(out_buf) - 1, of);
+   fclose(of);
+   of = NULL;
+   out_buf[n] = '\0';
+
+   MCTF_ASSERT_PTR_NONNULL(strstr(out_buf, "16384"), cleanup,
+                           "WAL record matching second included_objects entry should be included");
+
+   of = fopen(out_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(of, cleanup, "fopen out_path for prefix check failed");
+   memset(&widths, 0, sizeof(widths));
+   pgmoneta_wal_record_display(&rec, WAL_MAGIC_V17, ValueString, of, false, false,
+                               NULL, 0, 0, NULL, 0, prefix_objects, &widths, NULL);
+   fclose(of);
+   of = NULL;
+
+   of = fopen(out_path, "r");
+   MCTF_ASSERT_PTR_NONNULL(of, cleanup, "fopen out_path for prefix read failed");
+   n = fread(out_buf, 1, sizeof(out_buf) - 1, of);
+   fclose(of);
+   of = NULL;
+   out_buf[n] = '\0';
+
+   MCTF_ASSERT_PTR_NULL(strstr(out_buf, "16384"), cleanup,
+                        "OID 1638 must not substring-match database OID 16384");
+
+   memset(&ts_xlrec, 0, sizeof(ts_xlrec));
+   ts_xlrec.ts_id = 16999;
+
+   memset(&ts_rec, 0, sizeof(ts_rec));
+   ts_rec.lsn = 0x1000000;
+   ts_rec.header.xl_tot_len = SIZE_OF_XLOG_RECORD + sizeof(ts_xlrec);
+   ts_rec.header.xl_rmid = RM_TBLSPC_ID;
+   ts_rec.header.xl_info = XLOG_TBLSPC_DROP;
+   ts_rec.main_data = (char*)&ts_xlrec;
+   ts_rec.main_data_len = sizeof(ts_xlrec);
+   ts_rec.max_block_id = -1;
+
+   of = fopen(out_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(of, cleanup, "fopen out_path for tblspc check failed");
+   memset(&widths, 0, sizeof(widths));
+   pgmoneta_wal_record_display(&ts_rec, WAL_MAGIC_V17, ValueString, of, false, false,
+                               NULL, 0, 0, NULL, 0, ts_objects, &widths, NULL);
+   fclose(of);
+   of = NULL;
+
+   of = fopen(out_path, "r");
+   MCTF_ASSERT_PTR_NONNULL(of, cleanup, "fopen out_path for tblspc read failed");
+   n = fread(out_buf, 1, sizeof(out_buf) - 1, of);
+   fclose(of);
+   of = NULL;
+   out_buf[n] = '\0';
+
+   MCTF_ASSERT_PTR_NONNULL(strstr(out_buf, "16999"), cleanup,
+                           "XLOG_TBLSPC_DROP record matching tablespace OID should be included");
+
+   memset(&repl_xlrec, 0, sizeof(repl_xlrec));
+   repl_xlrec.remote_lsn = 0x501A2B3C8;
+   repl_xlrec.node_id = 1;
+   repl_xlrec.force = false;
+
+   memset(&repl_rec, 0, sizeof(repl_rec));
+   repl_rec.lsn = 0x1000000;
+   repl_rec.header.xl_tot_len = SIZE_OF_XLOG_RECORD + sizeof(repl_xlrec);
+   repl_rec.header.xl_rmid = RM_REPLORIGIN_ID;
+   repl_rec.header.xl_info = XLOG_REPLORIGIN_SET;
+   repl_rec.main_data = (char*)&repl_xlrec;
+   repl_rec.main_data_len = sizeof(repl_xlrec);
+   repl_rec.max_block_id = -1;
+
+   of = fopen(out_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(of, cleanup, "fopen out_path for LSN check failed");
+   memset(&widths, 0, sizeof(widths));
+   pgmoneta_wal_record_display(&repl_rec, WAL_MAGIC_V17, ValueString, of, false, false,
+                               NULL, 0, 0, NULL, 0, postgres_objects, &widths, NULL);
+   fclose(of);
+   of = NULL;
+
+   of = fopen(out_path, "r");
+   MCTF_ASSERT_PTR_NONNULL(of, cleanup, "fopen out_path for LSN read failed");
+   n = fread(out_buf, 1, sizeof(out_buf) - 1, of);
+   fclose(of);
+   of = NULL;
+   out_buf[n] = '\0';
+
+   MCTF_ASSERT_PTR_NULL(strstr(out_buf, "5/1A2B3C8"), cleanup,
+                        "LSN 5/1A2B3C8 must not match database OID 5");
+
+   memset(&tid_xlrec, 0, sizeof(tid_xlrec));
+   tid_xlrec.target_node.spcNode = 1663;
+   tid_xlrec.target_node.dbNode = 1;
+   tid_xlrec.target_node.relNode = 99999;
+   tid_xlrec.target_tid.ip_blkid.bi_hi = 0;
+   tid_xlrec.target_tid.ip_blkid.bi_lo = 16384;
+   tid_xlrec.target_tid.ip_posid = 3;
+
+   memset(&tid_rec, 0, sizeof(tid_rec));
+   tid_rec.lsn = 0x1000000;
+   tid_rec.header.xl_tot_len = SIZE_OF_XLOG_RECORD + sizeof(tid_xlrec);
+   tid_rec.header.xl_rmid = RM_HEAP2_ID;
+   tid_rec.header.xl_info = XLOG_HEAP2_NEW_CID;
+   tid_rec.main_data = (char*)&tid_xlrec;
+   tid_rec.main_data_len = sizeof(tid_xlrec);
+   tid_rec.max_block_id = -1;
+
+   of = fopen(out_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(of, cleanup, "fopen out_path for TID check failed");
+   memset(&widths, 0, sizeof(widths));
+   pgmoneta_wal_record_display(&tid_rec, WAL_MAGIC_V17, ValueString, of, false, false,
+                               NULL, 0, 0, NULL, 0, included_objects, &widths, NULL);
+   fclose(of);
+   of = NULL;
+
+   of = fopen(out_path, "r");
+   MCTF_ASSERT_PTR_NONNULL(of, cleanup, "fopen out_path for TID read failed");
+   n = fread(out_buf, 1, sizeof(out_buf) - 1, of);
+   fclose(of);
+   of = NULL;
+   out_buf[n] = '\0';
+
+   MCTF_ASSERT_PTR_NULL(strstr(out_buf, "16384/3"), cleanup,
+                        "TID 16384/3 must not match database OID 16384");
+
+cleanup:
+   pgmoneta_free_oid_mappings();
+   server_config = saved_server_config;
+   if (mf != NULL)
+   {
+      fclose(mf);
+   }
+   if (of != NULL)
+   {
+      fclose(of);
+   }
+   if (map_fd != -1)
+   {
+      close(map_fd);
+   }
+   if (out_fd != -1)
+   {
+      close(out_fd);
+   }
+   if (unlink_map)
+   {
+      unlink(map_path);
+   }
+   if (unlink_out)
+   {
+      unlink(out_path);
    }
    pgmoneta_test_teardown();
    MCTF_FINISH();

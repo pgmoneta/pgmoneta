@@ -153,6 +153,12 @@ int
 pgmoneta_read_mappings_from_json(char* mappings_path);
 
 /**
+ * @brief Free loaded OID mappings and disable translation
+ */
+void
+pgmoneta_free_oid_mappings(void);
+
+/**
  * @brief Get tablespace name by OID
  * @param oid Tablespace OID to lookup
  * @param name [out] Tablespace name
