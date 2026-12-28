@@ -186,8 +186,12 @@ sha512_execute(char* name __attribute__((unused)), struct art* nodes)
       line = pgmoneta_append(line, " *.");
       line = pgmoneta_append(line, path);
       line = pgmoneta_append(line, "\n");
-      fputs(line, sha512_file);
-      fflush(sha512_file);
+      if (fputs(line, sha512_file) == EOF || fflush(sha512_file) != 0)
+      {
+         pgmoneta_log_error("Could not write %s: %s", sha512_path, strerror(errno));
+         free(line);
+         goto error;
+      }
       free(line);
    }
 
@@ -525,7 +529,7 @@ pgmoneta_update_sha512(char* root_dir, char* filename)
 
    if (dest_file != NULL)
    {
-      if (fflush(dest_file) != 0 || fsync(fileno(dest_file)) != 0)
+      if (ferror(dest_file) || fflush(dest_file) != 0 || fsync(fileno(dest_file)) != 0)
       {
          pgmoneta_log_error("Could not write %s: %s", sha512_tmp_path, strerror(errno));
          goto error;
