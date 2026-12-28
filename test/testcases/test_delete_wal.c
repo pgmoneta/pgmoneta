@@ -253,6 +253,47 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_delete_wal_oldest_backup_compressed)
+{
+   char* suffixes[] = {".zstd", ".zstd.aes"};
+   char* wal = NULL;
+   char* ws = NULL;
+
+   MCTF_ASSERT(swapped, cleanup, "failed to create temporary base directory");
+
+   wal = pgmoneta_get_server_wal(PRIMARY_SERVER);
+   ws = pgmoneta_get_server_wal_shipping_wal(PRIMARY_SERVER);
+
+   for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++)
+   {
+      char first_wal[MAX_PATH];
+
+      pgmoneta_delete_directory(tmp_base);
+      pgmoneta_mkdir(tmp_base);
+
+      pgmoneta_snprintf(first_wal, sizeof(first_wal), "%s%s", WAL_3, suffixes[i]);
+      create_wal();
+      touch(wal, WAL_3 ".partial");
+      create_backup("20260101000000", 1, 0, first_wal);
+
+      MCTF_ASSERT_INT_EQ(pgmoneta_delete_wal(PRIMARY_SERVER), 0, cleanup, "delete_wal failed");
+
+      MCTF_ASSERT(!wal_exists(wal, WAL_2), cleanup, "wal/ " WAL_2 " must be deleted");
+      MCTF_ASSERT(wal_exists(wal, WAL_3), cleanup, "wal/ " WAL_3 " must be kept for %s", first_wal);
+      MCTF_ASSERT(wal_exists(wal, WAL_3 ".partial"), cleanup, "wal/ " WAL_3 ".partial must be kept for %s", first_wal);
+      MCTF_ASSERT(wal_exists(wal, WAL_4), cleanup, "wal/ " WAL_4 " must be kept");
+
+      MCTF_ASSERT(!wal_exists(ws, WAL_2), cleanup, "wal_shipping " WAL_2 " must be deleted");
+      MCTF_ASSERT(wal_exists(ws, WAL_3), cleanup, "wal_shipping " WAL_3 " must be kept for %s", first_wal);
+      MCTF_ASSERT(wal_exists(ws, WAL_4), cleanup, "wal_shipping " WAL_4 " must be kept");
+   }
+
+cleanup:
+   free(wal);
+   free(ws);
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_delete_wal_oldest_backup_kept)
 {
    int wal = -1;
