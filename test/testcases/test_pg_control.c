@@ -34,6 +34,7 @@
 #include <walfile/pg_control.h>
 #include <walfile/rmgr.h>
 #include <walfile/rm_generic.h>
+#include <walfile/rm_gin.h>
 #include <walfile/rm_standby.h>
 #include <walfile/rm_xlog.h>
 #include <walfile/wal_reader.h>
@@ -432,6 +433,200 @@ MCTF_TEST(test_generic_desc_without_main_data)
 
    description = pgmoneta_wal_generic_desc(NULL, &record);
    MCTF_ASSERT(description == NULL, cleanup, "Generic record without main data must not be described");
+
+cleanup:
+   free(description);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_gin_insert_desc_block_data)
+{
+   struct decoded_xlog_record record;
+   struct gin_xlog_insert xlrec;
+   char entry[8];
+   char* description = NULL;
+
+   memset(&record, 0, sizeof(record));
+   memset(&xlrec, 0, sizeof(xlrec));
+   memset(entry, 0, sizeof(entry));
+
+   xlrec.flags = GIN_INSERT_ISLEAF;
+   record.header.xl_rmid = RM_GIN_ID;
+   record.header.xl_info = XLOG_GIN_INSERT;
+   record.main_data = (char*)&xlrec;
+   record.main_data_len = sizeof(xlrec);
+   record.max_block_id = 0;
+   record.blocks[0].in_use = true;
+
+   /* No block data: must not be dereferenced */
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL, cleanup, "GIN insert must be described");
+   MCTF_ASSERT(strstr(description, "isdelete") == NULL, cleanup, "No isdelete without block data");
+   free(description);
+   description = NULL;
+
+   /* isDelete is read as a byte: any non-zero value is true, like pg_waldump */
+   entry[offsetof(struct gin_xlog_insert_entry, isDelete)] = (char)0xFF;
+   record.blocks[0].has_data = true;
+   record.blocks[0].data = entry;
+   record.blocks[0].data_len = sizeof(entry);
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "isdelete: T") != NULL, cleanup,
+               "isDelete 0xFF must be described as T");
+   free(description);
+   description = NULL;
+
+   /* Block data too short to hold isDelete: must not be read */
+   record.blocks[0].data_len = offsetof(struct gin_xlog_insert_entry, isDelete);
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "isdelete") == NULL, cleanup,
+               "Short block data must not be described");
+
+cleanup:
+   free(description);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_gin_vacuum_leaf_desc_block_data)
+{
+   struct decoded_xlog_record record;
+   struct gin_xlog_vacuum_data_leaf_page leaf;
+   char* description = NULL;
+
+   memset(&record, 0, sizeof(record));
+   memset(&leaf, 0, sizeof(leaf));
+
+   record.header.xl_rmid = RM_GIN_ID;
+   record.header.xl_info = XLOG_GIN_VACUUM_DATA_LEAF_PAGE;
+   record.max_block_id = 0;
+   record.blocks[0].in_use = true;
+
+   /* No image and no block data: must not be dereferenced */
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description == NULL || strstr(description, "segments") == NULL, cleanup,
+               "No segments without block data");
+   free(description);
+   description = NULL;
+
+   /* Valid block data with no actions */
+   leaf.data.nactions = 0;
+   record.blocks[0].has_data = true;
+   record.blocks[0].data = (char*)&leaf;
+   record.blocks[0].data_len = sizeof(leaf);
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "0 segments:") != NULL, cleanup,
+               "Vacuum leaf with block data must be described");
+   free(description);
+   description = NULL;
+
+   /* Block data too short to hold nactions: must not be read */
+   record.blocks[0].data_len = 1;
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description == NULL || strstr(description, "segments") == NULL, cleanup,
+               "Short block data must not be described");
+
+cleanup:
+   free(description);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_gin_insert_data_desc_block_data)
+{
+   struct decoded_xlog_record record;
+   uint64_t main_storage[4];
+   uint64_t block_storage[4];
+   char* block = (char*)block_storage;
+   struct gin_xlog_insert* xlrec = (struct gin_xlog_insert*)main_storage;
+   uint16_t u16 = 0;
+   char* description = NULL;
+
+   memset(&record, 0, sizeof(record));
+   memset(main_storage, 0, sizeof(main_storage));
+   memset(block_storage, 0, sizeof(block_storage));
+
+   record.header.xl_info = XLOG_GIN_INSERT;
+   record.main_data = (char*)main_storage;
+   record.main_data_len = sizeof(struct gin_xlog_insert);
+   record.max_block_id = 0;
+   record.blocks[0].in_use = true;
+   record.blocks[0].has_data = true;
+   record.blocks[0].data = block;
+
+   /* Leaf data page with one DELETE action */
+   xlrec->flags = GIN_INSERT_ISDATA | GIN_INSERT_ISLEAF;
+   u16 = 1;
+   memcpy(block, &u16, sizeof(u16));
+   block[2] = 5;
+   block[3] = GIN_SEGMENT_DELETE;
+   record.blocks[0].data_len = 4;
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "1 segments: 5 (delete)") != NULL, cleanup,
+               "a valid leaf action must be described");
+   free(description);
+   description = NULL;
+
+   /* nactions larger than the block data: stop instead of reading on */
+   u16 = 3;
+   memcpy(block, &u16, sizeof(u16));
+   record.blocks[0].data_len = 2;
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "3 segments: (truncated)") != NULL, cleanup,
+               "missing actions must not be read");
+   free(description);
+   description = NULL;
+
+   /* ADDITEMS claiming 1000 items that are not there */
+   u16 = 1;
+   memcpy(block, &u16, sizeof(u16));
+   block[2] = 0;
+   block[3] = GIN_SEGMENT_ADDITEMS;
+   u16 = 1000;
+   memcpy(block + 4, &u16, sizeof(u16));
+   record.blocks[0].data_len = 6;
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "(truncated)") != NULL &&
+                  strstr(description, "add 1000") == NULL,
+               cleanup, "nitems that do not fit must not be read");
+   free(description);
+   description = NULL;
+
+   /* INSERT segment whose posting list claims 0xFFFF bytes */
+   memset(block_storage, 0, sizeof(block_storage));
+   u16 = 1;
+   memcpy(block, &u16, sizeof(u16));
+   block[3] = GIN_SEGMENT_INSERT;
+   u16 = 0xFFFF;
+   memcpy(block + 4 + offsetof(struct gin_posting_list, nbytes), &u16, sizeof(u16));
+   record.blocks[0].data_len = 4 + offsetof(struct gin_posting_list, bytes);
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "(truncated)") != NULL, cleanup,
+               "a segment larger than the block data must not be skipped over");
+   free(description);
+   description = NULL;
+
+   /* Non-leaf data page: pitem only when the block data holds it */
+   memset(block_storage, 0, sizeof(block_storage));
+   xlrec->flags = GIN_INSERT_ISDATA;
+   record.main_data_len = sizeof(struct gin_xlog_insert) + sizeof(struct block_id_data) + sizeof(block_number);
+   record.blocks[0].data_len = 4;
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "pitem") == NULL, cleanup,
+               "short block data must not be read as a pitem");
+   free(description);
+   description = NULL;
+
+   record.blocks[0].data_len = sizeof(struct gin_xlog_insert_data_internal);
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "pitem:") != NULL, cleanup,
+               "a full pitem must be described");
+   free(description);
+   description = NULL;
+
+   /* Main data too short for the insert header */
+   record.main_data_len = 0;
+   description = pgmoneta_wal_gin_desc(NULL, &record);
+   MCTF_ASSERT(description == NULL || strstr(description, "isdata") == NULL, cleanup,
+               "too-short main data must not be described");
 
 cleanup:
    free(description);
