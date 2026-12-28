@@ -1474,6 +1474,73 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_configuration_conf_get_server_lists)
+{
+   void* saved_shmem = shmem;
+   void* local_shmem = NULL;
+   struct main_configuration* config = NULL;
+   struct server* srv = NULL;
+   struct json* response = NULL;
+   struct json* servers = NULL;
+   struct json* primary_srv = NULL;
+   struct json* standby_srv = NULL;
+
+   MCTF_ASSERT(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &local_shmem) == 0,
+               cleanup, "failed to allocate shared memory for conf get test");
+
+   shmem = local_shmem;
+   pgmoneta_init_main_configuration(shmem);
+   config = (struct main_configuration*)shmem;
+
+   config->common.number_of_servers = 2;
+   srv = &config->common.servers[0];
+   pgmoneta_snprintf(srv->name, sizeof(srv->name), "%s", "primary");
+   srv->number_of_hot_standbys = 3;
+   pgmoneta_snprintf(srv->hot_standby_overrides[0], MAX_PATH, "%s", "/overrides/1");
+   /* No overrides for the second hot standby */
+   pgmoneta_snprintf(srv->hot_standby_overrides[2], MAX_PATH, "%s", "/overrides/3");
+   /* Left over from before a reload */
+   pgmoneta_snprintf(srv->hot_standby_overrides[3], MAX_PATH, "%s", "/overrides/old");
+   pgmoneta_snprintf(srv->hot_standby_tablespaces[0], MAX_PATH, "%s", "/a->/b,/c->/d");
+   pgmoneta_snprintf(srv->hot_standby_tablespaces[1], MAX_PATH, "%s", "/a->/e");
+   pgmoneta_snprintf(srv->extra[0], MAX_EXTRA_PATH, "%s", "/etc/one");
+   pgmoneta_snprintf(srv->extra[1], MAX_EXTRA_PATH, "%s", "/etc/two");
+   pgmoneta_snprintf(srv->extra[2], MAX_EXTRA_PATH, "%s", "/etc/old");
+   srv->number_of_extra = 2;
+   pgmoneta_snprintf(config->common.servers[1].name, sizeof(config->common.servers[1].name), "%s", "standby");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&response), 0, cleanup, "failed to create response JSON");
+   pgmoneta_conf_build_response(response);
+
+   servers = (struct json*)pgmoneta_json_get(response, CONFIGURATION_ARGUMENT_SERVER);
+   MCTF_ASSERT_PTR_NONNULL(servers, cleanup, "server section missing");
+   primary_srv = (struct json*)pgmoneta_json_get(servers, "primary");
+   MCTF_ASSERT_PTR_NONNULL(primary_srv, cleanup, "primary server object missing");
+   standby_srv = (struct json*)pgmoneta_json_get(servers, "standby");
+   MCTF_ASSERT_PTR_NONNULL(standby_srv, cleanup, "standby server object missing");
+
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get(primary_srv, CONFIGURATION_ARGUMENT_HOT_STANDBY_OVERRIDES),
+                      "/overrides/1| |/overrides/3", cleanup, "hot_standby_overrides mismatch");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get(primary_srv, CONFIGURATION_ARGUMENT_HOT_STANDBY_TABLESPACES),
+                      "/a->/b,/c->/d|/a->/e", cleanup, "hot_standby_tablespaces mismatch");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get(primary_srv, CONFIGURATION_ARGUMENT_EXTRA),
+                      "/etc/one,/etc/two", cleanup, "extra mismatch");
+
+   MCTF_ASSERT_PTR_NULL((char*)pgmoneta_json_get(standby_srv, CONFIGURATION_ARGUMENT_HOT_STANDBY_OVERRIDES),
+                        cleanup, "unset hot_standby_overrides should be empty");
+   MCTF_ASSERT_PTR_NULL((char*)pgmoneta_json_get(standby_srv, CONFIGURATION_ARGUMENT_EXTRA),
+                        cleanup, "unset extra should be empty");
+
+cleanup:
+   pgmoneta_json_destroy(response);
+   shmem = saved_shmem;
+   if (local_shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(local_shmem, sizeof(struct main_configuration));
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_configuration_conf_get_server_s3_gcs)
 {
    void* saved_shmem = shmem;
