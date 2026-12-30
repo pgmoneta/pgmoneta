@@ -1242,9 +1242,9 @@ pgmoneta_query_execute(SSL* ssl, int socket, struct message* msg, struct query_r
    {
       goto error;
    }
-   if (pgmoneta_has_message('T', data, data_size)) /* if the response is RowDescription */
+   if (scan_messages('T', data, data_size, false) == SCAN_MESSAGE_FOUND) /* if the response is RowDescription */
    {
-      if (pgmoneta_extract_message_from_data('T', data, data_size, &rmsg))
+      if (pgmoneta_extract_message_from_data_with_options('T', data, data_size, &rmsg, false))
       {
          goto error;
       }
@@ -1308,9 +1308,9 @@ pgmoneta_query_execute(SSL* ssl, int socket, struct message* msg, struct query_r
 
       r->is_command_complete = false;
    }
-   else if (pgmoneta_has_message('C', data, data_size)) /* if the response is CommandComplete */
+   else if (scan_messages('C', data, data_size, false) == SCAN_MESSAGE_FOUND) /* if the response is CommandComplete */
    {
-      if (pgmoneta_extract_message_from_data('C', data, data_size, &rmsg))
+      if (pgmoneta_extract_message_from_data_with_options('C', data, data_size, &rmsg, false))
       {
          goto error;
       }
