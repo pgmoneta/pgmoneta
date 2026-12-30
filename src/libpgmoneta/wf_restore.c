@@ -64,6 +64,8 @@ static char* get_user_password(char* username);
 static int create_signal(char* basedir, char* name);
 static int copy_history_files(char* from, char* to);
 static int write_recovery_targets(FILE* tfile, char* position);
+static int quote_conf_value(const char* value, char* quoted, size_t size);
+static char* append_conninfo_value(char* conninfo, char* key, char* value);
 
 struct workflow*
 pgmoneta_create_restore(void)
@@ -377,6 +379,9 @@ recovery_info_execute(char* name __attribute__((unused)), struct art* nodes)
    bool copy_wal = false;
    char buffer[256];
    char line[1024];
+   char port[16];
+   char* conninfo = NULL;
+   char* quoted = NULL;
    char* f = NULL;
    FILE* ffile = NULL;
    char* t = NULL;
@@ -490,11 +495,29 @@ recovery_info_execute(char* name __attribute__((unused)), struct art* nodes)
          pgmoneta_snprintf(&line[0], sizeof(line), "#\n");
          fputs(&line[0], tfile);
 
-         memset(&line[0], 0, sizeof(line));
-         pgmoneta_snprintf(&line[0], sizeof(line), "primary_conninfo = \'host=%s port=%d user=%s password=%s application_name=%s\'\n",
-                           config->common.servers[server].host, config->common.servers[server].port, config->common.servers[server].username,
-                           get_user_password(config->common.servers[server].username), config->common.servers[server].wal_slot);
-         fputs(&line[0], tfile);
+         /* quote each value for libpq, then the whole string for postgresql.conf,
+          * so a password with a quote, a space or a backslash still works */
+         memset(&port[0], 0, sizeof(port));
+         pgmoneta_snprintf(&port[0], sizeof(port), "%d", config->common.servers[server].port);
+         conninfo = append_conninfo_value(conninfo, "host", config->common.servers[server].host);
+         conninfo = append_conninfo_value(conninfo, "port", &port[0]);
+         conninfo = append_conninfo_value(conninfo, "user", config->common.servers[server].username);
+         conninfo = append_conninfo_value(conninfo, "password", get_user_password(config->common.servers[server].username));
+         conninfo = append_conninfo_value(conninfo, "application_name", config->common.servers[server].wal_slot);
+         /* sized from the value, as a password can be up to MAX_PASSWORD_LENGTH */
+         if (conninfo != NULL)
+         {
+            quoted = malloc(2 * strlen(conninfo) + 1);
+         }
+         if (quoted == NULL || quote_conf_value(conninfo, quoted, 2 * strlen(conninfo) + 1))
+         {
+            pgmoneta_log_error("Could not write primary_conninfo for %s", config->common.servers[server].name);
+            goto error;
+         }
+
+         fputs("primary_conninfo = \'", tfile);
+         fputs(quoted, tfile);
+         fputs("\'\n", tfile);
 
          memset(&line[0], 0, sizeof(line));
          pgmoneta_snprintf(&line[0], sizeof(line), "primary_slot_name = \'%s\'\n", config->common.servers[server].wal_slot);
@@ -639,6 +662,8 @@ done:
    free(f);
    free(t);
    free(path);
+   free(conninfo);
+   free(quoted);
 
    return 0;
 
@@ -657,6 +682,8 @@ error:
    free(f);
    free(t);
    free(path);
+   free(conninfo);
+   free(quoted);
 
    return 1;
 }
@@ -936,6 +963,39 @@ create_signal(char* basedir, char* name)
    close(fd);
    free(f);
    return 0;
+}
+
+/*
+ * Append key='value' to a libpq connection string. A quote and a backslash
+ * in the value are escaped with a backslash. A NULL value is left out.
+ *
+ * @return The connection string
+ */
+static char*
+append_conninfo_value(char* conninfo, char* key, char* value)
+{
+   if (value == NULL)
+   {
+      return conninfo;
+   }
+
+   if (conninfo != NULL)
+   {
+      conninfo = pgmoneta_append_char(conninfo, ' ');
+   }
+   conninfo = pgmoneta_append(conninfo, key);
+   conninfo = pgmoneta_append(conninfo, "='");
+   for (size_t i = 0; value[i] != '\0'; i++)
+   {
+      if (value[i] == '\'' || value[i] == '\\')
+      {
+         conninfo = pgmoneta_append_char(conninfo, '\\');
+      }
+      conninfo = pgmoneta_append_char(conninfo, value[i]);
+   }
+   conninfo = pgmoneta_append_char(conninfo, '\'');
+
+   return conninfo;
 }
 
 /*
