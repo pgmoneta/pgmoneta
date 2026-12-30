@@ -766,6 +766,11 @@ pgmoneta_wal(int srv, char** argv)
                {
                   pgmoneta_log_warn("WAL: Could not ship %s to remote storage engine", filename);
                }
+
+               /* like the end of a segment: compress and encrypt it, and start a new name */
+               pgmoneta_wal_server_compress_encrypt(srv, argv, filename);
+               free(filename);
+               filename = NULL;
             }
             pgmoneta_consume_copy_stream_end(buffer, msg);
             break;
