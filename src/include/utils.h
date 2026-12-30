@@ -230,6 +230,18 @@ int
 pgmoneta_extract_message_from_data(char type, void* data, size_t data_size, struct message** extracted);
 
 /**
+ * Extract a message from raw data buffer with optional NoticeResponse logging
+ * @param type The message type to be extracted
+ * @param data Pointer to the data buffer
+ * @param data_size The size of data in the buffer
+ * @param extracted The extracted message
+ * @param log_notices Whether to log skipped NoticeResponse ('N') messages
+ * @return 0 upon success, otherwise 1
+ */
+int
+pgmoneta_extract_message_from_data_with_options(char type, void* data, size_t data_size, struct message** extracted, bool log_notices);
+
+/**
  * Read a byte
  * @param data Pointer to the data
  * @return The byte
