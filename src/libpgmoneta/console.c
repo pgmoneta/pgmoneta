@@ -41,81 +41,13 @@
 #include <utils.h>
 
 /* system */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <ctype.h>
 #include <limits.h>
-
-/**
- * @struct console_metric
- * A lightweight metric structure optimized for console display
- */
-struct console_metric
-{
-   char* name;                   /**< Full metric name */
-   char* type;                   /**< Metric type (gauge, counter, histogram, etc.) */
-   char* help;                   /**< Description of the metric */
-   double value;                 /**< The numeric value of the metric */
-   char* server;                 /**< Server name associated with this metric */
-   struct console_label* labels; /**< Array of key/value labels */
-   int label_count;              /**< Number of labels */
-};
-
-struct console_label
-{
-   char* key;
-   char* value;
-};
-
-/**
- * @struct console_category
- * A category of related metrics, grouped by name prefix
- */
-struct console_category
-{
-   char* name;                     /**< Category name */
-   struct console_metric* metrics; /**< Array of metrics in this category */
-   int metric_count;               /**< Number of metrics in category */
-};
-
-/**
- * @struct console_server
- * Server information for console display
- */
-struct console_server
-{
-   char* name;  /**< Server name */
-   bool active; /**< Whether server is active */
-};
-
-/**
- * @struct console_status
- * Management status information for display in console
- */
-struct console_status
-{
-   char* status;                   /**< Overall status */
-   char* version;                  /**< pgmoneta version */
-   int num_servers;                /**< Number of configured servers */
-   char* last_updated;             /**< ISO timestamp of last update */
-   struct console_server* servers; /**< Array of server information */
-};
-
-/**
- * @struct console_page
- * Complete console state for rendering a page
- */
-struct console_page
-{
-   struct console_category* categories; /**< Array of metric categories */
-   int category_count;                  /**< Number of categories */
-   struct console_status* status;       /**< Management status info */
-   time_t refresh_time;                 /**< When metrics were last refreshed */
-   char* brand_name;                    /**< Application name for branding */
-   char* metric_prefix;                 /**< Metric prefix to strip */
-};
 
 struct prefix_count
 {
@@ -164,7 +96,6 @@ static int console_init(int endpoint, const char* brand_name, const char* metric
 static int console_refresh_metrics(int endpoint, struct console_page* console);
 static int console_refresh_status(struct console_page* console);
 static int console_generate_html(struct console_page* console, char** html, size_t* html_size);
-static int console_generate_json(struct console_page* console, char** json, size_t* json_size);
 static int console_destroy(struct console_page* console);
 
 static struct http_route console_routes[] = {
@@ -288,7 +219,7 @@ api_page(SSL* client_ssl, int client_fd)
       goto done;
    }
 
-   if (console_generate_json(console, &json, &json_size))
+   if (pgmoneta_console_generate_json(console, &json, &json_size))
    {
       pgmoneta_log_error("Failed to generate JSON");
       status = MESSAGE_STATUS_ERROR;
@@ -777,8 +708,8 @@ error:
    return status;
 }
 
-static int
-console_generate_json(struct console_page* console, char** json, size_t* json_size)
+int
+pgmoneta_console_generate_json(struct console_page* console, char** json, size_t* json_size)
 {
    char* json_buffer = NULL;
    int status = MESSAGE_STATUS_OK;
@@ -814,11 +745,21 @@ console_generate_json(struct console_page* console, char** json, size_t* json_si
             json_buffer = pgmoneta_append(json_buffer, ",");
          }
 
-         json_buffer = pgmoneta_format_and_append(json_buffer,
-                                                  "{\"name\":\"%s\",\"type\":\"%s\",\"value\":%.2f}",
-                                                  metric->name,
-                                                  metric->type,
-                                                  metric->value);
+         if (isfinite(metric->value))
+         {
+            json_buffer = pgmoneta_format_and_append(json_buffer,
+                                                     "{\"name\":\"%s\",\"type\":\"%s\",\"value\":%.2f}",
+                                                     metric->name,
+                                                     metric->type,
+                                                     metric->value);
+         }
+         else
+         {
+            json_buffer = pgmoneta_format_and_append(json_buffer,
+                                                     "{\"name\":\"%s\",\"type\":\"%s\",\"value\":null}",
+                                                     metric->name,
+                                                     metric->type);
+         }
       }
 
       json_buffer = pgmoneta_append(json_buffer, "]}");
