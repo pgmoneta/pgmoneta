@@ -6561,9 +6561,25 @@ transfer_configuration(struct main_configuration* config, struct main_configurat
       changed = true;
    }
 
-   for (int i = 0; i < NUMBER_OF_SERVERS; i++)
+   /* The sections can be in a different order, so match on the name */
+   for (int i = 0; i < config->common.number_of_servers; i++)
    {
-      if (copy_server(&config->common.servers[i], &reload->common.servers[i]))
+      struct server* src = NULL;
+
+      for (int j = 0; src == NULL && j < reload->common.number_of_servers; j++)
+      {
+         if (pgmoneta_compare_string(config->common.servers[i].name, reload->common.servers[j].name))
+         {
+            src = &reload->common.servers[j];
+         }
+      }
+
+      if (src == NULL)
+      {
+         pgmoneta_log_info("Restart required for removed server %s", config->common.servers[i].name);
+         changed = true;
+      }
+      else if (copy_server(&config->common.servers[i], src))
       {
          changed = true;
       }
