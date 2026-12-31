@@ -762,6 +762,41 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_walinfo_cli_directory_json)
+{
+   char path[MAX_PATH] = {0};
+   char second_path[MAX_PATH] = {0};
+   char wal_dir[MAX_PATH];
+   char* output = NULL;
+   int exit_code = 1;
+   struct walfile* wf = NULL;
+   struct json* root = NULL;
+   struct json* records = NULL;
+
+   pgmoneta_test_setup();
+
+   PREPARE_AND_CREATE_WAL(path, wf);
+   pgmoneta_snprintf(wal_dir, sizeof(wal_dir), "%s%s", TEST_BASE_DIR, WAL_TEST_SUBDIR);
+   pgmoneta_snprintf(second_path, sizeof(second_path), "%s/00000001000000000000001E", wal_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_write_walfile(wf, -1, second_path), 0, cleanup, "Failed to write second WAL file");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walinfo_cli(wal_dir, "-F json", &output, &exit_code), 0,
+                      cleanup, "Failed to execute walinfo CLI on directory");
+   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walinfo CLI failed: %s", output ? output : "<null>");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_parse_string(output, &root), 0, cleanup, "Failed to parse directory JSON output");
+   records = (struct json*)pgmoneta_json_get(root, "WAL");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_array_length(records), 2, cleanup, "Expected both records in one WAL array");
+
+cleanup:
+   pgmoneta_json_destroy(root);
+   free(output);
+   unlink(second_path);
+   unlink(path);
+   pgmoneta_destroy_walfile(wf);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_walinfo_cli_summary_flag)
 {
    char path[MAX_PATH];
