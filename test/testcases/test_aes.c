@@ -32,6 +32,7 @@
 #include <backup.h>
 #include <configuration.h>
 #include <fault_inject.h>
+#include <info.h>
 #include <management.h>
 #include <mctf.h>
 #include <shmem.h>
@@ -532,6 +533,7 @@ cleanup:
 
 MCTF_TEST(test_archive_uses_backup_encryption_and_compression)
 {
+   static const char payload[] = "compressed archive fixture";
    struct test_encryption_env env;
    struct backup backup = {0};
    struct art* nodes = NULL;
@@ -542,6 +544,9 @@ MCTF_TEST(test_archive_uses_backup_encryption_and_compression)
    char tar_path[MAX_PATH] = {0};
    char compressed[MAX_PATH] = {0};
    char encrypted[MAX_PATH] = {0};
+   char info_file[MAX_PATH] = {0};
+   char original_info[MAX_PATH] = {0};
+   char actual[sizeof(payload)] = {0};
    struct stat st;
    FILE* file = NULL;
    int old_compression = 0;
@@ -557,16 +562,21 @@ MCTF_TEST(test_archive_uses_backup_encryption_and_compression)
    pgmoneta_snprintf(backup.label, sizeof(backup.label), "%s", "20261226043645");
    backup.compression = COMPRESSION_SERVER_ZSTD;
    backup.encryption = ENCRYPTION_AES_256_GCM;
+   backup.encryption_elapsed_time = 1.25;
    pgmoneta_snprintf(backup_root, sizeof(backup_root), "%s/", env.test_home);
    pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%s%s", backup_root, backup.label);
    MCTF_ASSERT_INT_EQ(mkdir(backup_dir, 0700), 0, cleanup, "backup directory creation failed");
+   pgmoneta_snprintf(info_file, sizeof(info_file), "%s/backup.info", backup_dir);
+   pgmoneta_snprintf(original_info, sizeof(original_info), "%s/original.info", backup_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_save_info(backup_root, &backup), 0, cleanup, "failed to save fixture backup.info");
+   MCTF_ASSERT_INT_EQ(pgmoneta_copy_file(info_file, original_info, NULL), 0, cleanup, "failed to copy fixture backup.info");
    pgmoneta_snprintf(tar_path, sizeof(tar_path), "%s/archive-primary-%s.tar", env.test_home, backup.label);
    pgmoneta_snprintf(compressed, sizeof(compressed), "%s.zstd", tar_path);
    pgmoneta_snprintf(encrypted, sizeof(encrypted), "%s.aes", compressed);
 
    file = fopen(compressed, "wb");
    MCTF_ASSERT_PTR_NONNULL(file, cleanup, "compressed input creation failed");
-   fputs("compressed archive fixture", file);
+   fputs(payload, file);
    fclose(file);
    file = NULL;
 
@@ -598,6 +608,15 @@ MCTF_TEST(test_archive_uses_backup_encryption_and_compression)
    MCTF_ASSERT_INT_EQ(pgmoneta_encryption_mode_from_format((unsigned char)format, &mode), 0, cleanup,
                       "invalid encryption format byte");
    MCTF_ASSERT_INT_EQ(mode, backup.encryption, cleanup, "archive encryption mode differs from backup metadata");
+   fclose(file);
+   file = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_decrypt_file(encrypted, compressed, NULL), 0, cleanup, "archive decryption failed");
+   file = fopen(compressed, "rb");
+   MCTF_ASSERT_PTR_NONNULL(file, cleanup, "could not open decrypted archive");
+   MCTF_ASSERT_INT_EQ(fread(actual, 1, sizeof(actual), file), sizeof(payload) - 1, cleanup, "archive payload size changed");
+   MCTF_ASSERT(memcmp(actual, payload, sizeof(payload) - 1) == 0, cleanup, "archive payload changed");
+   MCTF_ASSERT(pgmoneta_compare_files(info_file, original_info), cleanup, "backup.info changed after encryption");
 
 cleanup:
    if (file != NULL)

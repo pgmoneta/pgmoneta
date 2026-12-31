@@ -211,11 +211,14 @@ bzip2_execute_compress(char* name __attribute__((unused)), struct art* nodes)
 
    pgmoneta_log_debug("Compression: %s/%s (Elapsed: %s)", config->common.servers[server].name, label, &elapsed[0]);
 
-   backup->compression_bzip2_elapsed_time = compression_bzip2_elapsed_time;
-   if (pgmoneta_save_info(server_backup, backup))
+   if (tarfile == NULL)
    {
-      pgmoneta_log_error("Backup: %s/%s not found", config->common.servers[server].name, label);
-      goto error;
+      backup->compression_bzip2_elapsed_time = compression_bzip2_elapsed_time;
+      if (pgmoneta_save_info(server_backup, backup))
+      {
+         pgmoneta_log_error("Backup: %s/%s not found", config->common.servers[server].name, label);
+         goto error;
+      }
    }
 
    free(d);
