@@ -25,6 +25,10 @@ where
 
 [More information](https://www.postgresql.org/docs/current/runtime-config-wal.html#RUNTIME-CONFIG-WAL-RECOVERY-TARGET)
 
+When a recovery target is given, the WAL segment that is still being received
+(`<segment>.partial`) is copied into the restored `pg_wal` as `<segment>`, since
+PostgreSQL doesn't read `.partial` files. The WAL archive isn't changed.
+
 During restore, pgmoneta uses the database page size and relation segment size
 recorded in the selected backup's `global/pg_control` file when reconstructing
 incremental backup files. This ensures that file reconstruction uses the

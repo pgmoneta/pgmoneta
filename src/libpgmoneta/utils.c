@@ -99,6 +99,7 @@ static void do_copy_file(struct worker_common* wc);
 static void do_delete_file(struct worker_common* wc);
 static bool is_valid_wal_file_prefix(char* f);
 static bool is_valid_wal_file_name(char* f);
+static bool has_complete_wal_segment(struct deque* wal_files, char* partial_name);
 
 int32_t
 pgmoneta_get_request(struct message* msg)
@@ -3602,6 +3603,34 @@ error:
    return false;
 }
 
+/*
+ * Is there a complete segment, in any compression or encryption form, for this
+ * .partial file name
+ */
+static bool
+has_complete_wal_segment(struct deque* wal_files, char* partial_name)
+{
+   struct deque_iterator* it = NULL;
+   size_t length = strlen(partial_name) - strlen(".partial");
+   bool found = false;
+
+   if (pgmoneta_deque_iterator_create(wal_files, &it))
+   {
+      return true;
+   }
+
+   while (!found && pgmoneta_deque_iterator_next(it))
+   {
+      char* wal_file = (char*)it->value->data;
+
+      found = !strncmp(wal_file, partial_name, length) && !pgmoneta_ends_with(wal_file, ".partial");
+   }
+
+   pgmoneta_deque_iterator_destroy(it);
+
+   return found;
+}
+
 int
 pgmoneta_copy_wal_files(int server, char* from, char* to, char* start, struct workers* workers)
 {
@@ -3653,36 +3682,30 @@ pgmoneta_copy_wal_files(int server, char* from, char* to, char* start, struct wo
 
       if (strcmp(basename, start) >= 0)
       {
-         if (pgmoneta_ends_with(basename, ".partial"))
+         ff = pgmoneta_append(ff, from);
+         if (!pgmoneta_ends_with(ff, "/"))
          {
-            ff = pgmoneta_append(ff, from);
-            if (!pgmoneta_ends_with(ff, "/"))
-            {
-               ff = pgmoneta_append(ff, "/");
-            }
-            ff = pgmoneta_append(ff, wal_file);
+            ff = pgmoneta_append(ff, "/");
+         }
+         ff = pgmoneta_append(ff, wal_file);
 
-            tf = pgmoneta_append(tf, to);
-            if (!pgmoneta_ends_with(tf, "/"))
-            {
-               tf = pgmoneta_append(tf, "/");
-            }
-            tf = pgmoneta_append(tf, basename);
+         tf = pgmoneta_append(tf, to);
+         if (!pgmoneta_ends_with(tf, "/"))
+         {
+            tf = pgmoneta_append(tf, "/");
+         }
+
+         /*
+          * PostgreSQL doesn't read .partial files, so a recovery target inside
+          * that segment can't be reached. Use the plain segment name, unless the
+          * archive has the complete segment too.
+          */
+         if (pgmoneta_ends_with(wal_file, ".partial") && !has_complete_wal_segment(wal_files, basename))
+         {
+            tf = pgmoneta_format_and_append(tf, "%.*s", (int)(strlen(wal_file) - strlen(".partial")), wal_file);
          }
          else
          {
-            ff = pgmoneta_append(ff, from);
-            if (!pgmoneta_ends_with(ff, "/"))
-            {
-               ff = pgmoneta_append(ff, "/");
-            }
-            ff = pgmoneta_append(ff, wal_file);
-
-            tf = pgmoneta_append(tf, to);
-            if (!pgmoneta_ends_with(tf, "/"))
-            {
-               tf = pgmoneta_append(tf, "/");
-            }
             tf = pgmoneta_append(tf, wal_file);
          }
 

@@ -3360,3 +3360,69 @@ cleanup:
    pgmoneta_json_destroy(json);
    MCTF_FINISH();
 }
+
+static int
+write_wal_stub(const char* directory, const char* name, const char* content)
+{
+   char path[MAX_PATH];
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/%s", directory, name);
+   f = fopen(path, "w");
+   if (f == NULL)
+   {
+      return 1;
+   }
+   fputs(content, f);
+   return fclose(f);
+}
+
+static bool
+wal_stub_is(const char* directory, const char* name, const char* content)
+{
+   char path[MAX_PATH];
+   char buffer[64] = {0};
+   FILE* f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/%s", directory, name);
+   f = fopen(path, "r");
+   if (f == NULL)
+   {
+      return false;
+   }
+   if (fgets(buffer, sizeof(buffer), f) == NULL)
+   {
+      buffer[0] = '\0';
+   }
+   fclose(f);
+   return strcmp(buffer, content) == 0;
+}
+
+MCTF_TEST(test_utils_copy_wal_files_partial)
+{
+   char from[MAX_PATH];
+   char to[MAX_PATH];
+
+   pgmoneta_snprintf(from, sizeof(from), "%s/wal_from", TEST_BASE_DIR);
+   pgmoneta_snprintf(to, sizeof(to), "%s/wal_to", TEST_BASE_DIR);
+   pgmoneta_delete_directory(from);
+   pgmoneta_delete_directory(to);
+   MCTF_ASSERT(pgmoneta_mkdir(from) == 0 && pgmoneta_mkdir(to) == 0, cleanup, "failed to create the directories");
+
+   /* A segment that is still being received */
+   MCTF_ASSERT(write_wal_stub(from, "000000010000000000000003.partial", "streamed") == 0, cleanup, "write failed");
+   /* A complete segment next to a stale .partial one */
+   MCTF_ASSERT(write_wal_stub(from, "000000010000000000000004", "complete") == 0, cleanup, "write failed");
+   MCTF_ASSERT(write_wal_stub(from, "000000010000000000000004.partial", "stale") == 0, cleanup, "write failed");
+
+   MCTF_ASSERT(pgmoneta_copy_wal_files(-1, from, to, "000000010000000000000003", NULL) == 0, cleanup, "copy failed");
+
+   MCTF_ASSERT(wal_stub_is(to, "000000010000000000000003", "streamed"), cleanup, "the .partial segment doesn't have its segment name");
+   MCTF_ASSERT(wal_stub_is(to, "000000010000000000000004", "complete"), cleanup, "the complete segment was overwritten");
+   MCTF_ASSERT(wal_stub_is(from, "000000010000000000000003.partial", "streamed"), cleanup, "the archive was changed");
+
+cleanup:
+   pgmoneta_delete_directory(from);
+   pgmoneta_delete_directory(to);
+   MCTF_FINISH();
+}
