@@ -928,6 +928,7 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
          goto error;
       }
 
+      decoded->segment_size = wal_file->long_phd->xlp_seg_size;
       if (decode_xlog_record(buffer, decoded, record, wal_file->long_phd->xlp_xlog_blcksz, wal_file->long_phd->std.xlp_magic, lsn))
       {
          goto error;
@@ -2218,6 +2219,7 @@ uint64_t
 pgmoneta_wal_record_end_lsn(struct decoded_xlog_record* record)
 {
    uint64_t page_size = record->block_size > 0 ? record->block_size : 8192;
+   uint64_t segment_size = record->segment_size > 0 ? record->segment_size : DEFAULT_WAL_SEGZ_BYTES;
    uint64_t pos = record->lsn;
    uint64_t left = record->header.xl_tot_len;
 
@@ -2227,7 +2229,7 @@ pgmoneta_wal_record_end_lsn(struct decoded_xlog_record* record)
 
       if (pos % page_size == 0)
       {
-         pos += (pos % DEFAULT_WAL_SEGZ_BYTES == 0) ? SIZE_OF_XLOG_LONG_PHD : SIZE_OF_XLOG_SHORT_PHD;
+         pos += (pos % segment_size == 0) ? SIZE_OF_XLOG_LONG_PHD : SIZE_OF_XLOG_SHORT_PHD;
       }
 
       in_page = page_size - (pos % page_size);
