@@ -256,6 +256,13 @@ object_download_one_file(struct object_transfer_task* task)
       goto error;
    }
 
+   /* Close before moving so a flush error in fclose() aborts the download */
+   if (ctx.file->close(ctx.file))
+   {
+      pgmoneta_log_error("%s download: failed to close %s", task->ops->name, tmp_local);
+      goto error;
+   }
+
    pgmoneta_vfile_destroy(ctx.file);
    ctx.file = NULL;
 
@@ -365,6 +372,11 @@ object_fetch_to_file(const struct object_storage_ops* ops, char* root, int serve
    return 0;
 
 error:
+
+   if (path != NULL && pgmoneta_exists(path))
+   {
+      pgmoneta_delete_file(path, NULL);
+   }
 
    pgmoneta_http_response_destroy(response);
    free(path);

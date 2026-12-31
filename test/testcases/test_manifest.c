@@ -779,6 +779,244 @@ cleanup:
    MCTF_FINISH();
 }
 
+static size_t mock_object_close_err_write_cb_ret = 0;
+static size_t mock_object_close_err_payload_size = 0;
+
+static int
+mock_object_close_err_get_object(int server __attribute__((unused)),
+                                 char* root __attribute__((unused)),
+                                 char* relative_path __attribute__((unused)),
+                                 struct http_response** response)
+{
+   char payload[2048];
+
+   if (response == NULL || *response == NULL)
+   {
+      return 1;
+   }
+
+   memset(payload, 'A', sizeof(payload));
+   mock_object_close_err_payload_size = sizeof(payload);
+
+   (*response)->status_code = 200;
+   if ((*response)->write_cb != NULL)
+   {
+      mock_object_close_err_write_cb_ret = (*response)->write_cb(payload, sizeof(payload), (*response)->write_userdata);
+   }
+
+   return 0;
+}
+
+MCTF_TEST_NEGATIVE(test_object_download_close_error)
+{
+   struct main_configuration* config = NULL;
+   const struct object_storage_ops ops = {
+      .name = "mock",
+      .get_object = mock_object_close_err_get_object,
+   };
+   struct rlimit original;
+   struct rlimit capped;
+   void (*old_handler)(int) = SIG_ERR;
+   char base_dir[] = "/tmp/pgmoneta_test_obj_close_XXXXXX";
+   char staging_root[MAX_PATH];
+   char manifest_path[MAX_PATH];
+   char target_file[MAX_PATH];
+   char tmp_file[MAX_PATH];
+   FILE* f = NULL;
+   bool dir_created = false;
+   bool shmem_locally_allocated = false;
+   int rc = 0;
+
+   pgmoneta_test_setup();
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem),
+                         0, cleanup, "Failed to allocate shmem");
+      shmem_locally_allocated = true;
+   }
+   else
+   {
+      pgmoneta_test_config_save();
+   }
+
+   config = (struct main_configuration*)shmem;
+   config->common.servers[0].workers = 0;
+   config->common.servers[0].progress_enabled = 0;
+
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(base_dir), cleanup, "Failed to create temporary directory");
+   dir_created = true;
+
+   snprintf(staging_root, sizeof(staging_root), "%s/staging/", base_dir);
+   snprintf(manifest_path, sizeof(manifest_path), "%s/staging/backup.manifest.tmp", base_dir);
+   snprintf(target_file, sizeof(target_file), "%s/staging/data/PG_VERSION", base_dir);
+   snprintf(tmp_file, sizeof(tmp_file), "%s/staging/data/PG_VERSION.tmp", base_dir);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(staging_root), 0, cleanup, "Failed to create staging directory");
+
+   f = fopen(manifest_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "Failed to create manifest file");
+   fprintf(f, "PG_VERSION,hash_1\n");
+   fclose(f);
+   f = NULL;
+
+   mock_object_close_err_write_cb_ret = 0;
+   mock_object_close_err_payload_size = 0;
+
+   PGMONETA_FAULT_BEGIN(original, old_handler);
+   MCTF_ASSERT(old_handler != SIG_ERR, cleanup, "failed to ignore SIGXFSZ");
+   capped = original;
+   capped.rlim_cur = 512;
+   MCTF_ASSERT_INT_EQ(setrlimit(RLIMIT_FSIZE, &capped), 0, cleanup, "failed to cap file size");
+   rc = pgmoneta_object_download_files(&ops, "backup", staging_root, 0,
+                                       COMPRESSION_NONE, ENCRYPTION_NONE);
+   MCTF_ASSERT_INT_EQ(setrlimit(RLIMIT_FSIZE, &original), 0, cleanup, "failed to restore file-size limit");
+   PGMONETA_FAULT_END(original, old_handler);
+
+   MCTF_ASSERT(mock_object_close_err_payload_size > 0 && mock_object_close_err_write_cb_ret == mock_object_close_err_payload_size,
+               cleanup, "expected write callback to succeed so the failure happens in close()");
+   MCTF_ASSERT_INT_EQ(rc, 1, cleanup, "object download reported success after close failure");
+   MCTF_ASSERT(!pgmoneta_exists(target_file), cleanup, "failed download published destination file");
+   MCTF_ASSERT(!pgmoneta_exists(tmp_file), cleanup, "failed download left temporary file behind");
+
+cleanup:
+   if (old_handler != SIG_ERR)
+   {
+      PGMONETA_FAULT_END(original, old_handler);
+   }
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   if (dir_created)
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   if (shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   else if (!shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_test_config_restore();
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+static int mock_object_bootstrap_close_err_calls = 0;
+
+static int
+mock_object_bootstrap_close_err_get_object(int server __attribute__((unused)),
+                                           char* root __attribute__((unused)),
+                                           char* relative_path __attribute__((unused)),
+                                           struct http_response** response)
+{
+   struct http_response* resp = NULL;
+   char* payload = NULL;
+
+   mock_object_bootstrap_close_err_calls++;
+
+   if (response == NULL)
+   {
+      return 1;
+   }
+
+   resp = (struct http_response*)calloc(1, sizeof(struct http_response));
+   payload = (char*)malloc(768);
+   if (resp == NULL || payload == NULL)
+   {
+      free(resp);
+      free(payload);
+      return 1;
+   }
+
+   memset(payload, 'B', 768);
+   resp->status_code = 200;
+   resp->payload.data = payload;
+   resp->payload.data_size = 768;
+   *response = resp;
+
+   return 0;
+}
+
+MCTF_TEST_NEGATIVE(test_object_bootstrap_close_error)
+{
+   struct main_configuration* config = NULL;
+   const struct object_storage_ops ops = {
+      .name = "mock",
+      .get_object = mock_object_bootstrap_close_err_get_object,
+   };
+   struct rlimit original;
+   struct rlimit capped;
+   void (*old_handler)(int) = SIG_ERR;
+   char base_dir[] = "/tmp/pgmoneta_test_obj_boot_close_XXXXXX";
+   char staging_root[MAX_PATH];
+   char sha512_tmp[MAX_PATH];
+   bool dir_created = false;
+   bool shmem_locally_allocated = false;
+   int rc = 0;
+
+   pgmoneta_test_setup();
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem),
+                         0, cleanup, "Failed to allocate shmem");
+      shmem_locally_allocated = true;
+   }
+   else
+   {
+      pgmoneta_test_config_save();
+   }
+
+   config = (struct main_configuration*)shmem;
+   config->common.servers[0].progress_enabled = 0;
+
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(base_dir), cleanup, "Failed to create temporary directory");
+   dir_created = true;
+
+   snprintf(staging_root, sizeof(staging_root), "%s/staging/", base_dir);
+   snprintf(sha512_tmp, sizeof(sha512_tmp), "%s/staging/backup.sha512.tmp", base_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(staging_root), 0, cleanup, "Failed to create staging directory");
+
+   mock_object_bootstrap_close_err_calls = 0;
+
+   PGMONETA_FAULT_BEGIN(original, old_handler);
+   MCTF_ASSERT(old_handler != SIG_ERR, cleanup, "failed to ignore SIGXFSZ");
+   capped = original;
+   capped.rlim_cur = 256;
+   MCTF_ASSERT_INT_EQ(setrlimit(RLIMIT_FSIZE, &capped), 0, cleanup, "failed to cap file size");
+   rc = pgmoneta_object_bootstrap(&ops, "backup", 0, staging_root);
+   MCTF_ASSERT_INT_EQ(setrlimit(RLIMIT_FSIZE, &original), 0, cleanup, "failed to restore file-size limit");
+   PGMONETA_FAULT_END(original, old_handler);
+
+   MCTF_ASSERT_INT_EQ(rc, 1, cleanup, "object bootstrap reported success after close failure");
+   MCTF_ASSERT_INT_EQ(mock_object_bootstrap_close_err_calls, 1, cleanup,
+                      "object bootstrap did not fail on the first file close error");
+   MCTF_ASSERT(!pgmoneta_exists(sha512_tmp), cleanup, "failed bootstrap left temporary file behind");
+
+cleanup:
+   if (old_handler != SIG_ERR)
+   {
+      PGMONETA_FAULT_END(original, old_handler);
+   }
+   if (dir_created)
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   if (shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   else if (!shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_test_config_restore();
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_manifest_sequential_error_propagates)
 {
    char base_dir[MAX_PATH] = {0};
