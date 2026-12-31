@@ -35,9 +35,11 @@
 #include <logging.h>
 #include <management.h>
 #include <restore.h>
+#include <security.h>
 #include <storage.h>
 #include <utils.h>
 #include <value.h>
+#include <verify.h>
 #include <workflow.h>
 
 /* system */
@@ -47,7 +49,9 @@
 #include <strings.h>
 #include <unistd.h>
 
-static void relink_newer_backups(int server, struct backup** backups, int number_of_backups, int index, int next_index);
+static int relink_newer_backups(int server, struct backup** backups, int number_of_backups, int index, int next_index);
+static int save_hashes(int server, char* label, char* child);
+static int move_hashes(int server, char* label, char* child);
 static int relink_and_wait(char* from, char* to, struct workers** workers, struct art* nodes);
 
 static char* delete_name(void);
@@ -146,7 +150,20 @@ delete_backup_execute(char* name __attribute__((unused)), struct art* nodes)
    pgmoneta_get_backup_child(server, backups[backup_index], &child);
    if (child != NULL)
    {
-      if (pgmoneta_rollup_backups(server, child->label, label))
+      int ret = save_hashes(server, label, child->label);
+
+      if (!ret)
+      {
+         ret = pgmoneta_rollup_backups(server, child->label, label);
+
+         /* also after a failure, as the child may already be replaced */
+         if (move_hashes(server, label, child->label))
+         {
+            ret = 1;
+         }
+      }
+
+      if (ret)
       {
          pgmoneta_art_insert(nodes, NODE_ERROR_CODE, (uintptr_t)MANAGEMENT_ERROR_DELETE_BACKUP_ROLLUP, ValueInt32);
          pgmoneta_log_error("Delete: Unable to roll up backup %s to %s", label, child->label);
@@ -296,7 +313,10 @@ delete_backup(int server, int index, struct backup* backup __attribute__((unused
       {
          goto error;
       }
-      relink_newer_backups(server, backups, number_of_backups, index, next_index);
+      if (relink_newer_backups(server, backups, number_of_backups, index, next_index))
+      {
+         goto error;
+      }
    }
 
    if ((config->storage_engine & (STORAGE_ENGINE_S3 | STORAGE_ENGINE_AZURE | STORAGE_ENGINE_GCS)) &&
@@ -382,12 +402,13 @@ relink_and_wait(char* from, char* to, struct workers** workers, struct art* node
    return 0;
 }
 
-static void
+static int
 relink_newer_backups(int server, struct backup** backups, int number_of_backups, int index, int next_index)
 {
    char* deleted = NULL;
    char* next = NULL;
    char* newer = NULL;
+   int ret = 0;
 
    deleted = pgmoneta_get_server_backup_identifier(server, backups[index]->label);
    next = pgmoneta_get_server_backup_identifier(server, backups[next_index]->label);
@@ -410,4 +431,107 @@ relink_newer_backups(int server, struct backup** backups, int number_of_backups,
 
    free(deleted);
    free(next);
+
+   /* A backup with a backup.sha512.old was rolled up, so its files have new hashes */
+   for (int i = index + 1; i < number_of_backups; i++)
+   {
+      char* rolled = pgmoneta_get_server_backup_identifier(server, backups[i]->label);
+      char* old = pgmoneta_append(pgmoneta_append(NULL, rolled), "backup.sha512.old");
+
+      if (pgmoneta_exists(old))
+      {
+         bool updated = true;
+
+         for (int j = i + 1; j < number_of_backups; j++)
+         {
+            newer = pgmoneta_get_server_backup_identifier(server, backups[j]->label);
+            if (pgmoneta_update_linked_sha512(newer, rolled))
+            {
+               pgmoneta_log_error("Delete: unable to update backup.sha512 in %s", newer);
+               updated = false;
+               ret = 1;
+            }
+            free(newer);
+            newer = NULL;
+         }
+
+         if (updated)
+         {
+            pgmoneta_delete_file(old, NULL);
+         }
+      }
+
+      free(old);
+      free(rolled);
+   }
+
+   return ret;
+}
+
+/* Keep the hashes of the child before the roll up writes its files again, but only if the files
+ * match them. Damage would get a correct hash in the roll up, and can't be found after it */
+static int
+save_hashes(int server, char* label, char* child)
+{
+   char* from = NULL;
+   char* to = NULL;
+   int ret = 0;
+   struct main_configuration* config = (struct main_configuration*)shmem;
+
+   from = pgmoneta_append(pgmoneta_get_server_backup_identifier(server, child), "backup.sha512");
+   to = pgmoneta_append(pgmoneta_get_server_backup_identifier(server, label), "backup.sha512.old");
+
+   /* left by a delete that failed */
+   if (pgmoneta_exists(to))
+   {
+      pgmoneta_delete_file(to, NULL);
+   }
+
+   if (pgmoneta_exists(to))
+   {
+      ret = 1;
+   }
+   else
+   {
+      switch (pgmoneta_verify_sha512(server, child, !pgmoneta_is_storage_engine_enabled(STORAGE_ENGINE_LOCAL), NULL))
+      {
+         case 0:
+            ret = pgmoneta_copy_file(from, to, NULL);
+            break;
+         case 1:
+            pgmoneta_log_warn("Delete: %s/%s is damaged, newer backups keep their hashes",
+                              config->common.servers[server].name, child);
+            break;
+         default:
+            break;
+      }
+   }
+
+   free(from);
+   free(to);
+
+   return ret;
+}
+
+/* The saved hashes belong to the files of the child, so they are kept with them. If the delete
+ * fails later, the next one can still update the newer backups */
+static int
+move_hashes(int server, char* label, char* child)
+{
+   char* from = NULL;
+   char* to = NULL;
+   int ret = 0;
+
+   from = pgmoneta_append(pgmoneta_get_server_backup_identifier(server, label), "backup.sha512.old");
+   to = pgmoneta_append(pgmoneta_get_server_backup_identifier(server, child), "backup.sha512.old");
+
+   if (pgmoneta_exists(from))
+   {
+      ret = pgmoneta_move_file(from, to);
+   }
+
+   free(from);
+   free(to);
+
+   return ret;
 }

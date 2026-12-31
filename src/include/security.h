@@ -191,6 +191,17 @@ int
 pgmoneta_update_sha512(char* root_dir, char* filename);
 
 /**
+ * Update the SHA512 hashes of the files that are links into a backup that was
+ * rolled up. Its backup.sha512.old has the hashes from before the roll up, and
+ * only a file with that hash gets the hash in its backup.sha512
+ * @param root_dir The root directory of the backup
+ * @param linked_dir The root directory of the backup the links point into
+ * @return 0 upon success, otherwise 1
+ */
+int
+pgmoneta_update_linked_sha512(char* root_dir, char* linked_dir);
+
+/**
  * Generate SHA256 for a string.
  * @param filename The string.
  * @param sha256 The hash value.

@@ -1479,3 +1479,74 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+// A link into a rolled up backup takes the new hash if it had the old one, all other lines stay
+MCTF_TEST(test_update_linked_sha512)
+{
+   char dir[] = "/tmp/pgmoneta-sha512-XXXXXX";
+   char path[MAX_PATH];
+   char target[MAX_PATH];
+   char next[MAX_PATH];
+   char newer[MAX_PATH];
+   char content[256];
+   const char* links[] = {"linked", "damaged", "unknown"};
+   FILE* fp = NULL;
+
+   memset(content, 0, sizeof(content));
+
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(dir), cleanup, "mkdtemp failed");
+   pgmoneta_snprintf(next, sizeof(next), "%s/1", dir);
+   pgmoneta_snprintf(newer, sizeof(newer), "%s/2", dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(next), 0, cleanup, "mkdir next failed");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(newer), 0, cleanup, "mkdir newer failed");
+
+   /* A migrated backup has no backup.sha512 */
+   MCTF_ASSERT_INT_EQ(pgmoneta_update_linked_sha512(newer, next), 0, cleanup, "update without backup.sha512 failed");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/backup.sha512", next);
+   fp = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "backup.sha512 of next failed");
+   fputs("new1 *./linked\nnew2 *./own\nnew4 *./damaged\nnew5 *./unknown\n", fp);
+   fclose(fp);
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/backup.sha512", newer);
+   fp = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "backup.sha512 of newer failed");
+   fputs("old1 *./linked\nold2 *./own\nold3 *./missing\nold4 *./damaged\nold5 *./unknown\n", fp);
+   fclose(fp);
+
+   for (int i = 0; i < 3; i++)
+   {
+      pgmoneta_snprintf(target, sizeof(target), "%s/%s", next, links[i]);
+      fp = fopen(target, "w");
+      MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "linked file failed");
+      fclose(fp);
+      pgmoneta_snprintf(path, sizeof(path), "%s/%s", newer, links[i]);
+      MCTF_ASSERT_INT_EQ(pgmoneta_symlink_file(path, target), 0, cleanup, "link failed");
+   }
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/own", newer);
+   fp = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "own file failed");
+   fclose(fp);
+
+   /* The hashes from before the roll up. The damaged file already had another one */
+   pgmoneta_snprintf(path, sizeof(path), "%s/backup.sha512.old", next);
+   fp = fopen(path, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "backup.sha512.old failed");
+   fputs("old1 *./linked\nold2 *./own\nbad4 *./damaged\n", fp);
+   fclose(fp);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_update_linked_sha512(newer, next), 0, cleanup, "update failed");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/backup.sha512", newer);
+   fp = fopen(path, "r");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "backup.sha512 is gone");
+   fread(content, 1, sizeof(content) - 1, fp);
+   fclose(fp);
+   MCTF_ASSERT_STR_EQ(content, "new1 *./linked\nold2 *./own\nold3 *./missing\nold4 *./damaged\nold5 *./unknown\n", cleanup, "wrong hashes");
+
+cleanup:
+   pgmoneta_delete_directory(dir);
+   MCTF_FINISH();
+}
