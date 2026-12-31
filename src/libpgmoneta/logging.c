@@ -214,6 +214,14 @@ pgmoneta_log_line(int level, char* file, int line, char* fmt, ...)
          output = log_file;
       }
 
+#ifdef DEBUG
+      char* bt = NULL;
+      if (level > 4 && (config->log_type == PGMONETA_LOGGING_TYPE_CONSOLE || config->log_type == PGMONETA_LOGGING_TYPE_FILE))
+      {
+         pgmoneta_backtrace_string(&bt);
+      }
+#endif
+
       previous = log_lock_acquire(config);
       char buf[1024];
       va_list vl;
@@ -242,11 +250,9 @@ pgmoneta_log_line(int level, char* file, int line, char* fmt, ...)
       memset(&buf[0], 0, sizeof(buf));
 
 #ifdef DEBUG
-      if (level > 4)
+      if (bt != NULL)
       {
-         char* bt = NULL;
-         pgmoneta_backtrace_string(&bt);
-         if (bt != NULL)
+         if (output != NULL)
          {
             fprintf(output, "%s", bt);
             fflush(output);
