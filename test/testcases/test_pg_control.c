@@ -44,6 +44,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <walfile/rm_database.h>
 
 /*
  * control_file_data is a union tagged by version, and the accessor picks the
@@ -506,5 +507,83 @@ cleanup:
       pgmoneta_delete_directory(tmp_dir);
    }
    pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_database_desc_main_data_len)
+{
+   struct decoded_xlog_record record;
+   struct server srv;
+   struct server* saved = server_config;
+   uint32_t data[4]; /* db_id, ntablespaces, tablespace_ids[2] */
+   char* description = NULL;
+
+   memset(&record, 0, sizeof(record));
+   memset(&srv, 0, sizeof(srv));
+   srv.version = 16;
+   server_config = &srv;
+
+   data[0] = 16384;
+   data[1] = 2;
+   data[2] = 1663;
+   data[3] = 1664;
+   record.header.xl_info = XLOG_DBASE_DROP_V17;
+   record.main_data = (char*)data;
+   record.main_data_len = sizeof(data);
+
+   /* Valid DROP: both tablespaces are described */
+   description = pgmoneta_wal_database_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "dir 1663/16384 1664/16384") != NULL, cleanup,
+               "a valid DROP must list both tablespaces");
+   free(description);
+   description = NULL;
+
+   /* More tablespaces than the main data holds: must not be read */
+   data[1] = 65537;
+   description = pgmoneta_wal_database_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "invalid number of tablespaces: 65537") != NULL, cleanup,
+               "a count that does not fit must be reported, not read");
+   free(description);
+   description = NULL;
+
+   /* Negative count */
+   data[1] = 0xFFFFFFFF;
+   description = pgmoneta_wal_database_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "invalid number of tablespaces: -1") != NULL, cleanup,
+               "a negative count must be reported");
+   free(description);
+   description = NULL;
+
+   /* Main data too short to hold ntablespaces */
+   data[1] = 2;
+   record.main_data_len = 4;
+   description = pgmoneta_wal_database_desc(NULL, &record);
+   MCTF_ASSERT(description == NULL || strstr(description, "dir") == NULL, cleanup,
+               "too-short main data must not be described");
+   free(description);
+   description = NULL;
+
+   /* Before PostgreSQL 15 the DROP record uses the same layout */
+   srv.version = 14;
+   data[1] = 65537;
+   record.header.xl_info = XLOG_DBASE_DROP;
+   record.main_data_len = sizeof(data);
+   description = pgmoneta_wal_database_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "invalid number of tablespaces: 65537") != NULL, cleanup,
+               "the pre-15 DROP path must check the count too");
+   free(description);
+   description = NULL;
+
+   /* CREATE with main data shorter than its struct */
+   srv.version = 16;
+   record.header.xl_info = XLOG_DBASE_CREATE_FILE_COPY;
+   record.main_data_len = 8;
+   description = pgmoneta_wal_database_desc(NULL, &record);
+   MCTF_ASSERT(description == NULL || strstr(description, "copy dir") == NULL, cleanup,
+               "a too-short CREATE must not be described");
+
+cleanup:
+   server_config = saved;
+   free(description);
    MCTF_FINISH();
 }
