@@ -1021,6 +1021,17 @@ MCTF_TEST(test_walinfo_record_end_lsn)
    rec->header.xl_tot_len = 100;
    MCTF_ASSERT(pgmoneta_wal_record_end_lsn(rec) == 0x1000004CULL, cleanup, "Record crossing a segment");
 
+   /* A 1 MiB segment starts at 0/300000, so the continuation has a long header. */
+   rec->segment_size = 1024 * 1024;
+   rec->lsn = 0x2FFFD0;
+   rec->header.xl_tot_len = 72;
+   MCTF_ASSERT(pgmoneta_wal_record_end_lsn(rec) == 0x300040ULL, cleanup, "Record crossing a 1 MiB segment");
+
+   /* With 32 MiB segments, 0/1000000 is an ordinary page boundary. */
+   rec->segment_size = 32 * 1024 * 1024;
+   rec->lsn = 0xFFFFD0;
+   MCTF_ASSERT(pgmoneta_wal_record_end_lsn(rec) == 0x1000030ULL, cleanup, "Record within a 32 MiB segment");
+
 cleanup:
    free(rec);
    pgmoneta_test_teardown();

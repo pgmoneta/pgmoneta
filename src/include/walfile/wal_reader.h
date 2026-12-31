@@ -351,6 +351,7 @@ struct decoded_bkp_block
  * - max_block_id: Highest block ID in use (-1 if none).
  * - blocks: Array of decoded backup blocks.
  * - partial: Indicates if the record is partial.
+ * - segment_size: WAL segment size in bytes.
  */
 struct decoded_xlog_record
 {
@@ -370,6 +371,7 @@ struct decoded_xlog_record
    int max_block_id;                                      /**< Highest block ID in use (-1 if none). */
    struct decoded_bkp_block blocks[XLR_MAX_BLOCK_ID + 1]; /**< Array of decoded backup blocks. */
    bool partial;                                          /**< Indicates if the record is partial. */
+   uint32_t segment_size;                                 /**< WAL segment size in bytes. */
 };
 
 /**
