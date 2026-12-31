@@ -227,10 +227,13 @@ encryption_execute(char* name __attribute__((unused)), struct art* nodes)
 
    pgmoneta_log_debug("Encryption: %s/%s (Elapsed: %s)", config->common.servers[server].name, label, &elapsed[0]);
 
-   backup->encryption_elapsed_time = encryption_elapsed_time;
-   if (pgmoneta_save_info(server_backup, backup))
+   if (tarfile == NULL)
    {
-      goto error;
+      backup->encryption_elapsed_time = encryption_elapsed_time;
+      if (pgmoneta_save_info(server_backup, backup))
+      {
+         goto error;
+      }
    }
 
    pgmoneta_clear_aes_cache();

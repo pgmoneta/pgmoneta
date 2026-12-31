@@ -36,6 +36,7 @@
 #include <zstandard_compression.h>
 #include <configuration.h>
 #include <fault_inject.h>
+#include <info.h>
 #include <shmem.h>
 #include <stream.h>
 #include <tsclient.h>
@@ -1744,7 +1745,7 @@ cleanup:
    MCTF_FINISH();
 }
 
-MCTF_TEST(test_archive_compression_saves_backup_info)
+MCTF_TEST(test_archive_compression_preserves_backup_info)
 {
    static const struct
    {
@@ -1753,7 +1754,10 @@ MCTF_TEST(test_archive_compression_saves_backup_info)
    } cases[] = {
       {".gz", pgmoneta_create_gzip},
       {".bz2", pgmoneta_create_bzip2},
+      {".lz4", pgmoneta_create_lz4},
+      {".zstd", pgmoneta_create_zstd},
    };
+   static const char payload[] = "archive payload";
    char base_dir[MAX_PATH] = {0};
    char backup_dir[MAX_PATH] = {0};
    char server_backup[MAX_PATH] = {0};
@@ -1761,6 +1765,8 @@ MCTF_TEST(test_archive_compression_saves_backup_info)
    char tarfile[MAX_PATH] = {0};
    char compressed[MAX_PATH] = {0};
    char info_file[MAX_PATH] = {0};
+   char original_info[MAX_PATH] = {0};
+   char actual[sizeof(payload)] = {0};
    const char* label = "20260101000000";
    struct workflow* wf = NULL;
    struct art* nodes = NULL;
@@ -1792,6 +1798,7 @@ MCTF_TEST(test_archive_compression_saves_backup_info)
    pgmoneta_snprintf(backup_base, sizeof(backup_base), "%s%s", server_backup, label);
    pgmoneta_snprintf(tarfile, sizeof(tarfile), "%s/archive-primary-%s.tar", base_dir, label);
    pgmoneta_snprintf(info_file, sizeof(info_file), "%s/backup.info", backup_base);
+   pgmoneta_snprintf(original_info, sizeof(original_info), "%s/original.info", base_dir);
 
    pgmoneta_delete_directory(base_dir);
    MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(base_dir), 0, cleanup, "failed to create %s", base_dir);
@@ -1801,12 +1808,10 @@ MCTF_TEST(test_archive_compression_saves_backup_info)
    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
    {
       pgmoneta_snprintf(compressed, sizeof(compressed), "%s%s", tarfile, cases[i].suffix);
-      remove(compressed);
-      remove(info_file);
 
       f = fopen(tarfile, "w");
       MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to create %s", tarfile);
-      fputs("archive payload", f);
+      fputs(payload, f);
       fclose(f);
       f = NULL;
 
@@ -1814,6 +1819,12 @@ MCTF_TEST(test_archive_compression_saves_backup_info)
       MCTF_ASSERT_PTR_NONNULL(backup, cleanup, "failed to allocate backup");
       pgmoneta_snprintf(backup->label, sizeof(backup->label), "%s", label);
       backup->valid = VALID_TRUE;
+      backup->compression_gzip_elapsed_time = 1.25;
+      backup->compression_bzip2_elapsed_time = 2.25;
+      backup->compression_lz4_elapsed_time = 3.25;
+      backup->compression_zstd_elapsed_time = 4.25;
+      MCTF_ASSERT_INT_EQ(pgmoneta_save_info(server_backup, backup), 0, cleanup, "failed to save fixture backup.info");
+      MCTF_ASSERT_INT_EQ(pgmoneta_copy_file(info_file, original_info, NULL), 0, cleanup, "failed to copy fixture backup.info");
 
       MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "failed to create art");
       MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32), 0, cleanup,
@@ -1825,6 +1836,8 @@ MCTF_TEST(test_archive_compression_saves_backup_info)
       backup = NULL;
       MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_BACKUP_BASE, (uintptr_t)backup_base, ValueString), 0,
                          cleanup, "failed to insert backup base");
+      MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_BACKUP_DATA, (uintptr_t)backup_base, ValueString), 0,
+                         cleanup, "failed to insert backup data");
       MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_SERVER_BACKUP, (uintptr_t)server_backup, ValueString), 0,
                          cleanup, "failed to insert server backup");
       MCTF_ASSERT_INT_EQ(pgmoneta_art_insert(nodes, NODE_TARGET_FILE, (uintptr_t)tarfile, ValueString), 0,
@@ -1836,7 +1849,16 @@ MCTF_TEST(test_archive_compression_saves_backup_info)
                          "archive compression failed for %s", cases[i].suffix);
 
       MCTF_ASSERT(pgmoneta_exists(compressed), cleanup, "compressed archive missing: %s", compressed);
-      MCTF_ASSERT(pgmoneta_exists(info_file), cleanup, "backup.info was not saved");
+      MCTF_ASSERT(!pgmoneta_exists(tarfile), cleanup, "uncompressed archive was left behind");
+      MCTF_ASSERT_INT_EQ(pgmoneta_decompress_file(compressed, tarfile, COMPRESSION_NONE, NULL), 0, cleanup,
+                         "could not decompress %s", compressed);
+      f = fopen(tarfile, "r");
+      MCTF_ASSERT_PTR_NONNULL(f, cleanup, "could not open %s", tarfile);
+      MCTF_ASSERT_INT_EQ(fread(actual, 1, sizeof(actual), f), sizeof(payload) - 1, cleanup, "archive payload size changed");
+      MCTF_ASSERT(memcmp(actual, payload, sizeof(payload) - 1) == 0, cleanup, "archive payload changed");
+      fclose(f);
+      f = NULL;
+      MCTF_ASSERT(pgmoneta_compare_files(info_file, original_info), cleanup, "backup.info changed for %s", cases[i].suffix);
 
       free(wf);
       wf = NULL;

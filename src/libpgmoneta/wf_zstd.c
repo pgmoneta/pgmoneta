@@ -212,10 +212,13 @@ zstd_execute_compress(char* name __attribute__((unused)), struct art* nodes)
 
    pgmoneta_log_debug("Compression: %s/%s (Elapsed: %s)", config->common.servers[server].name, label, &elapsed[0]);
 
-   backup->compression_zstd_elapsed_time = compression_zstd_elapsed_time;
-   if (pgmoneta_save_info(server_backup, backup))
+   if (tarfile == NULL)
    {
-      goto error;
+      backup->compression_zstd_elapsed_time = compression_zstd_elapsed_time;
+      if (pgmoneta_save_info(server_backup, backup))
+      {
+         goto error;
+      }
    }
 
    free(d);
