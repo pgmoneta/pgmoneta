@@ -30,37 +30,64 @@
 #include <walfile/rm.h>
 #include <utils.h>
 
+#include <stddef.h>
+
+/*
+ * The main data comes straight from the WAL: only describe a DROP record when
+ * every tablespace id it claims is inside the main data.
+ */
 static char*
-database_desc_v17(char* buf, char* rec, uint8_t info)
+desc_dbase_drop(char* buf, char* rec, uint32_t len)
+{
+   struct xl_dbase_drop_rec* xlrec = (struct xl_dbase_drop_rec*)rec;
+   size_t header = offsetof(struct xl_dbase_drop_rec, tablespace_ids);
+   int i;
+
+   if (rec == NULL || len < header)
+   {
+      return buf;
+   }
+
+   buf = pgmoneta_format_and_append(buf, "dir");
+   if (xlrec->ntablespaces < 0 || (size_t)xlrec->ntablespaces > (len - header) / sizeof(oid))
+   {
+      return pgmoneta_format_and_append(buf, " (invalid number of tablespaces: %d)", xlrec->ntablespaces);
+   }
+
+   for (i = 0; i < xlrec->ntablespaces; i++)
+   {
+      buf = pgmoneta_format_and_append(buf, " %u/%u", xlrec->tablespace_ids[i], xlrec->db_id);
+   }
+   return buf;
+}
+
+static char*
+database_desc_v17(char* buf, char* rec, uint32_t len, uint8_t info)
 {
    if (info == XLOG_DBASE_CREATE_FILE_COPY)
    {
-      struct xl_dbase_create_file_copy_rec* xlrec =
-         (struct xl_dbase_create_file_copy_rec*)rec;
+      struct xl_dbase_create_file_copy_rec* xlrec = (struct xl_dbase_create_file_copy_rec*)rec;
 
-      buf = pgmoneta_format_and_append(buf, "copy dir %u/%u to %u/%u",
-                                       xlrec->src_tablespace_id, xlrec->src_db_id,
-                                       xlrec->tablespace_id, xlrec->db_id);
+      if (rec != NULL && len >= sizeof(struct xl_dbase_create_file_copy_rec))
+      {
+         buf = pgmoneta_format_and_append(buf, "copy dir %u/%u to %u/%u",
+                                          xlrec->src_tablespace_id, xlrec->src_db_id,
+                                          xlrec->tablespace_id, xlrec->db_id);
+      }
    }
    else if (info == XLOG_DBASE_CREATE_WAL_LOG)
    {
-      struct xl_dbase_create_wal_log_rec* xlrec =
-         (struct xl_dbase_create_wal_log_rec*)rec;
+      struct xl_dbase_create_wal_log_rec* xlrec = (struct xl_dbase_create_wal_log_rec*)rec;
 
-      buf = pgmoneta_format_and_append(buf, "create dir %u/%u",
-                                       xlrec->tablespace_id, xlrec->db_id);
+      if (rec != NULL && len >= sizeof(struct xl_dbase_create_wal_log_rec))
+      {
+         buf = pgmoneta_format_and_append(buf, "create dir %u/%u",
+                                          xlrec->tablespace_id, xlrec->db_id);
+      }
    }
    else if (info == XLOG_DBASE_DROP_V17)
    {
-      struct xl_dbase_drop_rec* xlrec = (struct xl_dbase_drop_rec*)rec;
-      int i;
-
-      buf = pgmoneta_format_and_append(buf, "dir");
-      for (i = 0; i < xlrec->ntablespaces; i++)
-      {
-         buf = pgmoneta_format_and_append(buf, " %u/%u",
-                                          xlrec->tablespace_ids[i], xlrec->db_id);
-      }
+      buf = desc_dbase_drop(buf, rec, len);
    }
    return buf;
 }
@@ -69,11 +96,12 @@ char*
 pgmoneta_wal_database_desc(char* buf, struct decoded_xlog_record* record)
 {
    char* rec = XLOG_REC_GET_DATA(record);
+   uint32_t len = XLOG_REC_GET_DATA_LEN(record);
    uint8_t info = XLOG_REC_GET_INFO(record) & ~XLR_INFO_MASK;
 
    if (server_config->version >= 15)
    {
-      buf = database_desc_v17(buf, rec, info);
+      buf = database_desc_v17(buf, rec, len, info);
       return buf;
    }
 
@@ -81,21 +109,16 @@ pgmoneta_wal_database_desc(char* buf, struct decoded_xlog_record* record)
    {
       struct xl_dbase_create_rec* xlrec = (struct xl_dbase_create_rec*)rec;
 
-      buf = pgmoneta_format_and_append(buf, "copy dir %u/%u to %u/%u",
-                                       xlrec->src_tablespace_id, xlrec->src_db_id,
-                                       xlrec->tablespace_id, xlrec->db_id);
+      if (rec != NULL && len >= sizeof(struct xl_dbase_create_rec))
+      {
+         buf = pgmoneta_format_and_append(buf, "copy dir %u/%u to %u/%u",
+                                          xlrec->src_tablespace_id, xlrec->src_db_id,
+                                          xlrec->tablespace_id, xlrec->db_id);
+      }
    }
    else if (info == XLOG_DBASE_DROP)
    {
-      struct xl_dbase_drop_rec* xlrec = (struct xl_dbase_drop_rec*)rec;
-      int i;
-
-      buf = pgmoneta_format_and_append(buf, "dir");
-      for (i = 0; i < xlrec->ntablespaces; i++)
-      {
-         buf = pgmoneta_format_and_append(buf, " %u/%u",
-                                          xlrec->tablespace_ids[i], xlrec->db_id);
-      }
+      buf = desc_dbase_drop(buf, rec, len);
    }
    return buf;
 }
