@@ -32,6 +32,7 @@
 #include <walfile/wal_reader.h>
 
 #include <assert.h>
+#include <stdlib.h>
 
 char*
 pgmoneta_wal_logicalmsg_desc(char* buf, struct decoded_xlog_record* record)
@@ -44,19 +45,41 @@ pgmoneta_wal_logicalmsg_desc(char* buf, struct decoded_xlog_record* record)
       struct xl_logical_message* xlrec = (struct xl_logical_message*)rec;
       char* prefix = xlrec->message;
       char* message = xlrec->message + xlrec->prefix_size;
-      char* sep = "";
+      const char* digits = "0123456789ABCDEF";
+      char* hex = NULL;
 
       assert(prefix[xlrec->prefix_size - 1] == '\0');
 
       buf = pgmoneta_format_and_append(buf, "%s, prefix \"%s\"; payload (%zu bytes): ",
                                        xlrec->transactional ? "transactional" : "non-transactional",
                                        prefix, xlrec->message_size);
-      /* Write message payload as a series of hex bytes */
+
+      /* An empty payload, or one that is larger than the record */
+      if (xlrec->message_size == 0 ||
+          xlrec->message_size > XLOG_REC_GET_DATA_LEN(record) - MIN(XLOG_REC_GET_DATA_LEN(record), (size_t)(message - rec)))
+      {
+         return buf;
+      }
+
+      /* Write message payload as a series of hex bytes, "XX" plus a separator or the terminator */
+      hex = malloc(xlrec->message_size * 3);
+      if (hex == NULL)
+      {
+         return buf;
+      }
+
       for (size_t cnt = 0; cnt < xlrec->message_size; cnt++)
       {
-         buf = pgmoneta_format_and_append(buf, "%s%02X", sep, (unsigned char)message[cnt]);
-         sep = " ";
+         unsigned char c = (unsigned char)message[cnt];
+
+         hex[cnt * 3] = digits[c >> 4];
+         hex[cnt * 3 + 1] = digits[c & 0x0F];
+         hex[cnt * 3 + 2] = ' ';
       }
+      hex[xlrec->message_size * 3 - 1] = '\0';
+
+      buf = pgmoneta_append(buf, hex);
+      free(hex);
    }
    return buf;
 }
