@@ -44,7 +44,7 @@ Restore to a specific LSN, with automatic backup selection:
 pgmoneta-cli restore primary newest lsn=0/16B0938 /tmp
 ```
 
-pgmoneta will select the latest valid backup whose start LSN is less than or equal to `0/16B0938`.
+pgmoneta will select the latest valid backup whose end LSN is less than or equal to `0/16B0938`.
 
 ### Target Time
 
@@ -54,7 +54,7 @@ Restore to a specific point in time:
 pgmoneta-cli restore primary newest time=2025-01-15\ 10:30:00 /tmp
 ```
 
-pgmoneta will select the latest valid backup that started before or at the specified timestamp.
+pgmoneta will select the latest valid backup that completed before or at the specified timestamp.
 The timestamp format is `YYYY-MM-DD HH:MM:SS`.
 
 ### Target Timeline
