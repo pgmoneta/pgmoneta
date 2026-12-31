@@ -2314,11 +2314,14 @@ retry:
          pgmoneta_deque_add(excludes, ".aes", 0, ValueString);
          pgmoneta_deque_add(excludes, "backup_label", 0, ValueString);
 
-         if (scan)
+         /* with encryption only, there is nothing to compress */
+         bool compress = config->compression_type != COMPRESSION_NONE;
+
+         if (compress && scan)
          {
             pgmoneta_compress_directory(-1, d, config->compression_type, NULL, excludes);
          }
-         else
+         else if (compress)
          {
             char from[MAX_PATH];
             char to[MAX_PATH];
