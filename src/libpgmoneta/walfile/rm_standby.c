@@ -33,6 +33,7 @@
 
 /* system */
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 
 struct xl_running_xacts*
@@ -135,6 +136,7 @@ char*
 pgmoneta_wal_standby_desc(char* buf, struct decoded_xlog_record* record)
 {
    char* rec = record->main_data;
+   uint32_t len = record->main_data_len;
    uint8_t info = record->header.xl_info & ~XLR_INFO_MASK;
    char* dbname = NULL;
    char* relname = NULL;
@@ -142,7 +144,18 @@ pgmoneta_wal_standby_desc(char* buf, struct decoded_xlog_record* record)
    if (info == XLOG_STANDBY_LOCK)
    {
       struct xl_standby_locks* xlrec = (struct xl_standby_locks*)rec;
+      size_t header = offsetof(struct xl_standby_locks, locks);
       int i;
+
+      /* nlocks comes from the WAL: every lock must be inside the main data */
+      if (rec == NULL || len < header)
+      {
+         return buf;
+      }
+      if (xlrec->nlocks < 0 || (size_t)xlrec->nlocks > (len - header) / sizeof(struct xl_standby_lock))
+      {
+         return pgmoneta_format_and_append(buf, "invalid number of locks: %d", xlrec->nlocks);
+      }
 
       for (i = 0; i < xlrec->nlocks; i++)
       {
@@ -168,7 +181,13 @@ pgmoneta_wal_standby_desc(char* buf, struct decoded_xlog_record* record)
    }
    else if (info == XLOG_RUNNING_XACTS)
    {
-      struct xl_running_xacts* wrapper = create_xl_running_xacts();
+      struct xl_running_xacts* wrapper = NULL;
+
+      if (rec == NULL || len < sizeof(struct xl_running_xacts_v18))
+      {
+         return buf;
+      }
+      wrapper = create_xl_running_xacts();
 
       /* Parse the record based on version */
       wrapper->parse(wrapper, rec);
@@ -181,6 +200,17 @@ pgmoneta_wal_standby_desc(char* buf, struct decoded_xlog_record* record)
    else if (info == XLOG_INVALIDATIONS)
    {
       struct xl_invalidations* xlrec = (struct xl_invalidations*)rec;
+      size_t header = offsetof(struct xl_invalidations, msgs);
+
+      /* nmsgs comes from the WAL: every message must be inside the main data */
+      if (rec == NULL || len < header)
+      {
+         return buf;
+      }
+      if (xlrec->nmsgs < 0 || (size_t)xlrec->nmsgs > (len - header) / sizeof(union shared_invalidation_message))
+      {
+         return pgmoneta_format_and_append(buf, "; invalid number of invalidation messages: %d", xlrec->nmsgs);
+      }
       buf = pgmoneta_wal_standby_desc_invalidations(buf, xlrec->nmsgs, xlrec->msgs,
                                                     xlrec->dbId, xlrec->tsId,
                                                     xlrec->relcacheInitFileInval);

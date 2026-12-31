@@ -33,6 +33,7 @@
 #include <walfile/rm_xact.h>
 #include <walfile/wal_reader.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -141,6 +142,218 @@ MCTF_TEST(test_xact_abort_prepared_dropped_stats_twophase)
       free(description);
       description = NULL;
    }
+
+cleanup:
+   free(description);
+   MCTF_FINISH();
+}
+
+static uint32_t
+xact_put(char* data, uint32_t off, const void* value, size_t size)
+{
+   memcpy(data + off, value, size);
+   return off + (uint32_t)size;
+}
+
+static char*
+describe_xact_raw(int version, uint8_t info, char* data, uint32_t len)
+{
+   struct server srv;
+   struct server* saved = server_config;
+   struct decoded_xlog_record record;
+   char* description = NULL;
+
+   memset(&srv, 0, sizeof(srv));
+   srv.version = version;
+   server_config = &srv;
+
+   memset(&record, 0, sizeof(record));
+   record.header.xl_rmid = RM_XACT_ID;
+   record.header.xl_info = info;
+   record.main_data = data;
+   record.main_data_len = len;
+
+   description = pgmoneta_wal_xact_desc(pgmoneta_append(NULL, ""), &record);
+
+   server_config = saved;
+   return description;
+}
+
+/* xact_time, xinfo and one count, optionally followed by one 4 byte item (555) */
+static uint32_t
+build_counted(char* data, uint32_t xinfo, int32_t count, bool with_item)
+{
+   uint32_t off = sizeof(timestamp_tz);
+   uint32_t item = 555;
+
+   memset(data, 0, 128);
+   off = xact_put(data, off, &xinfo, sizeof(xinfo));
+   off = xact_put(data, off, &count, sizeof(count));
+   if (with_item)
+   {
+      off = xact_put(data, off, &item, sizeof(item));
+   }
+   return off;
+}
+
+MCTF_TEST(test_xact_commit_abort_counts_checked)
+{
+   int versions[] = {14, 16};
+   uint64_t storage[16];
+   char* data = (char*)storage;
+   char* description = NULL;
+   uint32_t len = 0;
+   uint32_t xinfo = 0;
+   uint32_t xid = 777;
+
+   for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++)
+   {
+      int v = versions[i];
+
+      /* A valid subxact list is described */
+      len = build_counted(data, XACT_XINFO_HAS_SUBXACTS, 1, true);
+      description = describe_xact_raw(v, XLOG_XACT_COMMIT | XLOG_XACT_HAS_INFO, data, len);
+      MCTF_ASSERT(description != NULL && strstr(description, "subxacts: 555") != NULL &&
+                     strstr(description, "truncated") == NULL,
+                  cleanup, "a valid subxact list must be described");
+      free(description);
+      description = NULL;
+
+      /* nsubxacts larger than the main data */
+      len = build_counted(data, XACT_XINFO_HAS_SUBXACTS, 1000, false);
+      description = describe_xact_raw(v, XLOG_XACT_COMMIT | XLOG_XACT_HAS_INFO, data, len);
+      MCTF_ASSERT(description != NULL && strstr(description, "(truncated record)") != NULL &&
+                     strstr(description, "subxacts") == NULL,
+                  cleanup, "an nsubxacts that does not fit must not be read");
+      free(description);
+      description = NULL;
+
+      /* nrels larger than the main data */
+      len = build_counted(data, XACT_XINFO_HAS_RELFILENODES, 1000, false);
+      description = describe_xact_raw(v, XLOG_XACT_ABORT | XLOG_XACT_HAS_INFO, data, len);
+      MCTF_ASSERT(description != NULL && strstr(description, "(truncated record)") != NULL, cleanup,
+                  "an nrels that does not fit must not be read");
+      free(description);
+      description = NULL;
+
+      /* nmsgs larger than the main data */
+      len = build_counted(data, XACT_XINFO_HAS_INVALS, 1000, false);
+      description = describe_xact_raw(v, XLOG_XACT_COMMIT | XLOG_XACT_HAS_INFO, data, len);
+      MCTF_ASSERT(description != NULL && strstr(description, "(truncated record)") != NULL, cleanup,
+                  "an nmsgs that does not fit must not be read");
+      free(description);
+      description = NULL;
+
+      /* Negative count */
+      len = build_counted(data, XACT_XINFO_HAS_SUBXACTS, -1, false);
+      description = describe_xact_raw(v, XLOG_XACT_ABORT | XLOG_XACT_HAS_INFO, data, len);
+      MCTF_ASSERT(description != NULL && strstr(description, "(truncated record)") != NULL, cleanup,
+                  "a negative count must be rejected");
+      free(description);
+      description = NULL;
+
+      /* GID without a terminator inside the main data */
+      memset(storage, 0, sizeof(storage));
+      xinfo = XACT_XINFO_HAS_TWOPHASE | XACT_XINFO_HAS_GID;
+      len = sizeof(timestamp_tz);
+      len = xact_put(data, len, &xinfo, sizeof(xinfo));
+      len = xact_put(data, len, &xid, sizeof(xid));
+      len = xact_put(data, len, "AAAA", 4);
+      description = describe_xact_raw(v, XLOG_XACT_COMMIT | XLOG_XACT_HAS_INFO, data, len);
+      MCTF_ASSERT(description != NULL && strstr(description, "(truncated record)") != NULL, cleanup,
+                  "an unterminated GID must not be read past the main data");
+      free(description);
+      description = NULL;
+
+      /* Origin flag set but no origin data */
+      memset(storage, 0, sizeof(storage));
+      xinfo = XACT_XINFO_HAS_ORIGIN;
+      len = xact_put(data, sizeof(timestamp_tz), &xinfo, sizeof(xinfo));
+      description = describe_xact_raw(v, XLOG_XACT_COMMIT | XLOG_XACT_HAS_INFO, data, len);
+      MCTF_ASSERT(description != NULL && strstr(description, "(truncated record)") != NULL, cleanup,
+                  "a missing origin must not be read");
+      free(description);
+      description = NULL;
+
+      /* Main data shorter than xact_time */
+      description = describe_xact_raw(v, XLOG_XACT_COMMIT, data, 4);
+      MCTF_ASSERT(description != NULL && strstr(description, "(truncated record)") != NULL, cleanup,
+                  "main data shorter than xact_time must not be read");
+      free(description);
+      description = NULL;
+   }
+
+   /* PostgreSQL 15 and later: dropped stats count larger than the main data */
+   len = build_counted(data, XACT_XINFO_HAS_DROPPED_STATS, 1000, false);
+   description = describe_xact_raw(16, XLOG_XACT_ABORT | XLOG_XACT_HAS_INFO, data, len);
+   MCTF_ASSERT(description != NULL && strstr(description, "(truncated record)") != NULL, cleanup,
+               "an nitems that does not fit must not be read");
+
+cleanup:
+   free(description);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_xact_assignment_invals_counts_checked)
+{
+   uint64_t storage[16];
+   char* data = (char*)storage;
+   char* description = NULL;
+   uint32_t len = 0;
+   uint32_t u32 = 0;
+   int32_t count = 0;
+   union shared_invalidation_message msg;
+
+   /* ASSIGNMENT with one subxact */
+   memset(storage, 0, sizeof(storage));
+   u32 = 9;
+   len = xact_put(data, 0, &u32, sizeof(u32));
+   count = 1;
+   len = xact_put(data, len, &count, sizeof(count));
+   u32 = 10;
+   len = xact_put(data, len, &u32, sizeof(u32));
+   description = describe_xact_raw(16, XLOG_XACT_ASSIGNMENT, data, len);
+   MCTF_ASSERT(description != NULL && strstr(description, "xtop 9: subxacts: 10") != NULL, cleanup,
+               "a valid assignment must be described");
+   free(description);
+   description = NULL;
+
+   /* nsubxacts larger than the main data */
+   count = 1000;
+   memcpy(data + sizeof(uint32_t), &count, sizeof(count));
+   description = describe_xact_raw(16, XLOG_XACT_ASSIGNMENT, data, len);
+   MCTF_ASSERT(description != NULL && strstr(description, "invalid number of subxacts: 1000") != NULL, cleanup,
+               "an nsubxacts that does not fit must be reported, not read");
+   free(description);
+   description = NULL;
+
+   /* Shorter than the assignment header */
+   description = describe_xact_raw(16, XLOG_XACT_ASSIGNMENT, data, 4);
+   MCTF_ASSERT(description == NULL || strstr(description, "xtop") == NULL, cleanup,
+               "a too-short assignment must not be described");
+   free(description);
+   description = NULL;
+
+   /* INVALIDATIONS with one catcache message */
+   memset(storage, 0, sizeof(storage));
+   memset(&msg, 0, sizeof(msg));
+   msg.id = 7;
+   count = 1;
+   memcpy(data, &count, sizeof(count));
+   memcpy(data + MIN_SIZE_OF_XACT_INVALS, &msg, sizeof(msg));
+   len = (uint32_t)(MIN_SIZE_OF_XACT_INVALS + sizeof(msg));
+   description = describe_xact_raw(16, XLOG_XACT_INVALIDATIONS, data, len);
+   MCTF_ASSERT(description != NULL && strstr(description, "inval msgs: catcache 7") != NULL, cleanup,
+               "valid invalidations must be described");
+   free(description);
+   description = NULL;
+
+   /* nmsgs larger than the main data */
+   count = 1000;
+   memcpy(data, &count, sizeof(count));
+   description = describe_xact_raw(16, XLOG_XACT_INVALIDATIONS, data, len);
+   MCTF_ASSERT(description != NULL && strstr(description, "invalid number of invalidation messages: 1000") != NULL, cleanup,
+               "an nmsgs that does not fit must be reported, not read");
 
 cleanup:
    free(description);
