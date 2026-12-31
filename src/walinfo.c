@@ -75,6 +75,8 @@
 
 #define WAL_FILTER_MAX_TOKENS   32
 
+static bool wal_json_started = false;
+
 static int describe_walfile(char* path, enum value_type type, FILE* output, bool quiet, bool color, struct deque* rms, uint64_t start_lsn, uint64_t end_lsn, struct deque* xids, uint32_t limit, bool summary, char** included_objects);
 static int describe_walfile_internal(char* path, enum value_type type, FILE* out, bool quiet, bool color, struct deque* rms, uint64_t start_lsn, uint64_t end_lsn, struct deque* xids, uint32_t limit, bool summary, char** included_objects, struct column_widths* provided_widths);
 static int describe_walfiles_in_directory(char* dir_path, enum value_type type, FILE* output, bool quiet, bool color, struct deque* rms, uint64_t start_lsn, uint64_t end_lsn, struct deque* xids, uint32_t limit, bool summary, char** included_objects);
@@ -5990,6 +5992,10 @@ main(int argc, char** argv)
    {
       print_wal_statistics(out, type);
    }
+   else if (!interactive && type == ValueJSON && !quiet)
+   {
+      fputs(wal_json_started ? "\n]}" : "{ \"WAL\": []}", out);
+   }
 
    if (included_objects)
    {
@@ -6176,46 +6182,23 @@ describe_walfile_internal(char* path, enum value_type type, FILE* out, bool quie
       goto error;
    }
 
-   if (type == ValueJSON)
+   if (type == ValueJSON && !quiet && !summary && !wal_json_started)
    {
-      if (!quiet && !summary)
-      {
-         fprintf(out, "{ \"WAL\": [\n");
-      }
-
-      while (pgmoneta_deque_iterator_next(record_iterator))
-      {
-         record = (struct decoded_xlog_record*)record_iterator->value->data;
-         if (summary)
-         {
-            pgmoneta_wal_record_collect_stats(record, start_lsn, end_lsn);
-         }
-         else
-         {
-            pgmoneta_wal_record_display(record, wf->long_phd->std.xlp_magic, type, out, quiet, color,
-                                        rms, start_lsn, end_lsn, xids, limit, included_objects, widths, wf->xid_ts_map);
-         }
-      }
-
-      if (!quiet && !summary)
-      {
-         fprintf(out, "\n]}");
-      }
+      fprintf(out, "{ \"WAL\": [\n");
+      wal_json_started = true;
    }
-   else
+
+   while (pgmoneta_deque_iterator_next(record_iterator))
    {
-      while (pgmoneta_deque_iterator_next(record_iterator))
+      record = (struct decoded_xlog_record*)record_iterator->value->data;
+      if (summary)
       {
-         record = (struct decoded_xlog_record*)record_iterator->value->data;
-         if (summary)
-         {
-            pgmoneta_wal_record_collect_stats(record, start_lsn, end_lsn);
-         }
-         else
-         {
-            pgmoneta_wal_record_display(record, wf->long_phd->std.xlp_magic, type, out, quiet, color,
-                                        rms, start_lsn, end_lsn, xids, limit, included_objects, widths, wf->xid_ts_map);
-         }
+         pgmoneta_wal_record_collect_stats(record, start_lsn, end_lsn);
+      }
+      else
+      {
+         pgmoneta_wal_record_display(record, wf->long_phd->std.xlp_magic, type, out, quiet, color,
+                                     rms, start_lsn, end_lsn, xids, limit, included_objects, widths, wf->xid_ts_map);
       }
    }
 
