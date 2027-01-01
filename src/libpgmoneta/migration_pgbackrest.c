@@ -415,7 +415,13 @@ plan_target_labels(struct art* backups, struct pgbackrest_backup_info* bck, char
    char* path = NULL;
    char* marker = NULL;
    char* first_migrated = NULL;
+   struct art* seen_labels = NULL;
    struct pgbackrest_backup_info* b = NULL;
+
+   if (pgmoneta_art_create(&seen_labels))
+   {
+      goto error;
+   }
 
    for (int i = 0; i <= bck->backup_chain_size; i++)
    {
@@ -427,6 +433,25 @@ plan_target_labels(struct art* backups, struct pgbackrest_backup_info* bck, char
       }
 
       label = b->target_backup_id;
+      if (label == NULL)
+      {
+         pgmoneta_log_error("Failed to determine target label for backup %s", b->backup_id);
+         goto error;
+      }
+
+      if (pgmoneta_art_contains_key(seen_labels, label))
+      {
+         char* prev = (char*)pgmoneta_art_search(seen_labels, label);
+         pgmoneta_log_error("Backups %s and %s in the chain map to the same target label %s",
+                            prev, b->backup_id, label);
+         goto error;
+      }
+
+      if (pgmoneta_art_insert(seen_labels, label, (uintptr_t)b->backup_id, ValueString))
+      {
+         goto error;
+      }
+
       path = pgmoneta_format_and_append(NULL, "%s%s", target_data_dir, label);
       marker = pgmoneta_format_and_append(NULL, "%s%s%s", target_data_dir, label, BACKUP_INCOMPLETE_SUFFIX);
       if (path == NULL || marker == NULL)
@@ -468,9 +493,11 @@ plan_target_labels(struct art* backups, struct pgbackrest_backup_info* bck, char
       marker = NULL;
    }
 
+   pgmoneta_art_destroy(seen_labels);
    return 0;
 
 error:
+   pgmoneta_art_destroy(seen_labels);
    free(path);
    free(marker);
    return 1;
