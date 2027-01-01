@@ -234,6 +234,8 @@ int
 pgmoneta_csv_write(struct csv_writer* writer, int num_col, char** cols)
 {
    char* row = NULL;
+   size_t length;
+
    if (writer == NULL || writer->file == NULL)
    {
       goto error;
@@ -250,8 +252,22 @@ pgmoneta_csv_write(struct csv_writer* writer, int num_col, char** cols)
          row = pgmoneta_append(row, "\n");
       }
    }
-   fwrite(row, 1, strlen(row), writer->file);
-   fflush(writer->file);
+   if (row == NULL)
+   {
+      goto error;
+   }
+
+   length = strlen(row);
+   if (fwrite(row, 1, length, writer->file) != length)
+   {
+      pgmoneta_log_error("CSV: could not write file: %s", strerror(errno));
+      goto error;
+   }
+   if (fflush(writer->file) != 0)
+   {
+      pgmoneta_log_error("CSV: could not write file: %s", strerror(errno));
+      goto error;
+   }
    free(row);
    return 0;
 error:
@@ -267,6 +283,11 @@ pgmoneta_csv_writer_destroy(struct csv_writer* writer)
    if (writer == NULL)
    {
       return 0;
+   }
+   /* fwrite() and fflush() failures leave the stream error indicator set */
+   if (writer->file != NULL && ferror(writer->file))
+   {
+      ret = 1;
    }
    /* fclose() writes the last buffer, so a full disk can show up only here */
    if (writer->file != NULL && fclose(writer->file) != 0)
