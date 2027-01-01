@@ -5583,6 +5583,11 @@ main(int argc, char** argv)
                pgmoneta_log_error("Failed to parse filters");
                goto error;
             }
+            else if (cnt != 3)
+            {
+               pgmoneta_log_error("Invalid filter format '%s', expected '<tablespaces>/<databases>/<relations>'", filters);
+               goto error;
+            }
             else
             {
                if (pgmoneta_split(temp_list[0], &tablespaces_list, &tablespaces_count, ','))

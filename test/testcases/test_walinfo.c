@@ -1086,3 +1086,79 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_walinfo_cli_filter_invalid_format)
+{
+   char path[MAX_PATH];
+   char map_path[MAX_PATH];
+   char args[MAX_PATH + 64];
+   char* output = NULL;
+   int exit_code = 0;
+   int map_fd = -1;
+   bool unlink_map = false;
+   FILE* mf = NULL;
+   struct walfile* wf = NULL;
+   char* invalid[] = {"myts", "myts/mydb", "a/b/c/d"};
+
+   pgmoneta_test_setup();
+
+   PREPARE_AND_CREATE_WAL(path, wf);
+
+   pgmoneta_snprintf(map_path, sizeof(map_path), "%s/pgmoneta-walinfo-filter-map-XXXXXX", TEST_BASE_DIR);
+   map_fd = mkstemp(map_path);
+   MCTF_ASSERT(map_fd != -1, cleanup, "mkstemp map_path failed");
+   mf = fdopen(map_fd, "w");
+   MCTF_ASSERT_PTR_NONNULL(mf, cleanup, "fdopen map_path failed");
+   map_fd = -1;
+   unlink_map = true;
+   fputs("{\"tablespaces\":{\"16999\":\"myts\"},\"databases\":{\"16384\":\"mydb\"},\"relations\":{\"16385\":\"myrel\"}}\n", mf);
+   fclose(mf);
+   mf = NULL;
+
+   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+   {
+      exit_code = 0;
+      pgmoneta_snprintf(args, sizeof(args), "-m %s -R %s", map_path, invalid[i]);
+      MCTF_ASSERT_INT_EQ(pgmoneta_walinfo_cli(path, args, &output, &exit_code), 0,
+                         cleanup, "Failed to execute walinfo CLI with %s", args);
+      MCTF_ASSERT_INT_EQ(exit_code, 1, cleanup, "walinfo %s should fail cleanly with exit 1, output: %s",
+                         args, output ? output : "<null>");
+      MCTF_ASSERT(output != NULL && strstr(output, "Invalid filter format") != NULL, cleanup,
+                  "walinfo %s should report 'Invalid filter format', got: %s",
+                  args, output ? output : "<null>");
+      free(output);
+      output = NULL;
+   }
+
+   exit_code = 1;
+   pgmoneta_snprintf(args, sizeof(args), "-m %s -R myts/mydb/myrel", map_path);
+   MCTF_ASSERT_INT_EQ(pgmoneta_walinfo_cli(path, args, &output, &exit_code), 0,
+                      cleanup, "Failed to execute walinfo CLI with %s", args);
+   MCTF_ASSERT_INT_EQ(exit_code, 0, cleanup, "walinfo %s should succeed, output: %s",
+                      args, output ? output : "<null>");
+
+cleanup:
+   free(output);
+   if (mf != NULL)
+   {
+      fclose(mf);
+   }
+   if (map_fd != -1)
+   {
+      close(map_fd);
+   }
+   if (unlink_map && pgmoneta_exists(map_path))
+   {
+      unlink(map_path);
+   }
+   if (pgmoneta_exists(path))
+   {
+      unlink(path);
+   }
+   if (wf != NULL)
+   {
+      pgmoneta_destroy_walfile(wf);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
