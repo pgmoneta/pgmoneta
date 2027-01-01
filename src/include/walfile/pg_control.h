@@ -635,6 +635,17 @@ int
 pgmoneta_read_control_data(int server, char* directory, struct control_file_data** controldata);
 
 /**
+ * Read the PostgreSQL identity from a CRC-verified control file.
+ * @param version PostgreSQL major version
+ * @param path Path of the uncompressed control file
+ * @param identity PostgreSQL system identifier
+ * @param segment_size WAL segment size in bytes
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_control_file_identity(int version, const char* path, uint64_t* identity, uint32_t* segment_size);
+
+/**
  * Read the database page layout from the full backup associated with a backup.
  * @param server The server
  * @param label The backup label

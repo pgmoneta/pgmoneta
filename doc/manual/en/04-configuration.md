@@ -348,6 +348,33 @@ The `pgmoneta_cli` configuration defines defaults for the `pgmoneta-cli` client.
 | log_line_prefix | %Y-%m-%d %H:%M:%S | String | No | strftime(3) format prefix for log lines. |
 
 
+## Backup distribution listener
+
+`cluster_port` in the `[pgmoneta]` section defaults to zero, which disables the
+listener. To enable it, set a TCP port, a DNS name in `cluster_id`, a trusted CA
+file in `cluster_ca_file`, and the node certificate and private key in
+`tls_cert_file` and `tls_key_file`. The certificate must include the node's ID
+as a DNS Subject Alternative Name. Set one `cluster_peer` entry per allowed
+peer using `name@host:port` or `name@[IPv6]:port`. The peer name identifies its
+certificate independently of the connection address.
+
+Set `cluster_enabled = on` in each server section whose local backup inventory
+and manifests should be available to peers. It defaults to off. Restart the
+daemon after changing these settings.
+
+A receiving server section uses the same name as the source scope and adds
+`cluster_source = <cluster_id>` alongside `cluster_enabled = on`. The source
+must be listed as a peer. The receiver can discover, fetch and restore its
+copy. It does not advertise the scope, start a PostgreSQL WAL streamer for it,
+or run retention or local backup/delete operations on received backups.
+Every node that advertises a scope must use a unique server name.
+
+When a source is unreachable or drops a backup from its inventory, the receiver
+keeps existing copies. It retries from inventory on later passes and after authenticated change
+notifications. The receiver reports missing required WAL and preserves archived
+segments in their stored format within a single timeline. Store any required decryption keys through the
+existing key mechanism. Peers do not transmit key material.
+
 ## Configuration Directory
 
 You can specify a directory for all configuration files using the `-D` flag (or `--directory`).

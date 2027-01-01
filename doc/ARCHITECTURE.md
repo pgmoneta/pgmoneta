@@ -109,9 +109,73 @@ The remote management functionality uses the same protocol as the standard manag
 
 However, before the management packet is sent the client has to authenticate using SCRAM-SHA-256 using the
 same message format that PostgreSQL uses, e.g. StartupMessage, AuthenticationSASL, AuthenticationSASLContinue,
-AuthenticationSASLFinal and AuthenticationOk. The SSLRequest message is supported.
+AuthenticationSASLFinal and AuthenticationOk. A client can request TLS using SSLRequest when TLS is enabled.
+The ordinary startup sequence can authenticate over plaintext.
 
 The remote management interface is defined in [remote.h](../src/include/remote.h) ([remote.c](../src/libpgmoneta/remote.c)).
+
+## Backup distribution protocol
+
+The backup distribution listener uses the daemon's configured `host` and the separate
+`cluster_port`. A worker authenticates the client certificate against `cluster_ca_file`
+and checks its DNS Subject Alternative Name against the configured peers before reading
+a request. The listener serves one request per connection and uses a ten-second
+deadline across the TLS handshake and request I/O. At most sixteen workers operate
+concurrently. One separate worker discovers remote scopes, validates the response
+against its certificate identity, and reports duplicate advertisements. It
+rechecks successful discoveries every 30 seconds and backs off after errors.
+
+The v1 frame begins with four ASCII bytes `PGMC`, a two-byte protocol version, a
+one-byte command, a one-byte message kind, and a four-byte payload size. Integers
+are in network byte order. Message kind 1 carries requests, kind 2 carries
+responses, and kind 3 carries binary data. Requests carry at most
+1,024 bytes. Individual response payloads and data frames carry at most 65,536
+bytes. The JSON error response carries an `Error` string and a numeric `Code`.
+Codes 1 through 8 indicate invalid request, incompatible version, unknown
+command, unknown or disabled scope, busy repository, scan error, unavailable
+entry and size limit respectively. Invalid framing closes the connection.
+
+| Command | Request JSON | Successful response |
+| :------ | :----------- | :------------------ |
+| 1 | Empty object | Node `Id` and `Servers` array of enabled local server names |
+| 2 | `Server` | `Server`, `WALSize` in bytes and a `Backups` array with `Label`, `Parent`, `Type`, `Compression` and `Encryption` |
+| 3 | `Server`, `Label`, `Kind`, `Offset` | `Offset`, total `Size`, and `Bytes` in the following data frame |
+| 4 | `Server`, `Label`, `Path`, `Offset` | File bytes with the same fields as command 3, a `Directory` flag, or a backup-relative `Link` target |
+| 5 | `Server`, `Label`, WAL basename as `Path`, `Offset` | WAL bytes with the same fields as command 3 and a `Suffix` plus a `Checksum` on the first chunk |
+| 6 | Empty object | Acknowledges a best-effort change notification |
+
+The backup inventory includes valid backups with a local `backup.sha512` and without
+an incomplete marker. Scans produce an error on repository access failure and
+when the inventory exceeds 256 entries. The manifest command reads an existing
+`backup.sha512` (`hashes`), `backup.manifest` (`files`), or
+`data/backup_manifest` (`postgresql`) in bounded chunks. An offset equal to
+the total size returns zero bytes without a data frame. Repository locks protect
+inventory collection and each chunk read. Workers release the lock before
+writing the response. Entry paths and link targets are relative to the backup.
+A link into another eligible backup in the same repository is materialized
+as file data. Absolute paths and traversal components in requests are rejected.
+
+A receiver binds a configured scope to one authenticated node. During each
+inventory comparison it fetches missing backups in label order. Incremental
+backups require an already available parent. The receiver stages files outside
+the live backup directory, verifies their stored SHA-512 hashes, checks that
+the source still serves the same checksum inventory, and renames the stage
+into place under the local repository lock. The stage tracks its source.
+After a restart the receiver removes its abandoned stages and retries.
+The receiver binds the authenticated node and PostgreSQL's CRC-verified system
+identifier to the scope. Empty directories are recreated from the existing
+CSV manifest. The receiver reconstructs tablespace links and verifies the
+resulting paths against the stored checksums. Absent source backups remain
+in the local repository.
+
+Backup, deletion, retention, and WAL events can wake reconciliation early.
+Notifications carry no backup operations or data. Periodic inventory comparisons
+recover from missed notifications and peer outages.
+
+Publication waits for required completed WAL when the backup records a WAL
+start segment. The receiver preserves the source's stored compression and
+encryption suffix. A timeline change or a missing segment is reported and
+leaves the backup unpublished.
 
 ## libev usage
 

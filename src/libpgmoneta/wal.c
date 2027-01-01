@@ -654,6 +654,7 @@ pgmoneta_wal(int srv, char** argv)
                         {
                            fflush(wal_shipping_file);
                            wal_close(wal_shipping, filename, false, wal_shipping_file);
+                           pgmoneta_clustering_changed(srv);
                            wal_shipping_file = NULL;
                         }
                         if (wal_ship_and_finalize_remote(srv, d, filename, false, &remote_partial_pending))
@@ -717,6 +718,7 @@ pgmoneta_wal(int srv, char** argv)
                         }
 
                         pgmoneta_wal_server_compress_encrypt(srv, argv, wal_filename);
+                        pgmoneta_clustering_changed(srv);
                         free(wal_filename);
                         wal_filename = NULL;
 
