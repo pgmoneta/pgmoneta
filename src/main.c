@@ -3161,6 +3161,33 @@ error:
    exit(1);
 }
 
+/* Children inherit the listening sockets and close them a little later, so
+ * closing and binding a port again can fail. Only do it when the port changed */
+static bool
+port_changed(int* fds, int length, int port)
+{
+   struct sockaddr_storage addr;
+   socklen_t addr_length = sizeof(addr);
+
+   if (length <= 0)
+   {
+      return port > 0;
+   }
+
+   if (getsockname(fds[0], (struct sockaddr*)&addr, &addr_length))
+   {
+      errno = 0;
+      return true;
+   }
+
+   if (addr.ss_family == AF_INET6)
+   {
+      return ntohs(((struct sockaddr_in6*)&addr)->sin6_port) != port;
+   }
+
+   return ntohs(((struct sockaddr_in*)&addr)->sin_port) != port;
+}
+
 static bool
 reload_services_only(void)
 {
@@ -3168,117 +3195,130 @@ reload_services_only(void)
 
    config = (struct main_configuration*)shmem;
 
-   shutdown_metrics();
-   shutdown_nagios();
-
-   free(nagios_fds);
-   nagios_fds = NULL;
-   nagios_fds_length = 0;
-
-   if (config->nagios > 0)
+   if (port_changed(nagios_fds, nagios_fds_length, config->nagios))
    {
-      if (pgmoneta_bind(config->host, config->nagios, &nagios_fds, &nagios_fds_length))
-      {
-         pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->nagios);
-         goto error;
-      }
+      shutdown_nagios();
 
-      if (nagios_fds_length > MAX_FDS)
-      {
-         pgmoneta_log_fatal("Too many descriptors %d", nagios_fds_length);
-         goto error;
-      }
+      free(nagios_fds);
+      nagios_fds = NULL;
+      nagios_fds_length = 0;
 
-      start_nagios();
-
-      for (int i = 0; i < nagios_fds_length; i++)
+      if (config->nagios > 0)
       {
-         pgmoneta_log_debug("Nagios: %d", *(nagios_fds + i));
+         if (pgmoneta_bind(config->host, config->nagios, &nagios_fds, &nagios_fds_length))
+         {
+            pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->nagios);
+            goto error;
+         }
+
+         if (nagios_fds_length > MAX_FDS)
+         {
+            pgmoneta_log_fatal("Too many descriptors %d", nagios_fds_length);
+            goto error;
+         }
+
+         start_nagios();
+
+         for (int i = 0; i < nagios_fds_length; i++)
+         {
+            pgmoneta_log_debug("Nagios: %d", *(nagios_fds + i));
+         }
       }
    }
 
-   free(metrics_fds);
-   metrics_fds = NULL;
-   metrics_fds_length = 0;
-
-   if (config->metrics > 0)
+   if (port_changed(metrics_fds, metrics_fds_length, config->metrics))
    {
-      /* Bind metrics socket */
-      if (pgmoneta_bind(config->host, config->metrics, &metrics_fds, &metrics_fds_length))
-      {
-         pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->metrics);
-         goto error;
-      }
+      shutdown_metrics();
 
-      if (metrics_fds_length > MAX_FDS)
-      {
-         pgmoneta_log_fatal("Too many descriptors %d", metrics_fds_length);
-         goto error;
-      }
+      free(metrics_fds);
+      metrics_fds = NULL;
+      metrics_fds_length = 0;
 
-      start_metrics();
-
-      for (int i = 0; i < metrics_fds_length; i++)
+      if (config->metrics > 0)
       {
-         pgmoneta_log_debug("Metrics: %d", *(metrics_fds + i));
+         /* Bind metrics socket */
+         if (pgmoneta_bind(config->host, config->metrics, &metrics_fds, &metrics_fds_length))
+         {
+            pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->metrics);
+            goto error;
+         }
+
+         if (metrics_fds_length > MAX_FDS)
+         {
+            pgmoneta_log_fatal("Too many descriptors %d", metrics_fds_length);
+            goto error;
+         }
+
+         start_metrics();
+
+         for (int i = 0; i < metrics_fds_length; i++)
+         {
+            pgmoneta_log_debug("Metrics: %d", *(metrics_fds + i));
+         }
       }
    }
 
-   shutdown_management(true);
-
-   free(management_fds);
-   management_fds = NULL;
-   management_fds_length = 0;
-
-   if (config->management > 0)
+   if (port_changed(management_fds, management_fds_length, config->management))
    {
-      /* Bind management socket */
-      if (pgmoneta_bind(config->host, config->management, &management_fds, &management_fds_length))
-      {
-         pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->management);
-         goto error;
-      }
+      shutdown_management(true);
 
-      if (management_fds_length > MAX_FDS)
-      {
-         pgmoneta_log_fatal("Too many descriptors %d", management_fds_length);
-         goto error;
-      }
+      free(management_fds);
+      management_fds = NULL;
+      management_fds_length = 0;
 
-      start_management();
-
-      for (int i = 0; i < management_fds_length; i++)
+      if (config->management > 0)
       {
-         pgmoneta_log_debug("Remote management: %d", *(management_fds + i));
+         /* Bind management socket */
+         if (pgmoneta_bind(config->host, config->management, &management_fds, &management_fds_length))
+         {
+            pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->management);
+            goto error;
+         }
+
+         if (management_fds_length > MAX_FDS)
+         {
+            pgmoneta_log_fatal("Too many descriptors %d", management_fds_length);
+            goto error;
+         }
+
+         start_management();
+
+         for (int i = 0; i < management_fds_length; i++)
+         {
+            pgmoneta_log_debug("Remote management: %d", *(management_fds + i));
+         }
       }
    }
 
-   shutdown_console(true);
-
-   free(console_fds);
-   console_fds = NULL;
-   console_fds_length = 0;
-
-   if (config->console > 0)
+   if (port_changed(console_fds, console_fds_length, config->console))
    {
-      /* Bind console socket */
-      if (pgmoneta_bind(config->host, config->console, &console_fds, &console_fds_length))
-      {
-         pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->console);
-         goto error;
-      }
+      shutdown_console(true);
 
-      if (console_fds_length > MAX_FDS)
-      {
-         pgmoneta_log_fatal("Too many descriptors %d", console_fds_length);
-         goto error;
-      }
+      free(console_fds);
+      console_fds = NULL;
+      console_fds_length = 0;
 
-      start_console();
-
-      for (int i = 0; i < console_fds_length; i++)
+      if (config->console > 0)
       {
-         pgmoneta_log_debug("Console: %d", *(console_fds + i));
+         /* Bind console socket */
+         if (pgmoneta_bind(config->host, config->console, &console_fds, &console_fds_length))
+         {
+            pgmoneta_log_fatal("Could not bind to %s:%d", config->host, config->console);
+            goto error;
+         }
+
+         if (console_fds_length > MAX_FDS)
+         {
+            pgmoneta_log_fatal("Too many descriptors %d", console_fds_length);
+            goto error;
+         }
+
+         start_console();
+
+         for (int i = 0; i < console_fds_length; i++)
+         {
+            pgmoneta_log_debug("Console: %d", *(console_fds + i));
+         }
       }
    }
 
