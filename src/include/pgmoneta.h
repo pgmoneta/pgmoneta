@@ -342,6 +342,8 @@ struct job
    struct tm started_at;  /**< The start time */
    struct tm updated_at;  /**< The last update time */
    struct tm finished_at; /**< The finish time */
+
+   uint64_t last_id_sequence;
 };
 
 /** @struct server
