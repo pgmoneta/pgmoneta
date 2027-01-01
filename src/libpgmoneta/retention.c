@@ -102,6 +102,12 @@ pgmoneta_retention(char** argv)
          goto error;
       }
 
+      /* the workflow runs once per server, so it handles only this one */
+      if (pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)server, ValueInt32))
+      {
+         goto error;
+      }
+
       if (pgmoneta_workflow_execute(workflow, nodes, &en, &ec))
       {
          goto error;
