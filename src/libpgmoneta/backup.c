@@ -48,6 +48,38 @@
 /* system */
 #include <unistd.h>
 
+/* Check that a backup, and every earlier backup it depends on, is valid */
+static bool
+is_chain_valid(int server, struct backup* backup, int number_of_backups)
+{
+   struct backup current = *backup;
+   struct backup* parent = NULL;
+
+   /* A chain can't have more members than there are backups */
+   for (int i = 0; i < number_of_backups; i++)
+   {
+      if (current.valid != VALID_TRUE)
+      {
+         return false;
+      }
+
+      if (current.type == TYPE_FULL)
+      {
+         return true;
+      }
+
+      if (pgmoneta_get_backup_parent(server, &current, &parent))
+      {
+         return false;
+      }
+
+      current = *parent;
+      free(parent);
+   }
+
+   return false;
+}
+
 void
 pgmoneta_backup(int client_fd, int server, uint8_t compression, uint8_t encryption, struct json* payload)
 {
@@ -236,6 +268,13 @@ pgmoneta_backup(int client_fd, int server, uint8_t compression, uint8_t encrypti
       {
          ec = MANAGEMENT_ERROR_BACKUP_NOBACKUPS;
          pgmoneta_log_error("Backup: No incremental identifier for %s/%s", config->common.servers[server].name, incremental);
+         goto error;
+      }
+
+      if (!is_chain_valid(server, backups[backup_index], number_of_backups))
+      {
+         ec = MANAGEMENT_ERROR_BACKUP_INVALID_PARENT;
+         pgmoneta_log_error("Backup: %s/%s or an earlier backup in its chain is not valid", config->common.servers[server].name, backups[backup_index]->label);
          goto error;
       }
 

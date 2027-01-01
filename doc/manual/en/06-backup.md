@@ -132,7 +132,7 @@ Response:
 ```
 
 Incremental backups are supported when using [PostgreSQL 17+](https://www.postgresql.org). Note that currently branching is not allowed for incremental backup -- a backup can have at most 1
-incremental backup child. 
+incremental backup child. The parent backup, and every earlier backup in its chain, must be valid. Otherwise, the incremental backup is refused.
 
 Note: Support for incremental backups on PostgreSQL versions 14–16 is also provided, at preview level.
 
