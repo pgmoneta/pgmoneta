@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 The pgmoneta community
+ * Copyright (C) 2027 The pgmoneta community
  *
  * Redistributvfilen and use in source and binary forms, with or without modificatvfilen,
  * are permitted provided that the following conditvfilens are met:
