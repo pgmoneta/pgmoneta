@@ -35,6 +35,7 @@
 #include <management.h>
 #include <mctf.h>
 #include <shmem.h>
+#include <status.h>
 #include <tscommon.h>
 #include <utils.h>
 
@@ -51,6 +52,10 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <deque.h>
@@ -3660,6 +3665,233 @@ cleanup:
    if (unlink_log)
    {
       unlink(log_path);
+   }
+   MCTF_FINISH();
+}
+
+static int
+get_status_workspace_free_space(struct main_configuration* config, uint64_t* workspace_free_space)
+{
+   int sv[2] = {-1, -1};
+   pid_t child = -1;
+   int status = 0;
+   struct timeval timeout = {.tv_sec = 10, .tv_usec = 0};
+   struct json* reply = NULL;
+   struct json* response = NULL;
+   struct json* servers = NULL;
+   struct json_iterator* iter = NULL;
+   struct json* server_js = NULL;
+   int ret = 1;
+
+   *workspace_free_space = 0;
+
+   if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+   {
+      return 1;
+   }
+
+   fflush(NULL);
+   child = fork();
+   if (child == 0)
+   {
+      struct json* payload = NULL;
+      struct json* request = NULL;
+
+      close(sv[0]);
+      shmem = config;
+      alarm(10);
+
+      if (pgmoneta_management_create_header(MANAGEMENT_STATUS, MANAGEMENT_COMPRESSION_NONE,
+                                            MANAGEMENT_ENCRYPTION_NONE, MANAGEMENT_OUTPUT_FORMAT_JSON,
+                                            false, &payload) ||
+          pgmoneta_management_create_request(payload, &request))
+      {
+         pgmoneta_json_destroy(payload);
+         close(sv[1]);
+         _exit(1);
+      }
+
+      pgmoneta_status(NULL, sv[1], MANAGEMENT_COMPRESSION_NONE, MANAGEMENT_ENCRYPTION_NONE, payload);
+      _exit(1);
+   }
+
+   close(sv[1]);
+   sv[1] = -1;
+   if (child < 0)
+   {
+      close(sv[0]);
+      return 1;
+   }
+
+   setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
+   if (pgmoneta_management_read_json(NULL, sv[0], NULL, NULL, &reply) != 0)
+   {
+      goto cleanup;
+   }
+
+   close(sv[0]);
+   sv[0] = -1;
+
+   while (waitpid(child, &status, 0) < 0)
+   {
+      if (errno != EINTR)
+      {
+         child = -1;
+         goto cleanup;
+      }
+   }
+   child = -1;
+
+   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+   {
+      goto cleanup;
+   }
+
+   response = (struct json*)pgmoneta_json_get(reply, MANAGEMENT_CATEGORY_RESPONSE);
+   servers = response != NULL ? (struct json*)pgmoneta_json_get(response, MANAGEMENT_ARGUMENT_SERVERS) : NULL;
+   if (servers == NULL || pgmoneta_json_iterator_create(servers, &iter) != 0)
+   {
+      goto cleanup;
+   }
+
+   if (pgmoneta_json_iterator_next(iter))
+   {
+      server_js = (struct json*)pgmoneta_value_data(iter->value);
+      if (server_js != NULL && pgmoneta_json_contains_key(server_js, MANAGEMENT_ARGUMENT_WORKSPACE_FREE_SPACE))
+      {
+         *workspace_free_space = (uint64_t)pgmoneta_json_get(server_js, MANAGEMENT_ARGUMENT_WORKSPACE_FREE_SPACE);
+         ret = 0;
+      }
+   }
+
+cleanup:
+   pgmoneta_json_iterator_destroy(iter);
+   pgmoneta_json_destroy(reply);
+   if (sv[0] >= 0)
+   {
+      close(sv[0]);
+   }
+   if (sv[1] >= 0)
+   {
+      close(sv[1]);
+   }
+   if (child > 0)
+   {
+      kill(child, SIGKILL);
+      while (waitpid(child, NULL, 0) < 0 && errno == EINTR)
+      {
+      }
+   }
+   return ret;
+}
+
+static bool
+free_space_close(uint64_t actual, uint64_t expected)
+{
+   uint64_t diff = actual > expected ? actual - expected : expected - actual;
+   uint64_t tolerance = expected / 10;
+
+   return diff <= tolerance;
+}
+
+MCTF_TEST(test_status_workspace_free_space)
+{
+   void* config_shmem = NULL;
+   struct main_configuration* config = NULL;
+   char root_template[] = "/tmp/pgmoneta-status-XXXXXX";
+   char* root = NULL;
+   char base_dir[MAX_PATH];
+   char empty_ws[MAX_PATH];
+   char populated_ws[MAX_PATH];
+   char populated_file[MAX_PATH];
+   char missing_ws[MAX_PATH];
+   char log_path[MAX_PATH];
+   FILE* f = NULL;
+   uint64_t reported = 0;
+   uint64_t expected = 0;
+   uint64_t dir_size = 0;
+
+   root = mkdtemp(root_template);
+   MCTF_ASSERT_PTR_NONNULL(root, cleanup, "mkdtemp failed");
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s/base", root);
+   pgmoneta_snprintf(empty_ws, sizeof(empty_ws), "%s/ws_empty", root);
+   pgmoneta_snprintf(populated_ws, sizeof(populated_ws), "%s/ws_populated", root);
+   pgmoneta_snprintf(populated_file, sizeof(populated_file), "%s/data", populated_ws);
+   pgmoneta_snprintf(missing_ws, sizeof(missing_ws), "%s/ws_missing", root);
+   pgmoneta_snprintf(log_path, sizeof(log_path), "%s/pgmoneta.log", root);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(base_dir), 0, cleanup, "failed to create base_dir");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(empty_ws), 0, cleanup, "failed to create empty workspace");
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(populated_ws), 0, cleanup, "failed to create populated workspace");
+
+   f = fopen(populated_file, "wb");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to create workspace file");
+   MCTF_ASSERT(fwrite("x", 1, 1, f) == 1, cleanup, "failed to write workspace file");
+   fclose(f);
+   f = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &config_shmem),
+                      0, cleanup, "configuration allocation failed");
+   config = (struct main_configuration*)config_shmem;
+
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", base_dir);
+   config->common.log_type = PGMONETA_LOGGING_TYPE_FILE;
+   config->common.log_level = PGMONETA_LOGGING_LEVEL_FATAL;
+   pgmoneta_snprintf(config->common.log_path, sizeof(config->common.log_path), "%s", log_path);
+   config->common.number_of_servers = 1;
+   pgmoneta_snprintf(config->common.servers[0].name, sizeof(config->common.servers[0].name), "primary");
+
+   /* Empty existing workspace: must report available filesystem bytes, not 0 */
+   pgmoneta_snprintf(config->common.servers[0].workspace, sizeof(config->common.servers[0].workspace), "%s", empty_ws);
+   expected = pgmoneta_free_space(empty_ws);
+   MCTF_ASSERT(expected > 0, cleanup, "expected free space should be > 0");
+   MCTF_ASSERT_INT_EQ(get_status_workspace_free_space(config, &reported), 0, cleanup,
+                      "pgmoneta_status failed for empty workspace");
+   MCTF_ASSERT(reported > 0, cleanup, "WorkspaceFreeSpace must be > 0 for existing empty workspace");
+   MCTF_ASSERT(free_space_close(reported, expected), cleanup,
+               "WorkspaceFreeSpace must match available filesystem space for empty workspace");
+
+   /* Populated workspace: must report available filesystem bytes, not directory size */
+   pgmoneta_snprintf(config->common.servers[0].workspace, sizeof(config->common.servers[0].workspace), "%s", populated_ws);
+   expected = pgmoneta_free_space(populated_ws);
+   dir_size = pgmoneta_directory_size(populated_ws);
+   MCTF_ASSERT(dir_size > 0, cleanup, "directory size should be > 0 for populated workspace");
+   MCTF_ASSERT(expected > dir_size, cleanup, "expected free space should exceed 1-byte file directory size");
+   MCTF_ASSERT_INT_EQ(get_status_workspace_free_space(config, &reported), 0, cleanup,
+                      "pgmoneta_status failed for populated workspace");
+   MCTF_ASSERT(reported > dir_size, cleanup, "WorkspaceFreeSpace must exceed directory size");
+   MCTF_ASSERT(free_space_close(reported, expected), cleanup,
+               "WorkspaceFreeSpace must match available filesystem space for populated workspace");
+
+   /* Missing workspace: must report 0 without creating the directory */
+   pgmoneta_snprintf(config->common.servers[0].workspace, sizeof(config->common.servers[0].workspace), "%s", missing_ws);
+   MCTF_ASSERT_INT_EQ(get_status_workspace_free_space(config, &reported), 0, cleanup,
+                      "pgmoneta_status failed for missing workspace");
+   MCTF_ASSERT(reported == 0, cleanup, "WorkspaceFreeSpace must be 0 for missing workspace");
+   MCTF_ASSERT(!pgmoneta_exists(missing_ws), cleanup, "pgmoneta_status must not create missing workspace");
+
+   /* Unconfigured workspace: must report 0 */
+   config->common.servers[0].workspace[0] = '\0';
+   MCTF_ASSERT_INT_EQ(get_status_workspace_free_space(config, &reported), 0, cleanup,
+                      "pgmoneta_status failed for unconfigured workspace");
+   MCTF_ASSERT(reported == 0, cleanup, "WorkspaceFreeSpace must be 0 when workspace is not configured");
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   if (config_shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(config_shmem, sizeof(struct main_configuration));
+      config_shmem = NULL;
+      config = NULL;
+   }
+   if (root != NULL)
+   {
+      pgmoneta_delete_directory(root);
    }
    MCTF_FINISH();
 }
