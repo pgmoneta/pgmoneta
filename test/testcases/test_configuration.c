@@ -43,6 +43,22 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static int
+write_reload_configuration(char* path, struct main_configuration* base, char* sections)
+{
+   FILE* f = fopen(path, "w");
+
+   if (f == NULL)
+   {
+      return 1;
+   }
+
+   fprintf(f, "[pgmoneta]\nhost = localhost\nbase_dir = %s\nunix_socket_dir = %s\nretention = 7\n\n%s",
+           base->base_dir, base->common.unix_socket_dir, sections);
+
+   return fclose(f);
+}
+
 MCTF_TEST(test_configuration_accept_time)
 {
    pgmoneta_test_setup();
@@ -1612,5 +1628,72 @@ cleanup:
    {
       pgmoneta_destroy_shared_memory(local_shmem, sizeof(struct main_configuration));
    }
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_configuration_reload_matches_servers_by_name)
+{
+   void* saved_shmem = shmem;
+   void* local_shmem = NULL;
+   struct main_configuration* config = NULL;
+   struct server* prod = NULL;
+   char path[MAX_PATH];
+   bool restart = false;
+   char* old = "[old]\nhost = localhost\nport = 5432\nuser = repl\nwal_slot = old\nretention = 1\n\n";
+   char* prod_365 = "[prod]\nhost = localhost\nport = 5433\nuser = repl\nwal_slot = prod\nretention = 365\n\n";
+   char* prod_90 = "[prod]\nhost = localhost\nport = 5433\nuser = repl\nwal_slot = prod\nretention = 90\n\n";
+   char sections[MAX_PATH];
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/reload_servers.conf", TEST_BASE_DIR);
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &local_shmem), 0,
+                      cleanup, "failed to allocate shared memory");
+
+   pgmoneta_snprintf(sections, sizeof(sections), "%s%s", old, prod_365);
+   MCTF_ASSERT_INT_EQ(write_reload_configuration(path, (struct main_configuration*)saved_shmem, sections), 0, cleanup,
+                      "failed to write the configuration");
+
+   pgmoneta_init_main_configuration(local_shmem);
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_main_configuration(local_shmem, path), 0, cleanup, "failed to read the configuration");
+
+   config = (struct main_configuration*)local_shmem;
+   memcpy(config->common.configuration_path, path, sizeof(config->common.configuration_path));
+   pgmoneta_snprintf(config->common.users_path, sizeof(config->common.users_path), "%s", getenv("PGMONETA_TEST_USER_CONF"));
+   shmem = local_shmem;
+   prod = &config->common.servers[1];
+   MCTF_ASSERT_STR_EQ(prod->name, "prod", cleanup, "unexpected server order");
+
+   /* Same servers in another order: nothing to restart, and a changed value reaches its own server */
+   pgmoneta_snprintf(sections, sizeof(sections), "%s%s", prod_90, old);
+   MCTF_ASSERT_INT_EQ(write_reload_configuration(path, (struct main_configuration*)saved_shmem, sections), 0, cleanup,
+                      "failed to write the configuration");
+   MCTF_ASSERT_INT_EQ(pgmoneta_reload_configuration(&restart), 0, cleanup, "reload failed after a reorder");
+   MCTF_ASSERT_INT_EQ(prod->retention_days, 90, cleanup, "prod did not get its own retention");
+   MCTF_ASSERT_INT_EQ(config->common.servers[0].retention_days, 1, cleanup, "old lost its retention");
+   MCTF_ASSERT(!restart, cleanup, "a reorder should not require a restart");
+
+   /* The section above prod is removed */
+   MCTF_ASSERT_INT_EQ(write_reload_configuration(path, (struct main_configuration*)saved_shmem, prod_365), 0, cleanup,
+                      "failed to write the configuration");
+   MCTF_ASSERT_INT_EQ(pgmoneta_reload_configuration(&restart), 0, cleanup, "reload failed after a removal");
+   MCTF_ASSERT(restart, cleanup, "a removed server should require a restart");
+   MCTF_ASSERT_INT_EQ(prod->retention_days, 365, cleanup, "prod did not get its own retention");
+
+   /* old is replaced by another server, so the number of servers is the same */
+   pgmoneta_snprintf(sections, sizeof(sections), "%s[new]\nhost = localhost\nport = 5434\nuser = repl\nwal_slot = new\nretention = 2\n\n", prod_365);
+   MCTF_ASSERT_INT_EQ(write_reload_configuration(path, (struct main_configuration*)saved_shmem, sections), 0, cleanup,
+                      "failed to write the configuration");
+   MCTF_ASSERT_INT_EQ(pgmoneta_reload_configuration(&restart), 0, cleanup, "reload failed after a replacement");
+   MCTF_ASSERT(restart, cleanup, "a replaced server should require a restart");
+   MCTF_ASSERT_INT_EQ(prod->retention_days, 365, cleanup, "prod did not keep its own retention");
+   MCTF_ASSERT_INT_EQ(config->common.servers[0].retention_days, 1, cleanup, "old got the retention of another server");
+
+cleanup:
+   shmem = saved_shmem;
+   if (local_shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(local_shmem, sizeof(struct main_configuration));
+   }
+   unlink(path);
    MCTF_FINISH();
 }
