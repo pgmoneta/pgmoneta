@@ -60,6 +60,7 @@
 #define BACKUP_ID_SIZE              15
 #define PG_DATA_PREFIX_LEN          strlen("pg_data/")
 #define PGBACKREST_FILE_REFERENCE   "reference"
+#define PGBACKREST_FILE_CHECKSUM    "checksum"
 #define PGBACKREST_PASSWORD_KEY     "cipher-pass"
 #define PGBACKREST_WAL_CHECKSUM_LEN 40
 #define PG_WAL_DIR                  "pg_wal/"
@@ -152,7 +153,8 @@ static int extract_wal_segments(char* password, char* source_dir, char* target_d
 static int extract_wal_history(char* password, char* source_history, char* history_name, char* target_dir);
 static bool is_wal_dir(char* dir);
 static int decrypt_or_copy(char* password, char* from, char* to);
-static int extract_wal_file_info(char* file_name, char** seg_name, int* compression);
+static int check_sha1(char* path, char* expected, char* name);
+static int extract_wal_file_info(char* file_name, char** seg_name, char** checksum, int* compression);
 static int pgbackrest_handle_pg_wal(uint32_t start_tli, uint32_t stop_tli, char* wal_dir, char* target_backup_data_path, char* wal_start, char* wal_stop, char* lsn_start, char* lsn_stop, struct json* pg_manifest);
 static int write_backup_manifest(char* target_backup_data_path, struct json* pg_manifest);
 static int set_backup_info(char* target_backup_data_path, struct pgbackrest_backup_info* backup_info, struct pgbackrest_manifest* manifest, struct backup** backup);
@@ -1978,6 +1980,8 @@ migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* ba
    char* workspace_file_path = NULL;
    struct json* file_info = NULL;
    char* reference_backup_id = NULL;
+   char* checksum = NULL;
+   enum value_type type = ValueNone;
 
    source_file_path = pgmoneta_format_and_append(source_file_path, "%s%s", source_root_dir, relative_path);
    target_file_path = pgmoneta_format_and_append(target_file_path, "%s%s", target_root_dir, relative_path);
@@ -2038,6 +2042,21 @@ migrate_pgbackrest_file(struct art* manifests, struct pgbackrest_backup_info* ba
       else if (pgmoneta_decompress_file(workspace_file_path, target_file_path, manifest->compression, NULL))
       {
          pgmoneta_log_error("Failed to decompress %s -> %s", workspace_file_path, target_file_path);
+         goto error;
+      }
+
+      checksum = (char*)pgmoneta_json_get_typed(file_info, PGBACKREST_FILE_CHECKSUM, &type);
+      if (type == ValueString && checksum != NULL)
+      {
+         if (check_sha1(target_file_path, checksum, relative_path))
+         {
+            goto error;
+         }
+      }
+      /* pgBackRest records no checksum for an empty file */
+      else if (pgmoneta_json_get(file_info, "size") != 0 || pgmoneta_get_file_size(target_file_path) != 0)
+      {
+         pgmoneta_log_error("No checksum for %s in the pgBackRest manifest", relative_path);
          goto error;
       }
    }
@@ -2243,6 +2262,7 @@ extract_wal_segments(char* password, char* source_dir, char* target_dir, char* w
    char* decrypted_path = NULL;
    char* final_path = NULL;
    char* seg_name = NULL;
+   char* checksum = NULL;
    int compression = COMPRESSION_NONE;
 
    d = opendir(source_dir);
@@ -2271,7 +2291,7 @@ extract_wal_segments(char* password, char* source_dir, char* target_dir, char* w
          continue;
       }
 
-      if (extract_wal_file_info(entry->d_name, &seg_name, &compression))
+      if (extract_wal_file_info(entry->d_name, &seg_name, &checksum, &compression))
       {
          pgmoneta_log_error("Failed to extract WAL file info from %s", entry->d_name);
          goto error;
@@ -2305,14 +2325,21 @@ extract_wal_segments(char* password, char* source_dir, char* target_dir, char* w
          pgmoneta_delete_file(decrypted_path, NULL);
       }
 
+      if (check_sha1(final_path, checksum, entry->d_name))
+      {
+         goto error;
+      }
+
       free(path);
       free(decrypted_path);
       free(final_path);
       free(seg_name);
+      free(checksum);
       decrypted_path = NULL;
       final_path = NULL;
       path = NULL;
       seg_name = NULL;
+      checksum = NULL;
    }
 
    closedir(d);
@@ -2320,6 +2347,7 @@ extract_wal_segments(char* password, char* source_dir, char* target_dir, char* w
    free(decrypted_path);
    free(final_path);
    free(seg_name);
+   free(checksum);
    return 0;
 error:
 
@@ -2333,6 +2361,7 @@ error:
    }
    free(path);
    free(seg_name);
+   free(checksum);
    free(decrypted_path);
    free(final_path);
    return 1;
@@ -2374,6 +2403,30 @@ decrypt_or_copy(char* password, char* from, char* to)
                                            to);
 }
 
+static int
+check_sha1(char* path, char* expected, char* name)
+{
+   char* actual = NULL;
+
+   if (pgmoneta_create_sha1_file(path, &actual))
+   {
+      pgmoneta_log_error("Failed to calculate the SHA1 of %s", path);
+      goto error;
+   }
+
+   if (!pgmoneta_compare_string(actual, expected))
+   {
+      pgmoneta_log_error("%s has SHA1 %s, pgBackRest recorded %s", name, actual, expected);
+      goto error;
+   }
+
+   free(actual);
+   return 0;
+error:
+   free(actual);
+   return 1;
+}
+
 static bool
 is_wal_dir(char* dir)
 {
@@ -2391,16 +2444,20 @@ is_wal_dir(char* dir)
 }
 
 static int
-extract_wal_file_info(char* file_name, char** seg_name, int* compression)
+extract_wal_file_info(char* file_name, char** seg_name, char** checksum, int* compression)
 {
    // example wal file name: 00000001000000000000006A-6df4da8ba173143537d03dcc41e3e8bf72360cc9.gz
    char buffer[MAX_PATH];
    char* token = NULL;
    char* subtoken = NULL;
    char* seg = NULL;
+   char* sum = NULL;
    char* saveptr1 = NULL;
    char* saveptr2 = NULL;
    int c = COMPRESSION_NONE;
+
+   *seg_name = NULL;
+   *checksum = NULL;
    memset(buffer, 0, sizeof(buffer));
    memcpy(buffer, file_name, strlen(file_name));
 
@@ -2427,6 +2484,15 @@ extract_wal_file_info(char* file_name, char** seg_name, int* compression)
       seg = pgmoneta_append(seg, ".partial");
    }
 
+   // 6df4da8ba173143537d03dcc41e3e8bf72360cc9
+   sum = strchr(file_name, '-');
+   if (sum == NULL || strspn(++sum, "0123456789abcdef") != PGBACKREST_WAL_CHECKSUM_LEN ||
+       (sum[PGBACKREST_WAL_CHECKSUM_LEN] != '\0' && sum[PGBACKREST_WAL_CHECKSUM_LEN] != '.'))
+   {
+      pgmoneta_log_error("No checksum in the name of %s", file_name);
+      goto error;
+   }
+
    // gz
    token = strrchr(file_name, '.');
    if (token != NULL)
@@ -2448,6 +2514,12 @@ extract_wal_file_info(char* file_name, char** seg_name, int* compression)
       {
          c = COMPRESSION_CLIENT_ZSTD;
       }
+   }
+
+   *checksum = strndup(sum, PGBACKREST_WAL_CHECKSUM_LEN);
+   if (*checksum == NULL)
+   {
+      goto error;
    }
 
    *seg_name = seg;
