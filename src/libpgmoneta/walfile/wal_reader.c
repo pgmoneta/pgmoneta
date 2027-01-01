@@ -455,8 +455,17 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
       goto error;
    }
 
+   /* The same rule as PostgreSQL's IsValidWalSegSize() */
+   if (long_header->xlp_seg_size < MINIMUM_WAL_SEGZ_BYTES ||
+       long_header->xlp_seg_size > MAXIMUM_WAL_SEGZ_BYTES ||
+       (long_header->xlp_seg_size & (long_header->xlp_seg_size - 1)) != 0)
+   {
+      pgmoneta_log_error("Invalid WAL segment size (%u) in file %s: must be a power of two between 1 MB and 1 GB",
+                         long_header->xlp_seg_size, path);
+      goto error;
+   }
+
    if (long_header->xlp_seg_size < long_header->xlp_xlog_blcksz ||
-       (long_header->xlp_seg_size & (long_header->xlp_seg_size - 1)) != 0 ||
        long_header->xlp_seg_size % long_header->xlp_xlog_blcksz != 0)
    {
       pgmoneta_log_error("Invalid WAL segment size (%u) for block size (%u) in file %s",
