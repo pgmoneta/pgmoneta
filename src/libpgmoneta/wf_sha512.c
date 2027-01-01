@@ -80,14 +80,8 @@ sha512_execute(char* name __attribute__((unused)), struct art* nodes)
    struct timespec start_t;
    struct timespec end_t;
    char* root = NULL;
-   char* sha512_path = NULL;
    char* server_backup = NULL;
    struct backup* backup = NULL;
-   int number_of_workers = 0;
-   struct workers* workers = NULL;
-   struct deque* all_deque = NULL;
-   struct deque_iterator* iter = NULL;
-   FILE* sha512_file = NULL;
    struct main_configuration* config;
 
    config = (struct main_configuration*)shmem;
@@ -119,6 +113,54 @@ sha512_execute(char* name __attribute__((unused)), struct art* nodes)
       goto error;
    }
 
+   if (pgmoneta_write_backup_sha512(root, server, nodes))
+   {
+      goto error;
+   }
+
+   //Stop timer
+#ifdef HAVE_FREEBSD
+   clock_gettime(CLOCK_MONOTONIC_FAST, &end_t);
+#else
+   clock_gettime(CLOCK_MONOTONIC_RAW, &end_t);
+#endif
+
+   if (backup != NULL)
+   {
+      backup->hash_elapsed_time = pgmoneta_compute_duration(start_t, end_t);
+   }
+
+   if (server_backup != NULL && backup != NULL)
+   {
+      if (pgmoneta_save_info(server_backup, backup))
+      {
+         goto error;
+      }
+   }
+
+   free(root);
+   return 0;
+
+error:
+   free(root);
+   return 1;
+}
+
+int
+pgmoneta_write_backup_sha512(char* root, int server, struct art* nodes)
+{
+   char* sha512_path = NULL;
+   int number_of_workers = 0;
+   struct workers* workers = NULL;
+   struct deque* all_deque = NULL;
+   struct deque_iterator* iter = NULL;
+   FILE* sha512_file = NULL;
+
+   if (root == NULL)
+   {
+      goto error;
+   }
+
    sha512_path = pgmoneta_append(sha512_path, root);
    if (!pgmoneta_ends_with(sha512_path, "/"))
    {
@@ -131,7 +173,7 @@ sha512_execute(char* name __attribute__((unused)), struct art* nodes)
       goto error;
    }
 
-   number_of_workers = pgmoneta_get_number_of_workers(server);
+   number_of_workers = server < 0 ? 0 : pgmoneta_get_number_of_workers(server);
    if (number_of_workers > 0)
    {
       if (pgmoneta_workers_initialize(number_of_workers, &workers))
@@ -141,7 +183,7 @@ sha512_execute(char* name __attribute__((unused)), struct art* nodes)
       }
    }
 
-   if (pgmoneta_is_progress_enabled(server))
+   if (server >= 0 && pgmoneta_is_progress_enabled(server))
    {
       int file_count = pgmoneta_count_files(root);
       pgmoneta_progress_set_total(server, file_count);
@@ -180,15 +222,11 @@ sha512_execute(char* name __attribute__((unused)), struct art* nodes)
       struct json* result = (struct json*)pgmoneta_value_data(iter->value);
       char* path = (char*)pgmoneta_json_get(result, "Path");
       char* hash = (char*)pgmoneta_json_get(result, "Hash");
-      char* line = NULL;
-
-      line = pgmoneta_append(line, hash);
-      line = pgmoneta_append(line, " *.");
-      line = pgmoneta_append(line, path);
-      line = pgmoneta_append(line, "\n");
-      fputs(line, sha512_file);
-      fflush(sha512_file);
-      free(line);
+      if (fprintf(sha512_file, "%s *.%s\n", hash, path) < 0)
+      {
+         pgmoneta_log_error("Could not write %s: %s", sha512_path, strerror(errno));
+         goto error;
+      }
    }
 
    pgmoneta_deque_iterator_destroy(iter);
@@ -198,26 +236,6 @@ sha512_execute(char* name __attribute__((unused)), struct art* nodes)
    all_deque = NULL;
 
    pgmoneta_permission(sha512_path, 6, 0, 0);
-
-   //Stop timer
-#ifdef HAVE_FREEBSD
-   clock_gettime(CLOCK_MONOTONIC_FAST, &end_t);
-#else
-   clock_gettime(CLOCK_MONOTONIC_RAW, &end_t);
-#endif
-
-   if (backup != NULL)
-   {
-      backup->hash_elapsed_time = pgmoneta_compute_duration(start_t, end_t);
-   }
-
-   if (server_backup != NULL && backup != NULL)
-   {
-      if (pgmoneta_save_info(server_backup, backup))
-      {
-         goto error;
-      }
-   }
 
    if (fflush(sha512_file) != 0 || fsync(fileno(sha512_file)) != 0)
    {
@@ -233,7 +251,6 @@ sha512_execute(char* name __attribute__((unused)), struct art* nodes)
    sha512_file = NULL;
 
    free(sha512_path);
-   free(root);
 
    return 0;
 
@@ -246,7 +263,6 @@ error:
 
    if (sha512_file != NULL)
    {
-      fflush(sha512_file);
       fclose(sha512_file);
    }
 
@@ -254,7 +270,6 @@ error:
    pgmoneta_deque_destroy(all_deque);
 
    free(sha512_path);
-   free(root);
 
    return 1;
 }
@@ -288,7 +303,7 @@ sha512_file_task(struct worker_input* wi)
    pgmoneta_deque_add(wi->all, wi->from, (uintptr_t)result, ValueJSON);
    result = NULL;
 
-   if (pgmoneta_is_progress_enabled(wi->level))
+   if (wi->level >= 0 && pgmoneta_is_progress_enabled(wi->level))
    {
       pgmoneta_progress_increment(wi->level, 1);
    }
@@ -481,9 +496,11 @@ pgmoneta_update_sha512(char* root_dir, char* filename)
       memset(&line[0], 0, sizeof(line));
       memcpy(&line[0], &buffer[0], strlen(&buffer[0]));
 
-      file_entry = strstr(&buffer[0], filename);
-
-      if (file_entry != NULL)
+      file_entry = strstr(&buffer[0], " *./");
+      if (file_entry != NULL &&
+          strlen(file_entry + 4) == strlen(filename) + 1 &&
+          strncmp(file_entry + 4, filename, strlen(filename)) == 0 &&
+          file_entry[4 + strlen(filename)] == '\n')
       {
          new_line = pgmoneta_append(new_line, new_sha512);
          new_line = pgmoneta_append(new_line, " *./");

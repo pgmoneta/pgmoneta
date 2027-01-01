@@ -33,6 +33,7 @@
 #include <logging.h>
 #include <manifest.h>
 #include <migration.h>
+#include <security.h>
 #include <utils.h>
 #include <walfile.h>
 #include <walfile/pg_control.h>
@@ -391,6 +392,12 @@ pgmoneta_migrate_walg(char* backup_id, char* server, char* workspace, bool dry_r
    }
    backup->checkpoint_lsn_hi32 = checkpoint_lsn >> 32;
    backup->checkpoint_lsn_lo32 = (uint32_t)checkpoint_lsn;
+   if (pgmoneta_write_backup_sha512(directory, -1, NULL))
+   {
+      pgmoneta_log_error("Failed to write data checksums for %s", directory);
+      goto error;
+   }
+
    backup->backup_size = pgmoneta_directory_size(directory);
    if (pgmoneta_save_info(stage_root, backup) || pgmoneta_exists(target) || interrupted || rename(directory, target))
    {

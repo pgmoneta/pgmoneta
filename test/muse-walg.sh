@@ -435,6 +435,15 @@ for repository in "$temp/repo-lz4" "$temp/repo-zstd"; do
       'SELECT value FROM muse_walg_probe WHERE id = 1')
    test "$result" = walg-direct-import
    "$pg_bin/pg_ctl" -D "$restored" -m fast stop >/dev/null
+
+   relation=$("$pg_bin/psql" -X -Atqc "SELECT pg_relation_filepath('muse_walg_probe')")
+   test -n "$relation"
+   printf 'corruption probe' >> "$target/primary/backup/$label/data/$relation"
+   if "$cli" -c "$temp/cli.conf" restore primary "$label" "$temp/damaged-$label"; then
+      echo "Restore accepted a corrupted imported backup: $label" >&2
+      exit 1
+   fi
+   grep -F "$relation: Hash mismatch" "$temp/pgmoneta.log"
 done
 
 echo 'WAL-G lz4/zstd migration, restore, startup, row verification, and negative cases passed'

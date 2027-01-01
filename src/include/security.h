@@ -34,6 +34,7 @@ extern "C" {
 #endif
 
 #include <pgmoneta.h>
+#include <art.h>
 #include <deque.h>
 
 #include <stdlib.h>
@@ -189,6 +190,16 @@ pgmoneta_create_sha512_file(char* filename, char** sha512);
  */
 int
 pgmoneta_update_sha512(char* root_dir, char* filename);
+
+/**
+ * Write backup.sha512 for the files in a backup directory.
+ * @param root The backup directory.
+ * @param server The server index, or -1 for a sequential migration.
+ * @param nodes Workflow nodes for reporting worker failures, or NULL for migration.
+ * @return 0 on success, otherwise 1.
+ */
+int
+pgmoneta_write_backup_sha512(char* root, int server, struct art* nodes);
 
 /**
  * Generate SHA256 for a string.

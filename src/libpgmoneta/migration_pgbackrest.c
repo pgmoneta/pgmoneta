@@ -1839,6 +1839,12 @@ migrate_pgbackrest_backup(struct art* manifests, struct pgbackrest_backup_info* 
       }
    }
 
+   if (pgmoneta_write_backup_sha512(target_backup_path, -1, NULL))
+   {
+      pgmoneta_log_error("Failed to write data checksums for %s", target_backup_path);
+      goto error;
+   }
+
    backup->backup_size = pgmoneta_directory_size(target_backup_path);
    pgmoneta_log_info("Writing backup info to %s%s/backup.info", target_data_dir, backup->label);
    if (pgmoneta_save_info(target_data_dir, backup))
