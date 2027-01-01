@@ -305,9 +305,9 @@ extra = /tmp/myfile1, /tmp/myfile2, /tmp/mydir1, /tmp/mydir2
 | Property | Default | Unit | Required | Description |
 | :------- | :------ | :--- | :------- | :---------- |
 | source_password | | String | No | The master password to the source backups. |
-| source_tool | | String | No | The source backup tool to migrate from (`pgbackrest`). |
-| source_data_dir | | String | No | The source root backup data archive directory. |
-| source_wal_dir | | String | No | The direct source root WAL segments archive directory. For PgBackRest this is the archive directory of the server you are migrating to. |
+| source_tool | | String | No | The source backup tool to migrate from (`pgbackrest` or `barman`). |
+| source_data_dir | | String | No | The source root backup data archive directory. For Barman this is the `base` directory of the server. |
+| source_wal_dir | | String | No | The direct source root WAL segments archive directory. For PgBackRest this is the archive directory of the server you are migrating to. For Barman this is the `wals` directory of the server. |
 
 ## pgmoneta_users.conf
 

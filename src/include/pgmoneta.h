@@ -174,6 +174,7 @@ extern "C" {
 
 #define JOBS_DIR                     ".jobs"
 #define TOOL_PGBACKREST              1
+#define TOOL_BARMAN                  2
 
 #define WORKSPACE_DEFAULT            "/tmp/pgmoneta-workspace/"
 
