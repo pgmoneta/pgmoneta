@@ -90,6 +90,7 @@ struct pgbackrest_backup_info
    int type;
    int db_id;
    uint64_t db_system_id;
+   bool backup_error; /* pgBackRest found pages with a bad checksum */
 };
 
 struct pgbackrest_manifest
@@ -123,6 +124,7 @@ static int plan_target_labels(struct art* backups, struct pgbackrest_backup_info
 static int check_reusable(struct pgbackrest_backup_info* b, char* target_data_dir);
 static bool has_comment(char* comments, char* expected);
 static void report_plan(struct art* backups, struct pgbackrest_backup_info* bck);
+static void report_page_errors(char* password, char* source_dir, char* workspace, struct pgbackrest_backup_info* b);
 static int remove_left_over(struct pgbackrest_backup_info* b, char* target_data_dir);
 static int load_migrated_manifest(struct art* manifests, struct pgbackrest_backup_info* b, char* target_data_dir);
 static int get_existing_wal(char* target_wal_dir, struct art** existing);
@@ -185,6 +187,7 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
    struct art_iterator* iter = NULL;
    struct pgbackrest_backup_info* bck = NULL;
    struct pgbackrest_backup_info* prev_backup = NULL;
+   bool damaged = false;
 
    if (pgmoneta_art_create(&manifests) || pgmoneta_art_create(&created_backups) ||
        pgmoneta_art_create(&created_wal) || pgmoneta_art_create(&markers))
@@ -247,6 +250,22 @@ pgmoneta_migrate_pgbackrest(char* source_data_dir, char* source_wal_dir, char* t
       printf("Backup %s is already migrated as %s, nothing to do\n", backup_id, bck->target_backup_id);
       pgmoneta_log_info("Backup %s is already migrated as %s%s, nothing to do", backup_id, target_data_dir, bck->target_backup_id);
       goto done;
+   }
+
+   /* pgBackRest still finishes a backup in which it found pages with a bad checksum */
+   for (int i = 0; i <= bck->backup_chain_size; i++)
+   {
+      struct pgbackrest_backup_info* b = chain_backup(backups, bck, i);
+
+      if (b->action != LABEL_REUSE && b->backup_error)
+      {
+         report_page_errors(password, source_data_dir, workspace, b);
+         damaged = true;
+      }
+   }
+   if (damaged)
+   {
+      goto error;
    }
 
    if (dry_run)
@@ -575,6 +594,41 @@ report_plan(struct art* backups, struct pgbackrest_backup_info* bck)
       printf("%s: %s as %s\n", b->backup_id, what, b->target_backup_id);
       pgmoneta_log_info("%s: %s as %s", b->backup_id, what, b->target_backup_id);
    }
+}
+
+static void
+report_page_errors(char* password, char* source_dir, char* workspace, struct pgbackrest_backup_info* b)
+{
+   char* path = NULL;
+   struct pgbackrest_manifest* manifest = NULL;
+   struct art_iterator* iter = NULL;
+
+   printf("%s: pgBackRest found pages with a bad checksum, so it can't be migrated\n", b->backup_id);
+   pgmoneta_log_error("%s: pgBackRest found pages with a bad checksum, so it can't be migrated", b->backup_id);
+
+   path = pgmoneta_format_and_append(NULL, "%s%s/", source_dir, b->backup_id);
+   if (path == NULL || load_pgbackrest_manifest(password, path, workspace, &manifest) ||
+       pgmoneta_art_iterator_create(manifest->files, &iter))
+   {
+      pgmoneta_log_error("Failed to read the files with bad pages from the manifest of %s", b->backup_id);
+      goto done;
+   }
+
+   while (pgmoneta_art_iterator_next(iter))
+   {
+      struct json* file = (struct json*)pgmoneta_value_data(iter->value);
+
+      if (pgmoneta_json_contains_key(file, "checksum-page") && !(bool)pgmoneta_json_get(file, "checksum-page"))
+      {
+         printf("%s: %s has pages with a bad checksum\n", b->backup_id, iter->key);
+         pgmoneta_log_error("%s: %s has pages with a bad checksum", b->backup_id, iter->key);
+      }
+   }
+
+done:
+   pgmoneta_art_iterator_destroy(iter);
+   pgbackrest_manifest_destroy(manifest);
+   free(path);
 }
 
 static int
@@ -1330,6 +1384,7 @@ pgbackrest_backup_info_create(char* backup_id, struct json* info, struct pgbackr
    b->restore_size = (size_t)pgmoneta_json_get(info, "backup-info-size");
    b->start_time = (time_t)pgmoneta_json_get(info, "backup-timestamp-start");
    b->db_id = (int)pgmoneta_json_get(info, "db-id");
+   b->backup_error = (bool)pgmoneta_json_get(info, "backup-error");
    assert(b->restore_size != 0 && b->start_time != 0);
 
    type = (char*)pgmoneta_json_get(info, "backup-type");
