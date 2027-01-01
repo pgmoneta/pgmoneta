@@ -37,6 +37,7 @@
 /* system */
 #include <assert.h>
 #include <dirent.h>
+#include <errno.h>
 
 static char* sha256_name(void);
 static int sha256_execute(char*, struct art*);
@@ -164,8 +165,12 @@ sha256_execute(char* name __attribute__((unused)), struct art* nodes)
       line = pgmoneta_append(line, ":");
       line = pgmoneta_append(line, hash);
       line = pgmoneta_append(line, "\n");
-      fputs(line, sha256_file);
-      fflush(sha256_file);
+      if (fputs(line, sha256_file) == EOF || fflush(sha256_file) != 0)
+      {
+         pgmoneta_log_error("Could not write %s: %s", sha256_path, strerror(errno));
+         free(line);
+         goto error;
+      }
       free(line);
    }
 

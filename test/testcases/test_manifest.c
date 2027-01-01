@@ -867,6 +867,97 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST_NEGATIVE(test_wf_hash_reports_write_failure)
+{
+   char base_dir[MAX_PATH] = {0};
+   char data_dir[MAX_PATH] = {0};
+   char backup_dir[MAX_PATH] = {0};
+   struct main_configuration* config = NULL;
+   struct workflow* wf512 = NULL;
+   struct workflow* wf256 = NULL;
+   struct art* nodes = NULL;
+   void* saved_shmem = shmem;
+   void* local_shmem = NULL;
+   struct rlimit original;
+   struct rlimit capped;
+   void (*old_handler)(int) = SIG_ERR;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &local_shmem), 0,
+                      cleanup, "failed to allocate shared memory");
+   shmem = local_shmem;
+   pgmoneta_init_main_configuration(shmem);
+   config = (struct main_configuration*)shmem;
+   config->common.number_of_servers = 1;
+   pgmoneta_snprintf(config->common.servers[0].name, sizeof(config->common.servers[0].name), "%s", "primary");
+
+   pgmoneta_snprintf(base_dir, sizeof(base_dir), "%s/wf_hash_write_%d", pgmoneta_get_tmpdir(), getpid());
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", base_dir);
+   pgmoneta_snprintf(backup_dir, sizeof(backup_dir), "%s/primary/backup/20260101000000", base_dir);
+   pgmoneta_snprintf(data_dir, sizeof(data_dir), "%s/data", backup_dir);
+   pgmoneta_delete_directory(base_dir);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(data_dir), 0, cleanup, "failed to create data directory");
+
+   for (int i = 0; i < 4; i++)
+   {
+      char path[MAX_PATH];
+      FILE* f = NULL;
+
+      pgmoneta_snprintf(path, sizeof(path), "%s/file_%d", data_dir, i);
+      f = fopen(path, "w");
+      MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to create data file");
+      fprintf(f, "%d", i);
+      fclose(f);
+   }
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_art_create(&nodes), 0, cleanup, "failed to create nodes ART");
+   pgmoneta_art_insert(nodes, NODE_SERVER_ID, (uintptr_t)0, ValueInt32);
+   pgmoneta_art_insert(nodes, NODE_LABEL, (uintptr_t)"20260101000000", ValueString);
+   wf512 = pgmoneta_create_sha512();
+   MCTF_ASSERT_PTR_NONNULL(wf512, cleanup, "failed to create SHA512 workflow");
+   wf256 = pgmoneta_create_sha256();
+   MCTF_ASSERT_PTR_NONNULL(wf256, cleanup, "failed to create SHA256 workflow");
+
+   MCTF_ASSERT_INT_EQ(wf512->execute(wf512->name(), nodes), 0, cleanup, "unlimited SHA512 write failed");
+   MCTF_ASSERT_INT_EQ(wf256->execute(wf256->name(), nodes), 0, cleanup, "unlimited SHA256 write failed");
+
+   /*
+    * Room for the first entry, but not for all four. The ferror() checks are only
+    * covered on Linux: on macOS the last fflush() fails too, and catches the error.
+    */
+   PGMONETA_FAULT_BEGIN(original, old_handler);
+   MCTF_ASSERT(old_handler != SIG_ERR, cleanup, "failed to ignore SIGXFSZ");
+   capped = original;
+   capped.rlim_cur = 200;
+   MCTF_ASSERT_INT_EQ(setrlimit(RLIMIT_FSIZE, &capped), 0, cleanup, "failed to cap file size");
+   int sha512 = wf512->execute(wf512->name(), nodes);
+   int sha256 = wf256->execute(wf256->name(), nodes);
+   int update = pgmoneta_update_sha512(backup_dir, "data/file_0");
+   PGMONETA_FAULT_END(original, old_handler);
+
+   MCTF_ASSERT_INT_EQ(sha512, 1, cleanup, "truncated backup.sha512 was reported as successful");
+   MCTF_ASSERT_INT_EQ(sha256, 1, cleanup, "truncated backup.sha256 was reported as successful");
+   MCTF_ASSERT_INT_EQ(update, 1, cleanup, "truncated backup.sha512 update was reported as successful");
+
+cleanup:
+   if (old_handler != SIG_ERR)
+   {
+      PGMONETA_FAULT_END(original, old_handler);
+   }
+   free(wf512);
+   free(wf256);
+   pgmoneta_art_destroy(nodes);
+   if (base_dir[0] != '\0')
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   shmem = saved_shmem;
+   if (local_shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(local_shmem, sizeof(struct main_configuration));
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_wf_hash_sequential_error_propagates)
 {
    char base_dir[MAX_PATH] = {0};
