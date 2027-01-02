@@ -58,6 +58,7 @@ int
 pgmoneta_workers_initialize(int num, struct workers** workers)
 {
    struct workers* w = NULL;
+   int created = 0;
 
    *workers = NULL;
 
@@ -77,6 +78,9 @@ pgmoneta_workers_initialize(int num, struct workers** workers)
    w->number_of_working = 0;
    w->keepalive = 1;
    w->outcome = NULL;
+   w->queue = NULL;
+   w->has_tasks = NULL;
+   w->worker = NULL;
 
    if (pgmoneta_deque_create(true, &w->outcome))
    {
@@ -103,7 +107,7 @@ pgmoneta_workers_initialize(int num, struct workers** workers)
       goto error;
    }
 
-   w->worker = (struct worker**)malloc(num * sizeof(struct worker*));
+   w->worker = (struct worker**)calloc(num, sizeof(struct worker*));
    if (w->worker == NULL)
    {
       pgmoneta_log_error("Could not allocate memory for workers");
@@ -115,7 +119,11 @@ pgmoneta_workers_initialize(int num, struct workers** workers)
 
    for (int n = 0; n < num; n++)
    {
-      worker_init(w, &w->worker[n]);
+      if (worker_init(w, &w->worker[n]))
+      {
+         goto error;
+      }
+      created++;
    }
 
    while (w->number_of_alive != num)
@@ -131,11 +139,23 @@ error:
 
    if (w != NULL)
    {
+      if (w->worker != NULL)
+      {
+         while (w->number_of_alive < created)
+         {
+            SLEEP(10);
+         }
+         pgmoneta_workers_destroy(w);
+         return 1;
+      }
       if (w->outcome != NULL)
       {
          pgmoneta_deque_destroy(w->outcome);
       }
-      pgmoneta_deque_destroy(w->queue);
+      if (w->queue != NULL)
+      {
+         pgmoneta_deque_destroy(w->queue);
+      }
       free(w->has_tasks);
       free(w);
    }
@@ -434,6 +454,7 @@ static int
 worker_init(struct workers* workers, struct worker** worker)
 {
    struct worker* w = NULL;
+   int ret;
 
    *worker = NULL;
 
@@ -446,7 +467,12 @@ worker_init(struct workers* workers, struct worker** worker)
 
    w->workers = workers;
 
-   pthread_create(&w->pthread, NULL, (void* (*)(void*))worker_do, w);
+   ret = pthread_create(&w->pthread, NULL, (void* (*)(void*))worker_do, w);
+   if (ret != 0)
+   {
+      pgmoneta_log_error("Could not create worker thread: %s", strerror(ret));
+      goto error;
+   }
    pthread_detach(w->pthread);
 
    *worker = w;
@@ -454,6 +480,8 @@ worker_init(struct workers* workers, struct worker** worker)
    return 0;
 
 error:
+
+   free(w);
 
    return 1;
 }
