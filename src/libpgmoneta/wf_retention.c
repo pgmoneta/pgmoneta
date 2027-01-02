@@ -47,6 +47,7 @@ static char* retention_name(void);
 static int retention_setup(char*, struct art*);
 static int retention_execute(char*, struct art*);
 static int retention_teardown(char*, struct art*);
+static int retention_server(struct art* nodes);
 
 struct workflow*
 pgmoneta_create_retention(void)
@@ -75,9 +76,24 @@ retention_name(void)
    return WORKFLOW_NAME_RETENTION;
 }
 
+/**
+ * The server the workflow runs for, or -1 for all servers
+ */
+static int
+retention_server(struct art* nodes)
+{
+   if (nodes != NULL && pgmoneta_art_contains_key(nodes, NODE_SERVER_ID))
+   {
+      return (int)pgmoneta_art_search(nodes, NODE_SERVER_ID);
+   }
+
+   return -1;
+}
+
 static int
 retention_setup(char* name __attribute__((unused)), struct art* nodes)
 {
+   int server = retention_server(nodes);
    struct main_configuration* config;
 
    config = (struct main_configuration*)shmem;
@@ -88,6 +104,11 @@ retention_setup(char* name __attribute__((unused)), struct art* nodes)
 
    for (int i = 0; i < config->common.number_of_servers; i++)
    {
+      if (server != -1 && i != server)
+      {
+         continue;
+      }
+
       pgmoneta_log_debug("Retention (setup): %s", config->common.servers[i].name);
    }
 
@@ -102,6 +123,7 @@ retention_execute(char* name __attribute__((unused)), struct art* nodes)
    struct backup** backups = NULL;
    struct backup* child = NULL;
    bool* retention_keep = NULL;
+   int server = retention_server(nodes);
    struct main_configuration* config;
 
    config = (struct main_configuration*)shmem;
@@ -112,6 +134,11 @@ retention_execute(char* name __attribute__((unused)), struct art* nodes)
 
    for (int i = 0; i < config->common.number_of_servers; i++)
    {
+      if (server != -1 && i != server)
+      {
+         continue;
+      }
+
       int retention_days = -1;
       int retention_weeks = -1;
       int retention_months = -1;
@@ -238,6 +265,7 @@ retention_execute(char* name __attribute__((unused)), struct art* nodes)
 static int
 retention_teardown(char* name __attribute__((unused)), struct art* nodes)
 {
+   int server = retention_server(nodes);
    struct main_configuration* config;
 
    config = (struct main_configuration*)shmem;
@@ -248,6 +276,11 @@ retention_teardown(char* name __attribute__((unused)), struct art* nodes)
 
    for (int i = 0; i < config->common.number_of_servers; i++)
    {
+      if (server != -1 && i != server)
+      {
+         continue;
+      }
+
       pgmoneta_log_debug("Retention (teardown): %s", config->common.servers[i].name);
    }
 
