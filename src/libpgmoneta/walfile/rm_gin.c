@@ -31,33 +31,85 @@
 #include <walfile/rm_gin.h>
 #include <walfile/wal_reader.h>
 
+#include <stddef.h>
+#include <string.h>
+
+/*
+ * Describe the actions of a recompressed data leaf. nactions, the segment
+ * sizes and nitems all come from the WAL, so every step is checked against
+ * the length of the block data.
+ */
 static char*
-desc_recompress_leaf(char* buf, struct gin_xlog_recompress_data_leaf* insertData)
+desc_recompress_leaf(char* buf, char* data, size_t len)
 {
+   struct gin_xlog_recompress_data_leaf* insertData = (struct gin_xlog_recompress_data_leaf*)data;
+   char* walbuf = NULL;
+   char* end = NULL;
    int i;
-   char* walbuf = ((char*)insertData) + sizeof(struct gin_xlog_recompress_data_leaf);
+
+   if (data == NULL || len < sizeof(struct gin_xlog_recompress_data_leaf))
+   {
+      return buf;
+   }
+
+   walbuf = data + sizeof(struct gin_xlog_recompress_data_leaf);
+   end = data + len;
 
    buf = pgmoneta_format_and_append(buf, " %d segments:", (int)insertData->nactions);
 
    for (i = 0; i < insertData->nactions; i++)
    {
-      uint8_t a_segno = *((uint8_t*)(walbuf++));
-      uint8_t a_action = *((uint8_t*)(walbuf++));
+      uint8_t a_segno = 0;
+      uint8_t a_action = 0;
       uint16_t nitems = 0;
-      int newsegsize = 0;
+
+      if (end - walbuf < 2)
+      {
+         goto truncated;
+      }
+      a_segno = (uint8_t)walbuf[0];
+      a_action = (uint8_t)walbuf[1];
+      walbuf += 2;
 
       if (a_action == GIN_SEGMENT_INSERT ||
           a_action == GIN_SEGMENT_REPLACE)
       {
-         newsegsize = SIZE_OF_GIN_POSTING_LIST((struct gin_posting_list*)walbuf);
-         walbuf += SHORTALIGN(newsegsize);
+         struct gin_posting_list plist;
+         size_t newsegsize = 0;
+
+         if ((size_t)(end - walbuf) < offsetof(struct gin_posting_list, bytes))
+         {
+            goto truncated;
+         }
+         memcpy(&plist, walbuf, offsetof(struct gin_posting_list, bytes));
+         newsegsize = SIZE_OF_GIN_POSTING_LIST(&plist);
+         if ((size_t)(end - walbuf) < newsegsize)
+         {
+            goto truncated;
+         }
+         if ((size_t)(end - walbuf) < SHORTALIGN(newsegsize))
+         {
+            walbuf = end;
+         }
+         else
+         {
+            walbuf += SHORTALIGN(newsegsize);
+         }
       }
 
       if (a_action == GIN_SEGMENT_ADDITEMS)
       {
+         if ((size_t)(end - walbuf) < sizeof(uint16_t))
+         {
+            goto truncated;
+         }
          memcpy(&nitems, walbuf, sizeof(uint16_t));
          walbuf += sizeof(uint16_t);
-         walbuf += nitems * sizeof(struct item_pointer_data);
+         if ((size_t)(end - walbuf) < (size_t)nitems * sizeof(struct item_pointer_data))
+         {
+            goto truncated;
+         }
+         walbuf += (size_t)nitems * sizeof(struct item_pointer_data);
       }
 
       switch (a_action)
@@ -81,6 +133,9 @@ desc_recompress_leaf(char* buf, struct gin_xlog_recompress_data_leaf* insertData
       }
    }
    return buf;
+
+truncated:
+   return pgmoneta_format_and_append(buf, " (truncated)");
 }
 
 char*
@@ -98,10 +153,16 @@ pgmoneta_wal_gin_desc(char* buf, struct decoded_xlog_record* record)
       {
          struct gin_xlog_insert* xlrec = (struct gin_xlog_insert*)rec;
 
+         if (rec == NULL || record->main_data_len < sizeof(struct gin_xlog_insert))
+         {
+            break;
+         }
+
          buf = pgmoneta_format_and_append(buf, "isdata: %c isleaf: %c",
                                           (xlrec->flags & GIN_INSERT_ISDATA) ? 'T' : 'F',
                                           (xlrec->flags & GIN_INSERT_ISLEAF) ? 'T' : 'F');
-         if (!(xlrec->flags & GIN_INSERT_ISLEAF))
+         if (!(xlrec->flags & GIN_INSERT_ISLEAF) &&
+             record->main_data_len >= sizeof(struct gin_xlog_insert) + sizeof(struct block_id_data) + sizeof(block_number))
          {
             char* payload = rec + sizeof(struct gin_xlog_insert);
             block_number leftChildBlkno;
@@ -127,26 +188,39 @@ pgmoneta_wal_gin_desc(char* buf, struct decoded_xlog_record* record)
          }
          else
          {
-            char* payload = pgmoneta_wal_get_record_block_data(record, 0, NULL);
+            size_t payload_len = 0;
+            char* payload = pgmoneta_wal_get_record_block_data(record, 0, &payload_len);
 
-            if (!(xlrec->flags & GIN_INSERT_ISDATA))
+            if (payload == NULL)
             {
-               buf = pgmoneta_format_and_append(buf, " isdelete: %c",
-                                                (((struct gin_xlog_insert_entry*)payload)->isDelete) ? 'T' : 'F');
+               /* No block data to describe */
+            }
+            else if (!(xlrec->flags & GIN_INSERT_ISDATA))
+            {
+               /* isDelete comes straight from the WAL, so read it as a byte instead of a bool */
+               if (payload_len > offsetof(struct gin_xlog_insert_entry, isDelete))
+               {
+                  uint8_t is_delete = (uint8_t)payload[offsetof(struct gin_xlog_insert_entry, isDelete)];
+
+                  buf = pgmoneta_format_and_append(buf, " isdelete: %c", is_delete ? 'T' : 'F');
+               }
             }
             else if (xlrec->flags & GIN_INSERT_ISLEAF)
             {
-               buf = desc_recompress_leaf(buf, (struct gin_xlog_recompress_data_leaf*)payload);
+               buf = desc_recompress_leaf(buf, payload, payload_len);
             }
             else
             {
                struct gin_xlog_insert_data_internal* insertData =
                   (struct gin_xlog_insert_data_internal*)payload;
 
-               buf = pgmoneta_format_and_append(buf, " pitem: %u-%u/%u",
-                                                POSTING_ITEM_GET_BLOCK_NUMBER(&insertData->newitem),
-                                                ITEM_POINTER_GET_BLOCK_NUMBER(&insertData->newitem.key),
-                                                ITEM_POINTER_GET_OFFSET_NUMBER(&insertData->newitem.key));
+               if (payload_len >= sizeof(struct gin_xlog_insert_data_internal))
+               {
+                  buf = pgmoneta_format_and_append(buf, " pitem: %u-%u/%u",
+                                                   POSTING_ITEM_GET_BLOCK_NUMBER(&insertData->newitem),
+                                                   ITEM_POINTER_GET_BLOCK_NUMBER(&insertData->newitem.key),
+                                                   ITEM_POINTER_GET_OFFSET_NUMBER(&insertData->newitem.key));
+               }
             }
          }
       }
@@ -180,10 +254,15 @@ pgmoneta_wal_gin_desc(char* buf, struct decoded_xlog_record* record)
          }
          else
          {
+            size_t leaf_len = 0;
             struct gin_xlog_vacuum_data_leaf_page* xlrec =
-               (struct gin_xlog_vacuum_data_leaf_page*)pgmoneta_wal_get_record_block_data(record, 0, NULL);
+               (struct gin_xlog_vacuum_data_leaf_page*)pgmoneta_wal_get_record_block_data(record, 0, &leaf_len);
 
-            buf = desc_recompress_leaf(buf, &xlrec->data);
+            /* No block data, or too short to hold the header: nothing to describe */
+            if (xlrec != NULL && leaf_len >= sizeof(struct gin_xlog_vacuum_data_leaf_page))
+            {
+               buf = desc_recompress_leaf(buf, (char*)&xlrec->data, leaf_len);
+            }
          }
       }
       break;
