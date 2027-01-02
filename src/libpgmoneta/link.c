@@ -47,6 +47,7 @@
 static void do_link(struct worker_common* wc);
 static void do_relink(struct worker_common* wc);
 static int relink_file(struct worker_input* wi);
+static int replace_link(char* path, char* target);
 static void remove_stale_tmp(char* tmp);
 static int repoint(char* deleted, char* next, char* dir);
 static void do_comparefiles(struct worker_common* wc);
@@ -371,6 +372,36 @@ remove_stale_tmp(char* tmp)
    }
 }
 
+/* the new link is made next to the old one and renamed over it, so the old
+ * link stays if this fails */
+static int
+replace_link(char* path, char* target)
+{
+   char* tmp = NULL;
+
+   tmp = pgmoneta_append(tmp, path);
+   tmp = pgmoneta_append(tmp, ".tmp");
+   if (tmp == NULL)
+   {
+      goto error;
+   }
+   remove_stale_tmp(tmp);
+
+   if (pgmoneta_symlink_file(tmp, target) || pgmoneta_move_file(tmp, path))
+   {
+      pgmoneta_log_error("Relink: could not link %s to %s", path, target);
+      pgmoneta_delete_file(tmp, NULL);
+      goto error;
+   }
+
+   free(tmp);
+   return 0;
+
+error:
+   free(tmp);
+   return 1;
+}
+
 static int
 relink_file(struct worker_input* wi)
 {
@@ -430,19 +461,8 @@ relink_file(struct worker_input* wi)
 
          if (link != NULL)
          {
-            /* same as above: the new link replaces the old one only once it exists */
-            tmp = pgmoneta_append(tmp, wi->to);
-            tmp = pgmoneta_append(tmp, ".tmp");
-            if (tmp == NULL)
+            if (replace_link(wi->to, link))
             {
-               goto error;
-            }
-            remove_stale_tmp(tmp);
-
-            if (pgmoneta_symlink_file(tmp, link) || pgmoneta_move_file(tmp, wi->to))
-            {
-               pgmoneta_log_error("Relink: could not link %s to %s", wi->to, link);
-               pgmoneta_delete_file(tmp, NULL);
                goto error;
             }
 #ifdef DEBUG
@@ -713,10 +733,8 @@ repoint(char* deleted, char* next, char* dir)
                moved = pgmoneta_append(moved, next);
                moved = pgmoneta_append(moved, target + len);
 
-               pgmoneta_delete_file(path, NULL);
-               if (pgmoneta_symlink_file(path, moved))
+               if (replace_link(path, moved))
                {
-                  pgmoneta_log_error("repoint: failed to link %s -> %s", path, moved);
                   ret = 1;
                }
             }

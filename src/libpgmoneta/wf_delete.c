@@ -47,7 +47,7 @@
 #include <strings.h>
 #include <unistd.h>
 
-static void relink_newer_backups(int server, struct backup** backups, int number_of_backups, int index, int next_index);
+static int relink_newer_backups(int server, struct backup** backups, int number_of_backups, int index, int next_index);
 static int relink_and_wait(char* from, char* to, struct workers** workers, struct art* nodes);
 
 static char* delete_name(void);
@@ -296,7 +296,10 @@ delete_backup(int server, int index, struct backup* backup __attribute__((unused
       {
          goto error;
       }
-      relink_newer_backups(server, backups, number_of_backups, index, next_index);
+      if (relink_newer_backups(server, backups, number_of_backups, index, next_index))
+      {
+         goto error;
+      }
    }
 
    if ((config->storage_engine & (STORAGE_ENGINE_S3 | STORAGE_ENGINE_AZURE | STORAGE_ENGINE_GCS)) &&
@@ -382,12 +385,13 @@ relink_and_wait(char* from, char* to, struct workers** workers, struct art* node
    return 0;
 }
 
-static void
+static int
 relink_newer_backups(int server, struct backup** backups, int number_of_backups, int index, int next_index)
 {
    char* deleted = NULL;
    char* next = NULL;
    char* newer = NULL;
+   int ret = 0;
 
    deleted = pgmoneta_get_server_backup_identifier(server, backups[index]->label);
    next = pgmoneta_get_server_backup_identifier(server, backups[next_index]->label);
@@ -402,7 +406,8 @@ relink_newer_backups(int server, struct backup** backups, int number_of_backups,
       newer = pgmoneta_get_server_backup_identifier(server, backups[i]->label);
       if (pgmoneta_relink_newer(deleted, next, newer))
       {
-         pgmoneta_log_warn("Delete: unable to repoint links in %s", newer);
+         pgmoneta_log_error("Delete: unable to repoint links in %s", newer);
+         ret = 1;
       }
       free(newer);
       newer = NULL;
@@ -410,4 +415,6 @@ relink_newer_backups(int server, struct backup** backups, int number_of_backups,
 
    free(deleted);
    free(next);
+
+   return ret;
 }
