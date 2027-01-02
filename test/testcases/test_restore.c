@@ -168,6 +168,79 @@ cleanup:
    MCTF_FINISH();
 }
 
+/* The restore target is between the first and the second backup, so the first one has to be used */
+static int
+restore_uses_first_backup(char* position)
+{
+   char* backup_dir = NULL;
+   char path[MAX_PATH];
+   int number_of_backups = 0;
+   struct backup** backups = NULL;
+   int result = 1;
+
+   if (pgmoneta_tsclient_restore("primary", "newest", position, false, 0))
+   {
+      return 1;
+   }
+
+   backup_dir = pgmoneta_get_server_backup(PRIMARY_SERVER);
+   if (!pgmoneta_load_infos(backup_dir, &number_of_backups, &backups) && number_of_backups == 2)
+   {
+      pgmoneta_sort_backups(backups, number_of_backups, false);
+      pgmoneta_snprintf(path, sizeof(path), "%s/primary-%s", TEST_RESTORE_DIR, backups[0]->label);
+      result = pgmoneta_exists(path) ? 0 : 1;
+   }
+
+   for (int i = 0; i < number_of_backups; i++)
+   {
+      free(backups[i]);
+   }
+   free(backups);
+   free(backup_dir);
+
+   return result;
+}
+
+MCTF_TEST(test_pgmoneta_restore_xid_before_newest_backup)
+{
+   char* xid = NULL;
+   char position[MISC_LENGTH];
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "backup failed during setup - check server is online and backup configuration");
+   MCTF_ASSERT(pgmoneta_test_superuser_query("SELECT pg_current_xact_id();", &xid) == 0 && xid != NULL, cleanup, "failed to get a xid");
+   sleep(1);
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "second backup failed");
+
+   pgmoneta_snprintf(position, sizeof(position), "xid=%s", xid);
+   MCTF_ASSERT(restore_uses_first_backup(position) == 0, cleanup, "%s didn't use the backup before the target", position);
+
+cleanup:
+   free(xid);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_pgmoneta_restore_name_before_newest_backup)
+{
+   char* lsn = NULL;
+
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "backup failed during setup - check server is online and backup configuration");
+   MCTF_ASSERT(pgmoneta_test_superuser_query("SELECT pg_create_restore_point('mctf_target');", &lsn) == 0, cleanup, "failed to create a restore point");
+   sleep(1);
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "second backup failed");
+
+   MCTF_ASSERT(restore_uses_first_backup("name=mctf_target") == 0, cleanup, "name= didn't use the backup before the target");
+
+cleanup:
+   free(lsn);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
 MCTF_TEST_NEGATIVE(test_pgmoneta_restore_position_line_break)
 {
    pgmoneta_test_setup();

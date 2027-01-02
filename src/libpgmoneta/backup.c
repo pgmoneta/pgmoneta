@@ -1148,7 +1148,10 @@ resolve_backup_for_target(int server, uint64_t lsn, time_t time_val, unsigned in
          if (lsn > 0)
          {
             uint64_t start_lsn = pgmoneta_get_lsn(bck->start_lsn_hi32, bck->start_lsn_lo32);
-            if (start_lsn <= lsn)
+            uint64_t end_lsn = pgmoneta_get_lsn(bck->end_lsn_hi32, bck->end_lsn_lo32);
+
+            /* PostgreSQL can't stop before the backup is consistent, at its end */
+            if (start_lsn <= lsn && end_lsn <= lsn)
             {
                idx = i;
                break;

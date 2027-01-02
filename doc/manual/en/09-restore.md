@@ -32,7 +32,7 @@ layout of the backed-up PostgreSQL cluster.
 
 ## Automatic Backup Selection
 
-When specifying a recovery target (`lsn=X`, `time=X`, or `timeline=X`), pgmoneta can automatically
+When specifying a recovery target (`lsn=X`, `time=X`, `xid=X`, `name=X`, or `timeline=X`), pgmoneta can automatically
 select the appropriate backup that contains the target. Instead of specifying a backup timestamp,
 use `newest` and pgmoneta will find the latest backup that can be used for recovery to the specified target.
 
@@ -44,7 +44,21 @@ Restore to a specific LSN, with automatic backup selection:
 pgmoneta-cli restore primary newest lsn=0/16B0938 /tmp
 ```
 
-pgmoneta will select the latest valid backup whose start LSN is less than or equal to `0/16B0938`.
+pgmoneta will select the latest valid backup that ended at or before `0/16B0938`.
+
+### Target XID and restore point
+
+```
+pgmoneta-cli restore primary newest xid=812 /tmp
+pgmoneta-cli restore primary newest name=MyLabel /tmp
+```
+
+pgmoneta will look for the commit or abort record of the transaction, or for the restore point, in
+the WAL archive, and select the latest valid backup that ended before it. As in PostgreSQL, `xid=X`
+is the ID of a top level transaction, not of a subtransaction.
+
+The WAL is read from the newest backup backwards, so an old target takes longer to find. If the
+target isn't found, the newest backup is used and a warning is logged.
 
 ### Target Time
 

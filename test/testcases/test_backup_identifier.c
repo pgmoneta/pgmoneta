@@ -163,6 +163,46 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_backup_identifier_lsn_backup_end)
+{
+   struct art* nodes = NULL;
+   char label[MAX_PATH];
+   char identifier[MAX_PATH];
+   char* path = NULL;
+   FILE* f = NULL;
+
+   pgmoneta_art_create(&nodes);
+
+   create_mock_backup("20250101000000", "0/1000", 1, 1);
+   /* The second backup was running while the target was written */
+   create_mock_backup("20250101010000", "0/2000", 1, 1);
+
+   path = pgmoneta_get_server_backup_identifier(PRIMARY_SERVER, "20250101010000");
+   path = pgmoneta_append(path, "backup.info");
+   f = fopen(path, "a");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to open %s", path);
+   fprintf(f, "END_WALPOS=0/3000\nEND_TIMELINE=1\n");
+   fclose(f);
+
+   pgmoneta_snprintf(identifier, sizeof(identifier), "target-lsn:0/2500");
+   memset(label, 0, MAX_PATH);
+   MCTF_ASSERT_INT_EQ(pgmoneta_get_backup_identifier(PRIMARY_SERVER, identifier, nodes, label), 0, cleanup, "ret mismatch 1");
+   MCTF_ASSERT_STR_EQ(label, "20250101000000", cleanup, "a backup that ended after the target was chosen");
+
+   pgmoneta_snprintf(identifier, sizeof(identifier), "target-lsn:0/3000");
+   memset(label, 0, MAX_PATH);
+   MCTF_ASSERT_INT_EQ(pgmoneta_get_backup_identifier(PRIMARY_SERVER, identifier, nodes, label), 0, cleanup, "ret mismatch 2");
+   MCTF_ASSERT_STR_EQ(label, "20250101010000", cleanup, "label mismatch 2");
+
+cleanup:
+   free(path);
+   if (nodes != NULL)
+   {
+      pgmoneta_art_destroy(nodes);
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_backup_identifier_time)
 {
    struct art* nodes = NULL;
