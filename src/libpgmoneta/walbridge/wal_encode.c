@@ -42,7 +42,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-
 struct wal_encoder
 {
    uint64_t sysid;
@@ -352,6 +351,24 @@ wal_encoder_pad_segment_tail(struct wal_encoder* encoder)
    return 0;
 }
 
+static uint64_t
+wal_encoder_placed_bytes(struct wal_encoder* encoder, uint32_t total_len)
+{
+   uint64_t aligned_len = MAXALIGN(total_len);
+   uint64_t page_rem = encoder->xlog_blksz - encoder->page_fill;
+
+   if (aligned_len <= page_rem)
+   {
+      return aligned_len;
+   }
+
+   uint64_t rem = aligned_len - page_rem;
+   uint64_t usable_per_page = encoder->xlog_blksz - SIZE_OF_XLOG_SHORT_PHD;
+   uint64_t extra_pages = (rem + usable_per_page - 1) / usable_per_page;
+
+   return aligned_len + extra_pages * SIZE_OF_XLOG_SHORT_PHD;
+}
+
 static int
 wal_encoder_place(struct wal_encoder* encoder, const char* buf, uint32_t len)
 {
@@ -514,7 +531,8 @@ pgmoneta_wal_encoder_write_record(struct wal_encoder* encoder, struct decoded_xl
       rlsn = encoder->page_lsn + encoder->page_fill;
    }
 
-   if (rlsn + MAXALIGN(total_len) > (encoder->segno + 1) * (uint64_t)encoder->wal_seg_size - SIZE_OF_XLOG_RECORD)
+   if (rlsn + wal_encoder_placed_bytes(encoder, total_len) >
+       (encoder->segno + 1) * (uint64_t)encoder->wal_seg_size - SIZE_OF_XLOG_RECORD)
    {
       /* a record may never consume the tail of a segment: PostgreSQL always
        * ends a completed segment with an XLOG_SWITCH record, so reserve its
@@ -524,7 +542,8 @@ pgmoneta_wal_encoder_write_record(struct wal_encoder* encoder, struct decoded_xl
          goto error;
       }
       rlsn = encoder->page_lsn + encoder->page_fill;
-      if (rlsn + MAXALIGN(total_len) > (encoder->segno + 1) * (uint64_t)encoder->wal_seg_size - SIZE_OF_XLOG_RECORD)
+      if (rlsn + wal_encoder_placed_bytes(encoder, total_len) >
+          (encoder->segno + 1) * (uint64_t)encoder->wal_seg_size - SIZE_OF_XLOG_RECORD)
       {
          pgmoneta_log_error("wal_encode: record at %X/%X (%u bytes) is larger than a downstream segment",
                             LSN_FORMAT_ARGS(record->lsn), total_len);
