@@ -2249,7 +2249,12 @@ pgmoneta_append_file_chunk(const char* tmp_path, const void* data, size_t data_s
       goto error;
    }
    // close the file
-   fclose(f);
+   if (fclose(f) != 0)
+   {
+      f = NULL;
+      goto error;
+   }
+   f = NULL;
    free(parent_dir);
 
    return 0;
