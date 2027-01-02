@@ -241,6 +241,53 @@ error:
 }
 
 int
+pgmoneta_extraction_strip_backup_suffix(char* file_path, char** base_name)
+{
+   char* name = NULL;
+   const char* compression_suffixes[] = {".gz", ".lz4", ".zstd", ".bz2"};
+
+   if (base_name == NULL)
+   {
+      goto error;
+   }
+
+   *base_name = NULL;
+
+   if (file_path == NULL)
+   {
+      goto error;
+   }
+
+   name = pgmoneta_append(name, file_path);
+   if (name == NULL)
+   {
+      goto error;
+   }
+
+   /* Only what pgmoneta adds: a .tar or .tgz before it is part of the file's own name */
+   if (pgmoneta_ends_with(name, ".aes"))
+   {
+      name[strlen(name) - strlen(".aes")] = '\0';
+   }
+
+   for (size_t i = 0; i < sizeof(compression_suffixes) / sizeof(compression_suffixes[0]); i++)
+   {
+      if (pgmoneta_ends_with(name, (char*)compression_suffixes[i]))
+      {
+         name[strlen(name) - strlen(compression_suffixes[i])] = '\0';
+         break;
+      }
+   }
+
+   *base_name = name;
+   return 0;
+
+error:
+   free(name);
+   return 1;
+}
+
+int
 pgmoneta_extraction_get_suffix(int compression, int encryption, char** suffix)
 {
    const char* compression_suffix = NULL;

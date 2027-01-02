@@ -2059,7 +2059,7 @@ decompress_data_client(char* from)
       goto error;
    }
 
-   if (pgmoneta_extraction_strip_suffix(from, PGMONETA_FILE_TYPE_UNKNOWN, &to))
+   if (pgmoneta_extraction_strip_backup_suffix(from, &to))
    {
       pgmoneta_log_error("Decompress: Unknown file type");
       goto error;

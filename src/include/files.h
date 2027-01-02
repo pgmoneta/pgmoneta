@@ -85,6 +85,17 @@ int
 pgmoneta_extraction_strip_suffix(char* file_path, uint32_t type, char** base_name);
 
 /**
+ * Remove the encryption and compression suffixes pgmoneta adds to a backup file.
+ * For example, "foo.tar.gz.aes" becomes "foo.tar"; a .tar or .tgz is kept.
+ *
+ * @param file_path The source file path
+ * @param base_name Resulting path without the .aes and compression suffixes
+ * @return 0 upon success, otherwise 1
+ */
+int
+pgmoneta_extraction_strip_backup_suffix(char* file_path, char** base_name);
+
+/**
  * Build the compound suffix string for a given compression and encryption configuration.
  * For example, with ZSTD compression and AES encryption, produces ".zstd.aes".
  *

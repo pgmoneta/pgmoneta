@@ -489,7 +489,7 @@ process_directory_operation(int server, char* directory, int type, struct worker
             continue;
          }
 
-         if (pgmoneta_extraction_strip_suffix(full_path, PGMONETA_FILE_TYPE_UNKNOWN, &to))
+         if (pgmoneta_extraction_strip_backup_suffix(full_path, &to))
          {
             goto error;
          }
