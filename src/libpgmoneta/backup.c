@@ -1148,7 +1148,12 @@ resolve_backup_for_target(int server, uint64_t lsn, time_t time_val, unsigned in
          if (lsn > 0)
          {
             uint64_t start_lsn = pgmoneta_get_lsn(bck->start_lsn_hi32, bck->start_lsn_lo32);
-            if (start_lsn <= lsn)
+            uint64_t end_lsn = pgmoneta_get_lsn(bck->end_lsn_hi32, bck->end_lsn_lo32);
+            if (end_lsn == 0)
+            {
+               end_lsn = start_lsn;
+            }
+            if (end_lsn <= lsn)
             {
                idx = i;
                break;
@@ -1164,7 +1169,8 @@ resolve_backup_for_target(int server, uint64_t lsn, time_t time_val, unsigned in
             {
                tm_val.tm_isdst = -1;
                bck_time = mktime(&tm_val);
-               if (bck_time <= time_val)
+               // label + elapsed can be slightly earlier than actual completion
+               if ((double)bck_time + bck->basebackup_elapsed_time <= (double)time_val)
                {
                   idx = i;
                   break;
