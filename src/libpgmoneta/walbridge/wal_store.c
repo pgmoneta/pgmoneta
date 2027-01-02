@@ -45,7 +45,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-
 struct wal_store
 {
    char downstream_dir[MAX_PATH];
@@ -266,8 +265,12 @@ pgmoneta_wal_store_recompute_record_page_checksums(struct decoded_xlog_record* r
 static void
 wal_store_segment_filename(struct wal_store* store, char* buf, size_t bufsz)
 {
+   uint64_t segs_per_id = 0x100000000ULL / (uint64_t)store->wal_seg_size;
+
    pgmoneta_snprintf(buf, bufsz, "%08X%08X%08X",
-                     store->tli, (uint32_t)(store->segno >> 32), (uint32_t)(store->segno & 0xFFFFFFFF));
+                     store->tli,
+                     (uint32_t)(store->segno / segs_per_id),
+                     (uint32_t)(store->segno % segs_per_id));
 }
 
 static int
