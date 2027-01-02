@@ -58,4 +58,26 @@
 int
 pgmoneta_walbridge_parse_wal_segment_size(const char* value, int* size);
 
+#define WALBRIDGE_LSN_MAP          "walbridge.lsnmap"
+#define WALBRIDGE_LSN_MAP_FEEDBACK "walbridge.lsnmap.feedback"
+
+/**
+ * Get <base_dir>/<server>/walbridge/; it must stay outside the raw WAL
+ * directory, which the WAL client compresses and encrypts.
+ * @param srv The server index
+ * @return The directory with a trailing '/', which the caller must free
+ */
+char*
+pgmoneta_walbridge_get_state_dir(int srv);
+
+/**
+ * Move the LSN map and feedback watermark from the raw WAL directory to
+ * the state directory.
+ * @param wal_dir The raw WAL directory
+ * @param state_dir The walbridge state directory, which must exist
+ * @return 0 upon success, otherwise 1
+ */
+int
+pgmoneta_walbridge_migrate_state(char* wal_dir, char* state_dir);
+
 #endif

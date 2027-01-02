@@ -28,6 +28,8 @@
 
 /* pgmoneta */
 #include <pgmoneta.h>
+#include <aes.h>
+#include <compression.h>
 #include <configuration.h>
 #include <logging.h>
 #include <memory.h>
@@ -101,6 +103,95 @@ pgmoneta_walbridge_parse_wal_segment_size(const char* value, int* size)
    return 0;
 }
 
+char*
+pgmoneta_walbridge_get_state_dir(int srv)
+{
+   char* d = NULL;
+
+   d = pgmoneta_get_server(srv);
+   if (d == NULL)
+   {
+      return NULL;
+   }
+
+   d = pgmoneta_append(d, "walbridge/");
+
+   return d;
+}
+
+int
+pgmoneta_walbridge_migrate_state(char* wal_dir, char* state_dir)
+{
+   static char* names[] = {WALBRIDGE_LSN_MAP, WALBRIDGE_LSN_MAP_FEEDBACK};
+   char from[MAX_PATH];
+   char to[MAX_PATH];
+   DIR* dir = NULL;
+   struct dirent* entry = NULL;
+   bool failed = false;
+
+   if (wal_dir == NULL || state_dir == NULL)
+   {
+      return 1;
+   }
+
+   dir = opendir(wal_dir);
+   if (dir == NULL)
+   {
+      return 0;
+   }
+   while ((entry = readdir(dir)) != NULL)
+   {
+      if (pgmoneta_starts_with(entry->d_name, WALBRIDGE_LSN_MAP) &&
+          (pgmoneta_is_compressed(entry->d_name) || pgmoneta_is_encrypted(entry->d_name)))
+      {
+         pgmoneta_log_error("walbridge: %s%s was compressed or encrypted by the WAL client; "
+                            "restore it in place with pgmoneta-cli decrypt/decompress before starting walbridge",
+                            wal_dir, entry->d_name);
+         failed = true;
+      }
+   }
+   closedir(dir);
+   if (failed)
+   {
+      return 1;
+   }
+
+   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+   {
+      pgmoneta_snprintf(from, sizeof(from), "%s%s%s", wal_dir,
+                        pgmoneta_ends_with(wal_dir, "/") ? "" : "/", names[i]);
+      pgmoneta_snprintf(to, sizeof(to), "%s%s%s", state_dir,
+                        pgmoneta_ends_with(state_dir, "/") ? "" : "/", names[i]);
+
+      if (!pgmoneta_exists(from))
+      {
+         continue;
+      }
+      if (pgmoneta_exists(to))
+      {
+         pgmoneta_log_error("walbridge: both %s and %s exist; remove the stale one", from, to);
+         return 1;
+      }
+      if (rename(from, to) != 0)
+      {
+         pgmoneta_log_error("walbridge: could not move %s to %s: %m", from, to);
+         return 1;
+      }
+      if (pgmoneta_fsync_directory(to) || pgmoneta_fsync_directory(from))
+      {
+         return 1;
+      }
+      pgmoneta_log_info("walbridge: moved %s to %s", from, to);
+   }
+
+   /* a feedback temporary file never outlives the process that wrote it */
+   pgmoneta_snprintf(from, sizeof(from), "%s%s%s.tmp", wal_dir,
+                     pgmoneta_ends_with(wal_dir, "/") ? "" : "/", WALBRIDGE_LSN_MAP_FEEDBACK);
+   unlink(from);
+
+   return 0;
+}
+
 static int
 walbridge_read_configuration(char* configuration_path, char* users_path);
 
@@ -141,6 +232,7 @@ static int
 walbridge_fetch_server_info(int srv)
 {
    int wal_size = 0;
+   int version_num = 0;
    struct main_configuration* config = (struct main_configuration*)shmem;
    SSL* ssl = NULL;
    int socket = -1;
@@ -174,6 +266,21 @@ walbridge_fetch_server_info(int srv)
                         config->common.servers[srv].name);
       return 1;
    }
+
+   /* the WAL client starts from the slot only for PostgreSQL 15+ (READ_REPLICATION_SLOT) */
+   if (walbridge_run_show("server_version_num", value, sizeof(value), ssl, socket) ||
+       (version_num = pgmoneta_atoi(value)) < 100000)
+   {
+      pgmoneta_log_error("walbridge: unable to discover primary server version");
+      pgmoneta_close_ssl(ssl);
+      pgmoneta_disconnect(socket);
+      return 1;
+   }
+   config->common.servers[srv].version = version_num / 10000;
+   config->common.servers[srv].minor_version = version_num % 10000;
+   pgmoneta_log_info("walbridge: primary server version %d.%d",
+                     config->common.servers[srv].version,
+                     config->common.servers[srv].minor_version);
 
    config->common.servers[srv].checksums = true;
    if (walbridge_run_show("data_checksums", value, sizeof(value), ssl, socket))
@@ -233,6 +340,7 @@ pgmoneta_walbridge_start(char* configuration_path, char* users_path, char** argv
    int srv = 0;
    char* lsn_path = NULL;
    char* wal_dir = NULL;
+   char* state_dir = NULL;
    char downstream_dir[MAX_PATH];
    pid_t receiver_pid = -1;
 
@@ -251,7 +359,6 @@ pgmoneta_walbridge_start(char* configuration_path, char* users_path, char** argv
       goto error;
    }
 
-   /* Persist the LSN map alongside the raw WAL archive. */
    wal_dir = pgmoneta_get_server_wal(srv);
    if (wal_dir == NULL)
    {
@@ -260,12 +367,20 @@ pgmoneta_walbridge_start(char* configuration_path, char* users_path, char** argv
    }
    pgmoneta_snprintf(downstream_dir, sizeof(downstream_dir), "%s/walbridge", wal_dir);
 
-   lsn_path = pgmoneta_append(lsn_path, wal_dir);
-   if (!pgmoneta_ends_with(lsn_path, "/"))
+   state_dir = pgmoneta_walbridge_get_state_dir(srv);
+   if (state_dir == NULL || pgmoneta_mkdir(state_dir))
    {
-      lsn_path = pgmoneta_append_char(lsn_path, '/');
+      pgmoneta_log_error("walbridge: could not create state directory %s",
+                         state_dir != NULL ? state_dir : "");
+      goto error;
    }
-   lsn_path = pgmoneta_append(lsn_path, "walbridge.lsnmap");
+   if (pgmoneta_walbridge_migrate_state(wal_dir, state_dir))
+   {
+      goto error;
+   }
+
+   lsn_path = pgmoneta_append(lsn_path, state_dir);
+   lsn_path = pgmoneta_append(lsn_path, WALBRIDGE_LSN_MAP);
 
    receiver_pid = fork();
    if (receiver_pid == -1)
@@ -286,6 +401,7 @@ pgmoneta_walbridge_start(char* configuration_path, char* users_path, char** argv
    waitpid(receiver_pid, NULL, 0);
 
    free(wal_dir);
+   free(state_dir);
    free(lsn_path);
    pgmoneta_log_info("walbridge: exiting PoC starter");
    pgmoneta_stop_logging();
@@ -293,6 +409,7 @@ pgmoneta_walbridge_start(char* configuration_path, char* users_path, char** argv
 
 error:
    free(wal_dir);
+   free(state_dir);
    free(lsn_path);
    pgmoneta_stop_logging();
    return 1;
