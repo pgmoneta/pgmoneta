@@ -41,6 +41,7 @@
 /* system */
 #include <assert.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <libgen.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -381,6 +382,24 @@ error:
    return 1;
 }
 
+/* Copy a value read from backup.info into a fixed size field, clamped to the
+ * field so an oversized value cannot write past it. dst is already zeroed. */
+static void
+copy_info_value(char* key, char* dst, size_t size, char* value)
+{
+   size_t n = strlen(value);
+
+   if (n >= size)
+   {
+      pgmoneta_log_warn("backup.info: %s is longer than %zu characters and was cut", key, size - 1);
+      n = size - 1;
+   }
+
+   memcpy(dst, value, n);
+}
+
+#define COPY_INFO_VALUE(field) copy_info_value(&key[0], (field), sizeof(field), &value[0])
+
 int
 pgmoneta_load_info_file(char* path, struct backup** backup)
 {
@@ -422,27 +441,24 @@ pgmoneta_load_info_file(char* path, struct backup** backup)
       memset(&key[0], 0, sizeof(key));
       memset(&value[0], 0, sizeof(value));
 
-      ptr = strtok(&buffer[0], "=");
+      /* The value is everything after the first '=', so it may contain '=' */
+      ptr = strchr(&buffer[0], '=');
 
       if (ptr == NULL)
       {
          goto error;
       }
 
-      memcpy(&key[0], ptr, strlen(ptr));
+      *ptr = '\0';
+      ptr++;
+      ptr[strcspn(ptr, "\n")] = '\0';
 
-      ptr = strtok(NULL, "=");
-
-      if (ptr == NULL)
-      {
-         goto error;
-      }
-
-      memcpy(&value[0], ptr, strlen(ptr) - 1);
+      memcpy(&key[0], &buffer[0], strlen(&buffer[0]));
+      memcpy(&value[0], ptr, strlen(ptr));
 
       if (pgmoneta_compare_string(INFO_PGMONETA_VERSION, &key[0]))
       {
-         memcpy(&bck->version[0], &value[0], strlen(&value[0]));
+         COPY_INFO_VALUE(bck->version);
       }
       else if (pgmoneta_compare_string(INFO_STATUS, &key[0]))
       {
@@ -457,11 +473,11 @@ pgmoneta_load_info_file(char* path, struct backup** backup)
       }
       else if (pgmoneta_compare_string(INFO_LABEL, &key[0]))
       {
-         memcpy(&bck->label[0], &value[0], strlen(&value[0]));
+         COPY_INFO_VALUE(bck->label);
       }
       else if (pgmoneta_compare_string(INFO_WAL, &key[0]))
       {
-         memcpy(&bck->wal[0], &value[0], strlen(&value[0]));
+         COPY_INFO_VALUE(bck->wal);
       }
       else if (pgmoneta_compare_string(INFO_BACKUP, &key[0]))
       {
@@ -546,20 +562,30 @@ pgmoneta_load_info_file(char* path, struct backup** backup)
       else if (pgmoneta_compare_string(INFO_TABLESPACES, &key[0]))
       {
          bck->number_of_tablespaces = strtoul(&value[0], &ptr, 10);
+         if (bck->number_of_tablespaces > MAX_NUMBER_OF_TABLESPACES)
+         {
+            pgmoneta_log_warn("backup.info: %" PRIu64 " tablespaces, only the first %d are read",
+                              bck->number_of_tablespaces, MAX_NUMBER_OF_TABLESPACES);
+            bck->number_of_tablespaces = MAX_NUMBER_OF_TABLESPACES;
+         }
+      }
+      else if (pgmoneta_starts_with(&key[0], "TABLESPACE") && tbl_idx >= MAX_NUMBER_OF_TABLESPACES)
+      {
+         /* More tablespace entries than there is room for: ignore the rest */
       }
       else if (pgmoneta_starts_with(&key[0], "TABLESPACE_OID"))
       {
-         memcpy(&bck->tablespaces_oids[tbl_idx], &value[0], strlen(&value[0]));
+         COPY_INFO_VALUE(bck->tablespaces_oids[tbl_idx]);
       }
       else if (pgmoneta_starts_with(&key[0], "TABLESPACE_PATH"))
       {
-         memcpy(&bck->tablespaces_paths[tbl_idx], &value[0], strlen(&value[0]));
+         COPY_INFO_VALUE(bck->tablespaces_paths[tbl_idx]);
          /* This one is last */
          tbl_idx++;
       }
       else if (pgmoneta_starts_with(&key[0], "TABLESPACE"))
       {
-         memcpy(&bck->tablespaces[tbl_idx], &value[0], strlen(&value[0]));
+         COPY_INFO_VALUE(bck->tablespaces[tbl_idx]);
       }
       else if (pgmoneta_starts_with(&key[0], INFO_START_WALPOS))
       {
@@ -583,11 +609,11 @@ pgmoneta_load_info_file(char* path, struct backup** backup)
       }
       else if (pgmoneta_starts_with(&key[0], INFO_COMMENTS))
       {
-         memcpy(&bck->comments[0], &value[0], strlen(&value[0]));
+         COPY_INFO_VALUE(bck->comments);
       }
       else if (pgmoneta_starts_with(&key[0], INFO_EXTRA))
       {
-         memcpy(&bck->comments[0], &value[0], strlen(&value[0]));
+         COPY_INFO_VALUE(bck->extra);
       }
       else if (pgmoneta_starts_with(&key[0], INFO_COMPRESSION))
       {
@@ -603,7 +629,7 @@ pgmoneta_load_info_file(char* path, struct backup** backup)
       }
       else if (pgmoneta_starts_with(&key[0], INFO_PARENT))
       {
-         memcpy(&bck->parent_label[0], &value[0], strlen(&value[0]));
+         COPY_INFO_VALUE(bck->parent_label);
       }
    }
 
