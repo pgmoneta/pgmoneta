@@ -1026,7 +1026,7 @@ pgmoneta_get_timeline_history(int srv, uint32_t tli, struct timeline_history** h
    struct timeline_history* h = NULL;
    struct timeline_history* curh = NULL;
    struct timeline_history* nexth = NULL;
-   char filename[MISC_LENGTH];
+   char* filename = NULL;
    char* path = NULL;
    char buffer[MAX_PATH];
    int numfields = 0;
@@ -1037,7 +1037,7 @@ pgmoneta_get_timeline_history(int srv, uint32_t tli, struct timeline_history** h
       return 0;
    }
 
-   pgmoneta_snprintf(filename, sizeof(filename), "%08X.history", tli);
+   filename = pgmoneta_wal_history_file_name(tli);
    path = pgmoneta_get_server_wal(srv);
    path = pgmoneta_append(path, filename);
    file = fopen(path, "r");
@@ -1089,6 +1089,7 @@ pgmoneta_get_timeline_history(int srv, uint32_t tli, struct timeline_history** h
 
    *history = h;
 
+   free(filename);
    free(path);
    if (file != NULL)
    {
@@ -1097,6 +1098,7 @@ pgmoneta_get_timeline_history(int srv, uint32_t tli, struct timeline_history** h
    return 0;
 
 error:
+   free(filename);
    free(path);
    if (file != NULL)
    {
@@ -1162,7 +1164,7 @@ wal_fetch_history(int srv, char* basedir, int timeline, SSL* ssl, int socket)
    char* history_content = NULL;
    bool history_flushed = true;
    char path[MAX_PATH];
-   char hist_name[MISC_LENGTH];
+   char* hist_name = NULL;
 
    if (basedir == NULL || strlen(basedir) == 0 || !pgmoneta_exists(basedir))
    {
@@ -1170,15 +1172,18 @@ wal_fetch_history(int srv, char* basedir, int timeline, SSL* ssl, int socket)
       goto error;
    }
 
+   hist_name = pgmoneta_wal_history_file_name(timeline);
+
    memset(path, 0, sizeof(path));
    if (pgmoneta_ends_with(basedir, "/"))
    {
-      pgmoneta_snprintf(path, sizeof(path), "%s%08x.history", basedir, timeline);
+      pgmoneta_snprintf(path, sizeof(path), "%s%s", basedir, hist_name);
    }
 
    // do nothing if the corresponding .history already exists, or current timeline is 1
    if (timeline == 1 || pgmoneta_exists(path))
    {
+      free(hist_name);
       return 0;
    }
 
@@ -1210,17 +1215,18 @@ wal_fetch_history(int srv, char* basedir, int timeline, SSL* ssl, int socket)
    }
    history_flushed = true;
 
-   pgmoneta_snprintf(hist_name, sizeof(hist_name), "%08x.history", timeline);
    if (pgmoneta_storage_remote_wal_ship(srv, basedir, hist_name, false))
    {
       pgmoneta_log_warn("WAL: Could not ship history file %s to remote storage engine", hist_name);
    }
 
+   free(hist_name);
    pgmoneta_free_message(timeline_history_msg);
    pgmoneta_free_query_response(timeline_history_response);
    return 0;
 
 error:
+   free(hist_name);
    pgmoneta_free_message(timeline_history_msg);
    pgmoneta_free_query_response(timeline_history_response);
    if (history_file != NULL)

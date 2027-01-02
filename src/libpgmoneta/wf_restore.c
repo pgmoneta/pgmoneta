@@ -40,6 +40,7 @@
 
 /* system */
 #include <assert.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1201,6 +1202,12 @@ copy_history_files(char* from, char* to)
          tf = pgmoneta_append(tf, "/");
       }
       tf = pgmoneta_append(tf, name);
+
+      /* Older versions saved the name in lower case, PostgreSQL needs upper case */
+      for (char* c = tf + strlen(tf) - strlen(name); *c != '\0' && *c != '.'; c++)
+      {
+         *c = (char)toupper((unsigned char)*c);
+      }
 
       if (pgmoneta_copy_file(ff, tf, NULL))
       {
