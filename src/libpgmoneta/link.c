@@ -376,6 +376,8 @@ relink_file(struct worker_input* wi)
 {
    char* link = NULL;
    char* tmp = NULL;
+   struct stat from_stat;
+   struct stat to_stat;
 
 #ifdef DEBUG
    if (!pgmoneta_exists(wi->from))
@@ -388,6 +390,14 @@ relink_file(struct worker_input* wi)
       pgmoneta_log_trace("FILETRACKER | Unk  | %s |", wi->to);
    }
 #endif
+
+   /* the newer backup skips a backup that isn't valid, so its link can be to the file of an older one */
+   if (pgmoneta_is_symlink(wi->to) &&
+       !stat(wi->from, &from_stat) && !stat(wi->to, &to_stat) &&
+       (from_stat.st_dev != to_stat.st_dev || from_stat.st_ino != to_stat.st_ino))
+   {
+      return 0;
+   }
 
    if (pgmoneta_is_symlink(wi->to))
    {
