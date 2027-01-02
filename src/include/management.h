@@ -96,6 +96,7 @@ extern "C" {
 #define MANAGEMENT_MODE               24
 #define MANAGEMENT_PROGRESS           25
 #define MANAGEMENT_JOB                26
+#define MANAGEMENT_WALINFO            27
 
 #define MANAGEMENT_MASTER_KEY         100
 #define MANAGEMENT_ADD_USER           101
@@ -435,6 +436,11 @@ extern "C" {
 #define MANAGEMENT_ERROR_PROGRESS_NOFORK                    3001
 #define MANAGEMENT_ERROR_PROGRESS_NETWORK                   3002
 #define MANAGEMENT_ERROR_PROGRESS_ERROR                     3003
+
+#define MANAGEMENT_ERROR_WALINFO_NOSERVER                   4000
+#define MANAGEMENT_ERROR_WALINFO_NOFORK                     4001
+#define MANAGEMENT_ERROR_WALINFO_READ                       4002
+#define MANAGEMENT_ERROR_WALINFO_NETWORK                    4003
 
 #define MANAGEMENT_ERROR_RESTORE_S3_NOSERVER                3100
 #define MANAGEMENT_ERROR_RESTORE_S3_NOFORK                  3101

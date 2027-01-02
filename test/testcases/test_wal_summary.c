@@ -33,7 +33,9 @@
 #include <brt.h>
 #include <configuration.h>
 #include <deque.h>
+#include <json.h>
 #include <logging.h>
+#include <management.h>
 #include <network.h>
 #include <security.h>
 #include <server.h>
@@ -45,6 +47,8 @@
 #include <value.h>
 #include <wal.h>
 #include <walfile.h>
+#include <walbridge/wal_store.h>
+#include <walfile/pg_control.h>
 #include <walfile/rm_database.h>
 #include <walfile/rmgr.h>
 #include <walfile/wal_reader.h>
@@ -255,6 +259,300 @@ cleanup:
       free(wal_dir);
       wal_dir = NULL;
    }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_management_walinfo_recent_records)
+{
+   SSL* replication_ssl = NULL;
+   SSL* user_ssl = NULL;
+   int replication_socket = -1;
+   int user_socket = -1;
+   int replication_user = -1;
+   struct main_configuration* config = NULL;
+   struct query_response* query = NULL;
+   struct json* reply = NULL;
+   struct json* response = NULL;
+   struct json* records = NULL;
+   struct json_iterator* iter = NULL;
+   uint64_t marker[2] = {0};
+   bool seen_newest = false;
+   bool seen_older = false;
+   bool ordered = true;
+   uint64_t previous_lsn = UINT64_MAX;
+   char* inserts[] = {
+      "INSERT INTO mcp_walinfo_test SELECT generate_series(1, 4000);",
+      "INSERT INTO mcp_walinfo_test VALUES (4002);"};
+
+   pgmoneta_test_setup();
+   MCTF_ASSERT(pgmoneta_tsclient_walinfo("invalid_server", MANAGEMENT_ERROR_WALINFO_NOSERVER, NULL) == 0,
+               cleanup, "walinfo should reject an unknown server");
+   config = (struct main_configuration*)shmem;
+   for (int i = 0; i < config->common.number_of_users; i++)
+   {
+      if (!strcmp(config->common.servers[PRIMARY_SERVER].username, config->common.users[i].username))
+      {
+         replication_user = i;
+         break;
+      }
+   }
+   MCTF_ASSERT(replication_user >= 0, cleanup, "replication user is missing");
+   MCTF_ASSERT(pgmoneta_server_authenticate(PRIMARY_SERVER, "postgres", config->common.users[replication_user].username,
+                                            config->common.users[replication_user].password, false,
+                                            &replication_ssl, &replication_socket) == 0,
+               cleanup, "replication user authentication failed");
+   MCTF_ASSERT(pgmoneta_test_connect_user(&user_ssl, &user_socket) == 0, cleanup, "test user authentication failed");
+   MCTF_ASSERT(pgmoneta_test_execute_query(PRIMARY_SERVER, user_ssl, user_socket,
+                                           "CREATE TABLE IF NOT EXISTS mcp_walinfo_test (id int);", &query) == 0,
+               cleanup, "could not create the WAL fixture table");
+   pgmoneta_test_cleanup_query_response(&query);
+   MCTF_ASSERT(pgmoneta_test_execute_query(PRIMARY_SERVER, replication_ssl, replication_socket,
+                                           "SELECT pg_switch_wal();", &query) == 0,
+               cleanup, "could not start a fresh WAL segment");
+   pgmoneta_test_cleanup_query_response(&query);
+
+   for (int i = 0; i < 2; i++)
+   {
+      MCTF_ASSERT(pgmoneta_test_execute_query(PRIMARY_SERVER, user_ssl, user_socket, inserts[i], &query) == 0,
+                  cleanup, "could not generate WAL records");
+      pgmoneta_test_cleanup_query_response(&query);
+      MCTF_ASSERT(pgmoneta_test_execute_query(PRIMARY_SERVER, user_ssl, user_socket,
+                                              "INSERT INTO mcp_walinfo_test VALUES (0) RETURNING pg_current_xact_id();",
+                                              &query) == 0,
+                  cleanup, "could not write the transaction marker");
+      char* xid = pgmoneta_query_response_get_data(query, 0);
+      MCTF_ASSERT_PTR_NONNULL(xid, cleanup, "missing transaction marker");
+      marker[i] = strtoull(xid, NULL, 10) & UINT32_MAX;
+      pgmoneta_test_cleanup_query_response(&query);
+      MCTF_ASSERT(pgmoneta_test_execute_query(PRIMARY_SERVER, replication_ssl, replication_socket,
+                                              "SELECT pg_switch_wal();", &query) == 0,
+                  cleanup, "could not finish the WAL segment");
+      pgmoneta_test_cleanup_query_response(&query);
+   }
+
+   for (int attempt = 0; attempt < 60 && !seen_newest; attempt++)
+   {
+      MCTF_ASSERT(pgmoneta_tsclient_walinfo("primary", 0, &reply) == 0, cleanup, "walinfo request failed");
+      response = (struct json*)pgmoneta_json_get(reply, MANAGEMENT_CATEGORY_RESPONSE);
+      records = (struct json*)pgmoneta_json_get(response, "WAL");
+      MCTF_ASSERT(pgmoneta_json_iterator_create(records, &iter) == 0, cleanup, "missing WAL record array");
+      seen_older = false;
+      ordered = true;
+      previous_lsn = UINT64_MAX;
+      while (pgmoneta_json_iterator_next(iter))
+      {
+         struct json* entry = (struct json*)pgmoneta_json_get((struct json*)iter->value->data, "Record");
+         uint64_t lsn = pgmoneta_json_get(entry, "EndLSN");
+         uint64_t xid = pgmoneta_json_get(entry, "Xid");
+         if (lsn != 0)
+         {
+            ordered = ordered && lsn < previous_lsn;
+            previous_lsn = lsn;
+         }
+         seen_newest = seen_newest || xid == marker[1];
+         seen_older = seen_older || xid == marker[0];
+      }
+      pgmoneta_json_iterator_destroy(iter);
+      iter = NULL;
+      if (!seen_newest)
+      {
+         pgmoneta_json_destroy(reply);
+         reply = NULL;
+         SLEEP(500000000L);
+      }
+   }
+   MCTF_ASSERT(seen_newest, cleanup, "walinfo did not see the latest archived transaction");
+   MCTF_ASSERT(seen_older, cleanup, "the newest record in the older segment was dropped");
+   MCTF_ASSERT(ordered, cleanup, "WAL records should be ordered newest first");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_array_length(records), 2000, cleanup, "unexpected WAL record count");
+   MCTF_ASSERT(pgmoneta_json_get(response, "Truncated"), cleanup, "a limited WAL response should be marked truncated");
+
+cleanup:
+   pgmoneta_json_iterator_destroy(iter);
+   pgmoneta_json_destroy(reply);
+   pgmoneta_test_cleanup_query_response(&query);
+   cleanup_connections(&replication_ssl, &replication_socket, &user_ssl, &user_socket);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_management_walinfo_cross_segment_record)
+{
+   char temporary[MAX_PATH];
+   char* base_dir = NULL;
+   struct main_configuration* config = NULL;
+   char* wal_dir = NULL;
+   char path[MAX_PATH];
+   char* seg1 = NULL;
+   char* seg2 = NULL;
+   char* split_logical = NULL;
+   FILE* f = NULL;
+   struct json* records = NULL;
+   struct json_iterator* iter = NULL;
+   bool truncated = true;
+   const uint32_t seg_size = 8192;
+   const uint32_t blcksz = 8192;
+   const uint32_t split_offset = seg_size - 64;
+   const uint32_t filler_tot_len = split_offset - SIZE_OF_XLOG_LONG_PHD;
+   const uint32_t filler_body_len = filler_tot_len - SIZE_OF_XLOG_RECORD;
+   const uint32_t filler_payload_len = filler_body_len - 5;
+   const uint32_t split_body_len = 128;
+   const uint32_t split_tot_len = SIZE_OF_XLOG_RECORD + split_body_len;
+   const uint32_t head_body_len = seg_size - (split_offset + SIZE_OF_XLOG_RECORD);
+   const uint32_t tail_body_len = split_body_len - head_body_len;
+   const uint32_t rec3_offset = MAXALIGN(SIZE_OF_XLOG_LONG_PHD + tail_body_len);
+   const uint32_t rec3_body_len = 16;
+   const uint32_t rec3_tot_len = SIZE_OF_XLOG_RECORD + rec3_body_len;
+   uint64_t expected_xids[3] = {888, 777, 555};
+   int index = 0;
+
+   pgmoneta_test_setup();
+   pgmoneta_test_config_save();
+
+   config = (struct main_configuration*)shmem;
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration is null");
+
+   pgmoneta_snprintf(temporary, sizeof(temporary), "%s/walinfo-cross-seg-XXXXXX", pgmoneta_get_tmpdir());
+   base_dir = mkdtemp(temporary);
+   MCTF_ASSERT_PTR_NONNULL(base_dir, cleanup, "failed to create a temporary WAL archive");
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", base_dir);
+   config->compression_type = COMPRESSION_NONE;
+   config->common.encryption = ENCRYPTION_NONE;
+   if (config->common.number_of_servers < 1)
+   {
+      config->common.number_of_servers = 1;
+   }
+   pgmoneta_snprintf(config->common.servers[0].name, sizeof(config->common.servers[0].name), "primary");
+   config->common.servers[0].wal_size = seg_size;
+   config->common.servers[0].version = 17;
+
+   wal_dir = pgmoneta_get_server_wal(0);
+   MCTF_ASSERT_PTR_NONNULL(wal_dir, cleanup, "wal directory path is null");
+   MCTF_ASSERT(pgmoneta_mkdir(wal_dir) == 0, cleanup, "failed to create test wal directory");
+
+   seg1 = calloc(1, seg_size);
+   seg2 = calloc(1, seg_size);
+   split_logical = calloc(1, split_tot_len);
+   MCTF_ASSERT_PTR_NONNULL(seg1, cleanup, "failed to allocate segment 1");
+   MCTF_ASSERT_PTR_NONNULL(seg2, cleanup, "failed to allocate segment 2");
+   MCTF_ASSERT_PTR_NONNULL(split_logical, cleanup, "failed to allocate split record buffer");
+
+   /* Segment 1 header + filler record + head of cross-segment record */
+   struct xlog_long_page_header_data* hdr1 = (struct xlog_long_page_header_data*)seg1;
+   hdr1->std.xlp_magic = WAL_MAGIC_V17;
+   hdr1->std.xlp_info = XLP_LONG_HEADER;
+   hdr1->std.xlp_tli = 1;
+   hdr1->std.xlp_pageaddr = seg_size;
+   hdr1->std.xlp_rem_len = 0;
+   hdr1->xlp_sysid = 1;
+   hdr1->xlp_seg_size = seg_size;
+   hdr1->xlp_xlog_blcksz = blcksz;
+
+   struct xlog_record* rec1 = (struct xlog_record*)(seg1 + SIZE_OF_XLOG_LONG_PHD);
+   rec1->xl_tot_len = filler_tot_len;
+   rec1->xl_xid = 555;
+   rec1->xl_rmid = RM_XLOG_ID;
+   rec1->xl_info = XLOG_NOOP;
+   seg1[SIZE_OF_XLOG_LONG_PHD + SIZE_OF_XLOG_RECORD] = (char)XLR_BLOCK_ID_DATA_LONG;
+   memcpy(seg1 + SIZE_OF_XLOG_LONG_PHD + SIZE_OF_XLOG_RECORD + 1, &filler_payload_len, sizeof(uint32_t));
+   rec1->xl_crc = pgmoneta_wal_store_compute_crc(seg1 + SIZE_OF_XLOG_LONG_PHD, filler_tot_len);
+
+   struct xlog_record* rec2 = (struct xlog_record*)split_logical;
+   rec2->xl_tot_len = split_tot_len;
+   rec2->xl_xid = 777;
+   rec2->xl_prev = seg_size + SIZE_OF_XLOG_LONG_PHD;
+   rec2->xl_rmid = RM_XLOG_ID;
+   rec2->xl_info = XLOG_NOOP;
+   split_logical[SIZE_OF_XLOG_RECORD] = (char)XLR_BLOCK_ID_DATA_SHORT;
+   split_logical[SIZE_OF_XLOG_RECORD + 1] = (char)(split_body_len - 2);
+   rec2->xl_crc = pgmoneta_wal_store_compute_crc(split_logical, split_tot_len);
+   memcpy(seg1 + split_offset, split_logical, SIZE_OF_XLOG_RECORD + head_body_len);
+
+   /* Segment 2 header + continuation of cross-segment record + trailing record */
+   struct xlog_long_page_header_data* hdr2 = (struct xlog_long_page_header_data*)seg2;
+   hdr2->std.xlp_magic = WAL_MAGIC_V17;
+   hdr2->std.xlp_info = XLP_LONG_HEADER | XLP_FIRST_IS_CONTRECORD;
+   hdr2->std.xlp_tli = 1;
+   hdr2->std.xlp_pageaddr = 2 * seg_size;
+   hdr2->std.xlp_rem_len = tail_body_len;
+   hdr2->xlp_sysid = 1;
+   hdr2->xlp_seg_size = seg_size;
+   hdr2->xlp_xlog_blcksz = blcksz;
+
+   memcpy(seg2 + SIZE_OF_XLOG_LONG_PHD, split_logical + SIZE_OF_XLOG_RECORD + head_body_len, tail_body_len);
+
+   struct xlog_record* rec3 = (struct xlog_record*)(seg2 + rec3_offset);
+   rec3->xl_tot_len = rec3_tot_len;
+   rec3->xl_xid = 888;
+   rec3->xl_prev = seg_size + split_offset;
+   rec3->xl_rmid = RM_XLOG_ID;
+   rec3->xl_info = XLOG_NOOP;
+   seg2[rec3_offset + SIZE_OF_XLOG_RECORD] = (char)XLR_BLOCK_ID_DATA_SHORT;
+   seg2[rec3_offset + SIZE_OF_XLOG_RECORD + 1] = (char)(rec3_body_len - 2);
+   rec3->xl_crc = pgmoneta_wal_store_compute_crc(seg2 + rec3_offset, rec3_tot_len);
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/000000010000000000000001", wal_dir);
+   f = fopen(path, "wb");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to open segment 1");
+   MCTF_ASSERT(fwrite(seg1, seg_size, 1, f) == 1, cleanup, "failed to write segment 1");
+   fclose(f);
+   f = NULL;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/000000010000000000000002", wal_dir);
+   f = fopen(path, "wb");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to open segment 2");
+   MCTF_ASSERT(fwrite(seg2, seg_size, 1, f) == 1, cleanup, "failed to write segment 2");
+   fclose(f);
+   f = NULL;
+
+   /* The archive worker can create the destination before removing the source. */
+   pgmoneta_snprintf(path, sizeof(path), "%s/000000010000000000000002.zstd", wal_dir);
+   f = fopen(path, "wb");
+   MCTF_ASSERT_PTR_NONNULL(f, cleanup, "failed to create the unfinished compressed segment");
+   fclose(f);
+   f = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_walinfo_scan(0, &records, &truncated), 0,
+                      cleanup, "pgmoneta_walinfo_scan failed on cross-segment WAL");
+   MCTF_ASSERT(!truncated, cleanup, "small two-segment scan should not be marked truncated");
+   MCTF_ASSERT_PTR_NONNULL(records, cleanup, "records array should not be null");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_array_length(records), 3, cleanup, "expected 3 reassembled WAL records");
+   MCTF_ASSERT_PTR_NULL(partial_record, cleanup, "partial_record should be cleaned up after scan");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_iterator_create(records, &iter), 0, cleanup, "failed to create records iterator");
+   while (pgmoneta_json_iterator_next(iter))
+   {
+      struct json* entry = (struct json*)pgmoneta_json_get((struct json*)iter->value->data, "Record");
+      MCTF_ASSERT_PTR_NONNULL(entry, cleanup, "missing Record object");
+      MCTF_ASSERT(!pgmoneta_json_get(entry, "Partial"), cleanup, "cross-segment record should be reassembled, not partial");
+      MCTF_ASSERT(index < 3, cleanup, "unexpected extra WAL record");
+      MCTF_ASSERT_INT_EQ(pgmoneta_json_get(entry, "Xid"), expected_xids[index], cleanup, "unexpected record order or XID");
+      if (index == 1)
+      {
+         MCTF_ASSERT_INT_EQ(pgmoneta_json_get(entry, "EndLSN"), (uint64_t)(seg_size + split_offset),
+                            cleanup, "reassembled cross-segment record should keep its LSN");
+      }
+      index++;
+   }
+   MCTF_ASSERT_INT_EQ(index, 3, cleanup, "expected to iterate over 3 records");
+
+cleanup:
+   if (f != NULL)
+   {
+      fclose(f);
+   }
+   pgmoneta_json_iterator_destroy(iter);
+   pgmoneta_json_destroy(records);
+   free(seg1);
+   free(seg2);
+   free(split_logical);
+   free(wal_dir);
+   if (base_dir != NULL)
+   {
+      pgmoneta_delete_directory(base_dir);
+   }
+   pgmoneta_test_config_restore();
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }

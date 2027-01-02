@@ -1148,6 +1148,47 @@ error:
    return 1;
 }
 
+int
+pgmoneta_tsclient_walinfo(char* server, int expected_error, struct json** response)
+{
+   int result = 1;
+   int socket = get_connection();
+   struct json* payload = NULL;
+   struct json* request = NULL;
+   struct json* reply = NULL;
+   struct json* outcome = NULL;
+
+   if (!pgmoneta_socket_isvalid(socket) ||
+       pgmoneta_management_create_header(MANAGEMENT_WALINFO, MANAGEMENT_COMPRESSION_NONE, MANAGEMENT_ENCRYPTION_NONE,
+                                         MANAGEMENT_OUTPUT_FORMAT_JSON, false, &payload) ||
+       pgmoneta_management_create_request(payload, &request) ||
+       pgmoneta_json_put(request, MANAGEMENT_ARGUMENT_SERVER, (uintptr_t)server, ValueString) ||
+       pgmoneta_management_write_json(NULL, socket, MANAGEMENT_COMPRESSION_NONE, MANAGEMENT_ENCRYPTION_NONE, payload) ||
+       pgmoneta_management_read_json(NULL, socket, NULL, NULL, &reply))
+   {
+      goto done;
+   }
+   outcome = (struct json*)pgmoneta_json_get(reply, MANAGEMENT_CATEGORY_OUTCOME);
+   if (!pgmoneta_json_contains_key(outcome, MANAGEMENT_ARGUMENT_STATUS) ||
+       (bool)pgmoneta_json_get(outcome, MANAGEMENT_ARGUMENT_STATUS) != (expected_error == 0) ||
+       (int)pgmoneta_json_get(outcome, MANAGEMENT_ARGUMENT_ERROR) != expected_error)
+   {
+      goto done;
+   }
+   if (response != NULL)
+   {
+      *response = reply;
+      reply = NULL;
+   }
+   result = 0;
+
+done:
+   pgmoneta_json_destroy(payload);
+   pgmoneta_json_destroy(reply);
+   pgmoneta_disconnect(socket);
+   return result;
+}
+
 static int
 check_output_outcome(int socket, int expected_error, struct json** output)
 {
