@@ -2984,7 +2984,7 @@ copy_file(struct worker_input* fi)
           * Close and reopen destination without O_DIRECT for tail write. */
          pgmoneta_log_debug("Partial block detected (%zu bytes, alignment %zu), switching to buffered I/O for tail", nread, alignment);
          close(fd_to);
-         flags_to &= ~O_DIRECT;
+         flags_to &= ~(O_DIRECT | O_TRUNC);
          fd_to = open(to, flags_to | O_APPEND, permissions);
          if (fd_to < 0)
          {
@@ -3013,7 +3013,7 @@ copy_file(struct worker_input* fi)
             {
                pgmoneta_log_debug("O_DIRECT write failed for %s (EINVAL), falling back to buffered I/O", to);
                close(fd_to);
-               flags_to &= ~O_DIRECT;
+               flags_to &= ~(O_DIRECT | O_TRUNC);
                fd_to = open(to, flags_to | O_APPEND, permissions);
                if (fd_to < 0)
                {
