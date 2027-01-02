@@ -4156,6 +4156,31 @@ add_configuration_response(struct json* res)
    free(ret);
 }
 
+static char*
+compose_list(char* entries, size_t entry_size, int number_of_entries, char* separator)
+{
+   char* list = NULL;
+
+   while (number_of_entries > 0 && strlen(entries + ((number_of_entries - 1) * entry_size)) == 0)
+   {
+      number_of_entries--;
+   }
+
+   for (int i = 0; i < number_of_entries; i++)
+   {
+      char* entry = entries + (i * entry_size);
+
+      if (i > 0)
+      {
+         list = pgmoneta_append(list, separator);
+      }
+      /* The parser skips an empty entry, so keep its position with a space */
+      list = pgmoneta_append(list, strlen(entry) > 0 ? entry : " ");
+   }
+
+   return list;
+}
+
 static void
 add_servers_configuration_response(struct json* res)
 {
@@ -4164,6 +4189,7 @@ add_servers_configuration_response(struct json* res)
    struct json* server_conf = NULL;
    char* ret = NULL;
    char* hot_standby = NULL;
+   char* list = NULL;
    int i = 0;
    int j = 0;
 
@@ -4229,8 +4255,12 @@ add_servers_configuration_response(struct json* res)
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_GCS_BUCKET, (uintptr_t)config->common.servers[i].gcs.bucket, ValueString);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_GCS_BASE_DIR, (uintptr_t)config->common.servers[i].gcs.base_dir, ValueString);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_GCS_CREDENTIALS_FILE, (uintptr_t)config->common.servers[i].gcs.credentials_file, ValueString);
-      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_HOT_STANDBY_OVERRIDES, (uintptr_t)config->common.servers[i].hot_standby_overrides, ValueString);
-      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_HOT_STANDBY_TABLESPACES, (uintptr_t)config->common.servers[i].hot_standby_tablespaces, ValueString);
+      list = compose_list(&config->common.servers[i].hot_standby_overrides[0][0], MAX_PATH, config->common.servers[i].number_of_hot_standbys, "|");
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_HOT_STANDBY_OVERRIDES, (uintptr_t)list, ValueString);
+      free(list);
+      list = compose_list(&config->common.servers[i].hot_standby_tablespaces[0][0], MAX_PATH, config->common.servers[i].number_of_hot_standbys, "|");
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_HOT_STANDBY_TABLESPACES, (uintptr_t)list, ValueString);
+      free(list);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_WORKERS, (uintptr_t)config->common.servers[i].workers, ValueInt64);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_MAX_RATE, (uintptr_t)config->common.servers[i].max_rate, ValueInt64);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_PROGRESS, pgmoneta_is_progress_enabled(i), ValueBool);
@@ -4238,7 +4268,9 @@ add_servers_configuration_response(struct json* res)
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_TLS_CERT_FILE, (uintptr_t)config->common.servers[i].tls_cert_file, ValueString);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_TLS_CA_FILE, (uintptr_t)config->common.servers[i].tls_ca_file, ValueString);
       pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_TLS_KEY_FILE, (uintptr_t)config->common.servers[i].tls_key_file, ValueString);
-      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_EXTRA, (uintptr_t)config->common.servers[i].extra, ValueString);
+      list = compose_list(&config->common.servers[i].extra[0][0], MAX_EXTRA_PATH, config->common.servers[i].number_of_extra, ",");
+      pgmoneta_json_put(server_conf, CONFIGURATION_ARGUMENT_EXTRA, (uintptr_t)list, ValueString);
+      free(list);
 
       // Add this server to the servers section using server name as key
       pgmoneta_json_put(servers_section, config->common.servers[i].name, (uintptr_t)server_conf, ValueJSON);
