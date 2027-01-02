@@ -128,8 +128,9 @@ continuation_end_offset(uint32_t rem_len, uint32_t block_size, uint32_t first_he
  * abandons that record: the next page is written with
  * XLP_FIRST_IS_OVERWRITE_CONTRECORD (and no XLP_FIRST_IS_CONTRECORD) and
  * starts with an XLOG_OVERWRITE_CONTRECORD record. A never-written, zeroed
- * page fails the check as well. Like PostgreSQL's own reader, the caller then
- * drops the incomplete record and resumes right after that page's header.
+ * page fails the check as well. can_skip_abandoned_record() then decides
+ * whether the caller may drop the incomplete record and resume after that
+ * page's header, or must fail because the WAL is damaged.
  */
 static bool
 is_continuation_page(uint16_t xlp_info, uint32_t xlp_rem_len)
@@ -175,6 +176,29 @@ log_abandoned_record(xlog_rec_ptr lsn, uint16_t xlp_info, int pg_version, char* 
    pgmoneta_log_debug("wal_reader: record at %X/%X in %s is not continued on the next page (%s); skipping it",
                       LSN_FORMAT_ARGS(lsn), path,
                       is_overwrite_contrecord_page(xlp_info, pg_version) ? "overwrite contrecord" : "no contrecord flag");
+}
+
+/*
+ * A record ran past the end of its page and the next page does not continue
+ * it. PostgreSQL only writes new WAL after such a record when the primary
+ * crashed mid-record, and then sets the overwrite-contrecord flag on that
+ * page. A never-written, zeroed page (for example in a *.partial segment)
+ * means the WAL ends here. In both cases the incomplete record is dropped.
+ * Anything else is a damaged record: report it so the caller fails instead
+ * of silently skipping every record that follows.
+ */
+static bool
+can_skip_abandoned_record(xlog_rec_ptr lsn, struct xlog_page_header_data* header, int pg_version, char* path)
+{
+   if (header->xlp_magic == 0 || is_overwrite_contrecord_page(header->xlp_info, pg_version))
+   {
+      log_abandoned_record(lsn, header->xlp_info, pg_version, path);
+      return true;
+   }
+
+   pgmoneta_log_error("wal_reader: record at %X/%X in %s is not continued on the next page, and that page is not an overwrite contrecord",
+                      LSN_FORMAT_ARGS(lsn), path);
+   return false;
 }
 
 bool
@@ -538,7 +562,10 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
    if ((partial_record->xlog_record != NULL || partial_record->data_buffer != NULL) &&
        !is_continuation_page(long_header->std.xlp_info, long_header->std.xlp_rem_len))
    {
-      log_abandoned_record(partial_record->lsn, long_header->std.xlp_info, pg_version, path);
+      if (!can_skip_abandoned_record(partial_record->lsn, &long_header->std, pg_version, path))
+      {
+         goto error;
+      }
       free(partial_record->data_buffer);
       free(partial_record->xlog_record);
       partial_record->data_buffer = NULL;
@@ -547,6 +574,26 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
       partial_record->xlog_record_bytes_read = 0;
       partial_record->from_seg = 0;
       partial_record->lsn = 0;
+   }
+
+   /*
+    * A record header saved from the previous segment says how many bytes are
+    * still missing, and the continuation must say the same (PostgreSQL's
+    * "invalid contrecord length" check). A header that is itself split
+    * across the segments is checked once it has been put back together.
+    */
+   if (partial_record->xlog_record != NULL && partial_record->xlog_record_bytes_read == SIZE_OF_XLOG_RECORD)
+   {
+      struct xlog_record* saved = (struct xlog_record*)partial_record->xlog_record;
+      uint32_t got = SIZE_OF_XLOG_RECORD + (uint32_t)partial_record->data_buffer_bytes_read;
+
+      if (saved->xl_tot_len != got + long_header->std.xlp_rem_len)
+      {
+         pgmoneta_log_error("wal_reader: invalid contrecord length %u (expected %u) for record at %X/%X in %s",
+                            long_header->std.xlp_rem_len, saved->xl_tot_len - got,
+                            LSN_FORMAT_ARGS(partial_record->lsn), path);
+         goto error;
+      }
    }
 
    if (long_header->std.xlp_rem_len > 0)
@@ -656,13 +703,19 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
          MALLOC(temp_buffer, SIZE_OF_XLOG_RECORD);
          uint32_t end_of_page = (page_number + 1) * wal_file->long_phd->xlp_xlog_blcksz;
          bytes_read = fread(temp_buffer, 1, end_of_page - ftell(file), file);
+         uint32_t header_bytes_on_page = (uint32_t)bytes_read;
 
          /* At the segment end this read hits EOF and the tail is saved below */
          if (read_short_page_header(file, &cont_header) == 0)
          {
             if (!is_continuation_page(cont_header.xlp_info, cont_header.xlp_rem_len))
             {
-               log_abandoned_record(rec_start + base, cont_header.xlp_info, pg_version, path);
+               if (!can_skip_abandoned_record(rec_start + base, &cont_header, pg_version, path))
+               {
+                  free(temp_buffer);
+                  temp_buffer = NULL;
+                  goto error;
+               }
                free(temp_buffer);
                temp_buffer = NULL;
                page_number++;
@@ -674,6 +727,19 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
 
          if (feof(file) && bytes_read != SIZE_OF_XLOG_RECORD)
          {
+            /*
+             * A segment that was switched early (XLOG_SWITCH) ends with zeros.
+             * A zeroed tail is not the start of a record, so stop without
+             * saving it, as for a full header with xl_tot_len 0.
+             */
+            if (bytes_read >= sizeof(uint32_t) && ((struct xlog_record*)temp_buffer)->xl_tot_len == 0)
+            {
+               free(temp_buffer);
+               temp_buffer = NULL;
+               decoded = NULL;
+               goto finish;
+            }
+
             /* Save split header */
             MALLOC(partial_record->xlog_record, SIZE_OF_XLOG_RECORD);
             memcpy(partial_record->xlog_record, temp_buffer, bytes_read);
@@ -689,6 +755,14 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
          assert(bytes_read == SIZE_OF_XLOG_RECORD);
          record = (struct xlog_record*)temp_buffer;
          temp_buffer = NULL;
+
+         if (record->xl_tot_len != header_bytes_on_page + cont_header.xlp_rem_len)
+         {
+            pgmoneta_log_error("wal_reader: invalid contrecord length %u (expected %u) for record at %X/%X in %s",
+                               cont_header.xlp_rem_len, record->xl_tot_len - header_bytes_on_page,
+                               LSN_FORMAT_ARGS(rec_start + base), path);
+            goto error;
+         }
          page_number++;
       }
       else
@@ -701,6 +775,16 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
                bytes_read = fread(partial_record->xlog_record + partial_record->xlog_record_bytes_read, 1, SIZE_OF_XLOG_RECORD - partial_record->xlog_record_bytes_read, file);
             }
             memcpy(record, partial_record->xlog_record, SIZE_OF_XLOG_RECORD);
+            if (partial_record->xlog_record_bytes_read > 0 &&
+                partial_record->xlog_record_bytes_read < SIZE_OF_XLOG_RECORD &&
+                record->xl_tot_len != partial_record->xlog_record_bytes_read + wal_file->long_phd->std.xlp_rem_len)
+            {
+               pgmoneta_log_error("wal_reader: invalid contrecord length %u (expected %u) for record at %X/%X in %s",
+                                  wal_file->long_phd->std.xlp_rem_len,
+                                  record->xl_tot_len - (uint32_t)partial_record->xlog_record_bytes_read,
+                                  LSN_FORMAT_ARGS(partial_record->lsn), path);
+               goto error;
+            }
             free(partial_record->xlog_record);
             partial_record->xlog_record = NULL;
             partial_record->xlog_record_bytes_read = 0;
@@ -823,10 +907,19 @@ pgmoneta_wal_parse_wal_file(char* path, int server, struct walfile* wal_file)
             page_number++;
             if (!is_continuation_page(cont_header.xlp_info, cont_header.xlp_rem_len))
             {
-               log_abandoned_record(lsn, cont_header.xlp_info, pg_version, path);
+               if (!can_skip_abandoned_record(lsn, &cont_header, pg_version, path))
+               {
+                  goto error;
+               }
                next_record = page_number * wal_file->long_phd->xlp_xlog_blcksz + SIZE_OF_XLOG_SHORT_PHD;
                abandoned = true;
                break;
+            }
+            if (cont_header.xlp_rem_len != remaining_data_length)
+            {
+               pgmoneta_log_error("wal_reader: invalid contrecord length %u (expected %u) for record at %X/%X in %s",
+                                  cont_header.xlp_rem_len, remaining_data_length, LSN_FORMAT_ARGS(lsn), path);
+               goto error;
             }
             bytes_read = fread(buffer + total_bytes_read, 1,
                                MIN(remaining_data_length, wal_file->long_phd->xlp_xlog_blcksz - SIZE_OF_XLOG_SHORT_PHD), file);

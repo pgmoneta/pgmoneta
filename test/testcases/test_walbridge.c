@@ -1833,6 +1833,413 @@ count_complete_records(struct walfile* wf)
    return count;
 }
 
+/*
+ * A 4-page segment whose record on page 1 spills 24 bytes onto page 2.
+ * Page 2's header gets the given flags and xlp_rem_len.
+ */
+static int
+craft_abandoned_segment(char* path, uint16_t page2_info, uint32_t page2_rem_len)
+{
+   char* buf = NULL;
+   FILE* fd = NULL;
+   uint64_t sysid = 0x0102030405060708ULL;
+   uint32_t seg_size = 32768;
+   uint32_t blcksz = 8192;
+   int ret = 1;
+
+   buf = calloc(1, seg_size);
+   if (buf == NULL)
+   {
+      goto done;
+   }
+
+   write_long_header_craft(buf, XLP_LONG_HEADER, 294912, 0, sysid, seg_size, blcksz);
+   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, 303104, 0);
+   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 319488, 0);
+
+   write_filler_craft(buf, 40, 8128, 0x41);   /* fills page 0 */
+   write_filler_craft(buf, 8216, 8168, 0x42); /* needs 24 more bytes on page 2 */
+   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, page2_info, 311296, page2_rem_len);
+   if (page2_info & XLP_FIRST_IS_CONTRECORD)
+   {
+      write_filler_craft(buf, 16432, 8120, 0x43); /* after the 24 continued bytes */
+   }
+   else
+   {
+      write_filler_craft(buf, 16408, 8144, 0x43); /* right after the page header */
+   }
+   write_filler_craft(buf, 24600, 8144, 0x44); /* fills page 3 up to EOF */
+
+   fd = fopen(path, "wb");
+   if (fd == NULL)
+   {
+      goto done;
+   }
+   if (fwrite(buf, 1, seg_size, fd) == seg_size)
+   {
+      ret = 0;
+   }
+
+done:
+   if (fd != NULL)
+   {
+      fclose(fd);
+   }
+   free(buf);
+   return ret;
+}
+
+MCTF_TEST_NEGATIVE(test_walbridge_reader_abandoned_record_damaged)
+{
+   char path[PATH_MAX];
+   struct walfile* wf = NULL;
+   int count = 0;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s", "/tmp/walbridge_test_abandoned");
+   pgmoneta_mkdir(path);
+   pgmoneta_snprintf(path, sizeof(path), "%s", "/tmp/walbridge_test_abandoned/000000010000000000000009");
+   unlink(path);
+
+   /* Page 2 is a normal page without any contrecord flag: the WAL is damaged */
+   MCTF_ASSERT_INT_EQ(craft_abandoned_segment(path, 0, 0), 0, cleanup, "could not craft segment");
+   MCTF_ASSERT(parse_craft_segment(path, &wf, &count) != 0, cleanup,
+               "a record that is not continued must fail the parse instead of being skipped");
+
+cleanup:
+   if (wf)
+   {
+      pgmoneta_destroy_walfile(wf);
+      wf = NULL;
+   }
+   unlink(path);
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_walbridge_reader_abandoned_record_rem_len)
+{
+   char path[PATH_MAX];
+   struct walfile* wf = NULL;
+   int count = 0;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s", "/tmp/walbridge_test_abandoned");
+   pgmoneta_mkdir(path);
+   pgmoneta_snprintf(path, sizeof(path), "%s", "/tmp/walbridge_test_abandoned/000000010000000000000009");
+   unlink(path);
+
+   /* Page 2 continues the record, but claims 100 remaining bytes instead of 24 */
+   MCTF_ASSERT_INT_EQ(craft_abandoned_segment(path, XLP_FIRST_IS_CONTRECORD, 100), 0, cleanup, "could not craft segment");
+   MCTF_ASSERT(parse_craft_segment(path, &wf, &count) != 0, cleanup,
+               "a wrong xlp_rem_len must fail the parse");
+
+cleanup:
+   if (wf)
+   {
+      pgmoneta_destroy_walfile(wf);
+      wf = NULL;
+   }
+   unlink(path);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_walbridge_reader_abandoned_record_overwrite)
+{
+   char path[PATH_MAX];
+   struct walfile* wf = NULL;
+   int count = 0;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s", "/tmp/walbridge_test_abandoned");
+   pgmoneta_mkdir(path);
+   pgmoneta_snprintf(path, sizeof(path), "%s", "/tmp/walbridge_test_abandoned/000000010000000000000009");
+   unlink(path);
+
+   /* The primary crashed mid-record: page 2 is an overwrite contrecord page */
+   MCTF_ASSERT_INT_EQ(craft_abandoned_segment(path, XLP_FIRST_IS_OVERWRITE_CONTRECORD_V18, 0), 0, cleanup,
+                      "could not craft segment");
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(path, &wf, &count), 0, cleanup,
+                      "an overwrite contrecord page must still be accepted");
+   MCTF_ASSERT_INT_EQ(count, 3, cleanup, "the abandoned record is dropped and the 3 others are read (got %d)", count);
+
+cleanup:
+   if (wf)
+   {
+      pgmoneta_destroy_walfile(wf);
+      wf = NULL;
+   }
+   unlink(path);
+   MCTF_FINISH();
+}
+
+/*
+ * A 4-page segment with a 124-byte record at 8176 whose header is split:
+ * 16 header bytes on page 0, the other 108 bytes after page 1's header.
+ * Page 1 claims page1_rem_len remaining bytes (108 is correct).
+ */
+static int
+craft_split_header_segment(char* path, uint32_t page1_rem_len)
+{
+   char* buf = NULL;
+   FILE* fd = NULL;
+   uint8_t rec[124];
+   uint64_t sysid = 0x0102030405060708ULL;
+   uint32_t seg_size = 32768;
+   uint32_t blcksz = 8192;
+   int ret = 1;
+   int i = 0;
+
+   buf = calloc(1, seg_size);
+   if (buf == NULL)
+   {
+      goto done;
+   }
+
+   write_long_header_craft(buf, XLP_LONG_HEADER, 294912, 0, sysid, seg_size, blcksz);
+   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, XLP_FIRST_IS_CONTRECORD, 303104, page1_rem_len);
+   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, 0, 311296, 0);
+   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, 319488, 0);
+
+   write_filler_craft(buf, 40, 8112, 0x41); /* ends at 8176, 16 bytes before the end of page 0 */
+
+   memset(rec, 0, sizeof(rec));
+   write_record_header_craft((char*)rec, 0, sizeof(rec));
+   rec[SIZE_OF_XLOG_RECORD] = (uint8_t)XLR_BLOCK_ID_DATA_SHORT;
+   rec[SIZE_OF_XLOG_RECORD + 1] = 98;
+   for (i = 0; i < 98; i++)
+   {
+      rec[SIZE_OF_XLOG_RECORD + 2 + i] = (uint8_t)i;
+   }
+   stamp_crc_split_craft((char*)rec, 0, rec + SIZE_OF_XLOG_RECORD, sizeof(rec) - SIZE_OF_XLOG_RECORD);
+   memcpy(buf + 8176, rec, 16);
+   memcpy(buf + 8216, rec + 16, sizeof(rec) - 16);
+
+   write_filler_craft(buf, 8328, 8032, 0x43);  /* fills page 1 */
+   write_filler_craft(buf, 16408, 8144, 0x44); /* fills page 2 */
+   write_filler_craft(buf, 24600, 8144, 0x45); /* fills page 3 up to EOF */
+
+   fd = fopen(path, "wb");
+   if (fd == NULL)
+   {
+      goto done;
+   }
+   if (fwrite(buf, 1, seg_size, fd) == seg_size)
+   {
+      ret = 0;
+   }
+
+done:
+   if (fd != NULL)
+   {
+      fclose(fd);
+   }
+   free(buf);
+   return ret;
+}
+
+MCTF_TEST(test_walbridge_reader_split_header_rem_len_ok)
+{
+   char path[PATH_MAX];
+   struct walfile* wf = NULL;
+   int count = 0;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s", "/tmp/walbridge_test_abandoned");
+   pgmoneta_mkdir(path);
+   pgmoneta_snprintf(path, sizeof(path), "%s", "/tmp/walbridge_test_abandoned/000000010000000000000009");
+   unlink(path);
+
+   MCTF_ASSERT_INT_EQ(craft_split_header_segment(path, 108), 0, cleanup, "could not craft segment");
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(path, &wf, &count), 0, cleanup,
+                      "a correctly continued split header must parse");
+   MCTF_ASSERT_INT_EQ(count, 5, cleanup, "expected 5 records (got %d)", count);
+
+cleanup:
+   if (wf)
+   {
+      pgmoneta_destroy_walfile(wf);
+      wf = NULL;
+   }
+   unlink(path);
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_walbridge_reader_split_header_rem_len_bad)
+{
+   char path[PATH_MAX];
+   struct walfile* wf = NULL;
+   int count = 0;
+
+   pgmoneta_snprintf(path, sizeof(path), "%s", "/tmp/walbridge_test_abandoned");
+   pgmoneta_mkdir(path);
+   pgmoneta_snprintf(path, sizeof(path), "%s", "/tmp/walbridge_test_abandoned/000000010000000000000009");
+   unlink(path);
+
+   /* Page 1 continues the split header, but claims 200 remaining bytes instead of 108 */
+   MCTF_ASSERT_INT_EQ(craft_split_header_segment(path, 200), 0, cleanup, "could not craft segment");
+   MCTF_ASSERT(parse_craft_segment(path, &wf, &count) != 0, cleanup,
+               "a wrong xlp_rem_len after a split header must fail the parse");
+
+cleanup:
+   if (wf)
+   {
+      pgmoneta_destroy_walfile(wf);
+      wf = NULL;
+   }
+   unlink(path);
+   MCTF_FINISH();
+}
+
+/* Drop anything a previous parse left in the shared partial record */
+static void
+reset_partial_record_craft(void)
+{
+   if (partial_record != NULL)
+   {
+      free(partial_record->xlog_record);
+      free(partial_record->data_buffer);
+      partial_record->xlog_record = NULL;
+      partial_record->data_buffer = NULL;
+      partial_record->xlog_record_bytes_read = 0;
+      partial_record->data_buffer_bytes_read = 0;
+      partial_record->from_seg = 0;
+      partial_record->lsn = 0;
+   }
+}
+
+static int
+write_segment_craft_file(char* path, char* buf, uint32_t size)
+{
+   FILE* fd = NULL;
+   int ret = 1;
+
+   fd = fopen(path, "wb");
+   if (fd == NULL)
+   {
+      return 1;
+   }
+   if (fwrite(buf, 1, size, fd) == size)
+   {
+      ret = 0;
+   }
+   fclose(fd);
+   return ret;
+}
+
+/* Long header, 3 short page headers and fillers that fill pages 0-2 of a 32 KB segment */
+static void
+craft_three_full_pages(char* buf, xlog_rec_ptr base)
+{
+   write_long_header_craft(buf, XLP_LONG_HEADER, base, 0, 0x0102030405060708ULL, 32768, 8192);
+   write_page_header_craft(buf, 8192, WAL_MAGIC_V18, 0, base + 8192, 0);
+   write_page_header_craft(buf, 16384, WAL_MAGIC_V18, 0, base + 16384, 0);
+   write_page_header_craft(buf, 24576, WAL_MAGIC_V18, 0, base + 24576, 0);
+   write_filler_craft(buf, 40, 8128, 0x41);
+   write_filler_craft(buf, 8216, 8144, 0x42);
+   write_filler_craft(buf, 16408, 8144, 0x43);
+}
+
+MCTF_TEST(test_walbridge_reader_switch_zero_tail)
+{
+   char dir[PATH_MAX];
+   char seg_a[PATH_MAX];
+   char seg_b[PATH_MAX];
+   char* buf = NULL;
+   struct walfile* wf = NULL;
+   int count = 0;
+
+   reset_partial_record_craft();
+   pgmoneta_snprintf(dir, sizeof(dir), "%s", "/tmp/walbridge_test_abandoned");
+   pgmoneta_mkdir(dir);
+   pgmoneta_snprintf(seg_a, sizeof(seg_a), "%s", "/tmp/walbridge_test_abandoned/00000001000000000000000A");
+   pgmoneta_snprintf(seg_b, sizeof(seg_b), "%s", "/tmp/walbridge_test_abandoned/00000001000000000000000B");
+
+   buf = calloc(1, 32768);
+   MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
+
+   /* Segment A was switched early: its last record ends 16 bytes before the end, the rest is zeros */
+   craft_three_full_pages(buf, 327680);
+   write_filler_craft(buf, 24600, 8128, 0x44);
+   MCTF_ASSERT_INT_EQ(write_segment_craft_file(seg_a, buf, 32768), 0, cleanup, "write seg_a failed");
+
+   /* Segment B starts with a new record, so it has no contrecord flag */
+   memset(buf, 0, 32768);
+   craft_three_full_pages(buf, 360448);
+   write_filler_craft(buf, 24600, 8144, 0x44);
+   MCTF_ASSERT_INT_EQ(write_segment_craft_file(seg_b, buf, 32768), 0, cleanup, "write seg_b failed");
+
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(seg_a, &wf, &count), 0, cleanup, "could not parse seg_a");
+   MCTF_ASSERT_INT_EQ(count, 4, cleanup, "seg_a must yield 4 records (got %d)", count);
+   MCTF_ASSERT(partial_record == NULL || partial_record->xlog_record == NULL, cleanup,
+               "the zeroed tail must not be saved as a split header");
+   pgmoneta_destroy_walfile(wf);
+   wf = NULL;
+
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(seg_b, &wf, &count), 0, cleanup, "the segment after a switch must parse");
+   MCTF_ASSERT_INT_EQ(count, 4, cleanup, "seg_b must yield 4 records (got %d)", count);
+
+cleanup:
+   if (wf)
+   {
+      pgmoneta_destroy_walfile(wf);
+      wf = NULL;
+   }
+   free(buf);
+   unlink(seg_a);
+   unlink(seg_b);
+   reset_partial_record_craft();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_walbridge_reader_abandoned_at_segment_start)
+{
+   char dir[PATH_MAX];
+   char seg_c[PATH_MAX];
+   char seg_d[PATH_MAX];
+   char* buf = NULL;
+   struct walfile* wf = NULL;
+   int count = 0;
+
+   reset_partial_record_craft();
+   pgmoneta_snprintf(dir, sizeof(dir), "%s", "/tmp/walbridge_test_abandoned");
+   pgmoneta_mkdir(dir);
+   pgmoneta_snprintf(seg_c, sizeof(seg_c), "%s", "/tmp/walbridge_test_abandoned/00000001000000000000000C");
+   pgmoneta_snprintf(seg_d, sizeof(seg_d), "%s", "/tmp/walbridge_test_abandoned/00000001000000000000000D");
+
+   buf = calloc(1, 32768);
+   MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "alloc buf failed");
+
+   /* The data of segment C's last record runs past the end of the segment */
+   craft_three_full_pages(buf, 393216);
+   write_record_header_craft(buf, 24600, SIZE_OF_XLOG_RECORD + 8200);
+   memset(buf + 24600 + SIZE_OF_XLOG_RECORD, 0x45, 32768 - 24600 - SIZE_OF_XLOG_RECORD);
+   MCTF_ASSERT_INT_EQ(write_segment_craft_file(seg_c, buf, 32768), 0, cleanup, "write seg_c failed");
+
+   /* Segment D does not continue it and is not an overwrite contrecord: the WAL is damaged */
+   memset(buf, 0, 32768);
+   craft_three_full_pages(buf, 425984);
+   write_filler_craft(buf, 24600, 8144, 0x44);
+   MCTF_ASSERT_INT_EQ(write_segment_craft_file(seg_d, buf, 32768), 0, cleanup, "write seg_d failed");
+
+   MCTF_ASSERT_INT_EQ(parse_craft_segment(seg_c, &wf, &count), 0, cleanup, "could not parse seg_c");
+   MCTF_ASSERT(partial_record != NULL && partial_record->xlog_record != NULL, cleanup,
+               "seg_c must leave its unfinished record in the partial record");
+   pgmoneta_destroy_walfile(wf);
+   wf = NULL;
+
+   /* Must fail cleanly: no double free of the long page header */
+   MCTF_ASSERT(parse_craft_segment(seg_d, &wf, &count) != 0, cleanup,
+               "a segment that does not continue the saved record must fail the parse");
+
+cleanup:
+   if (wf)
+   {
+      pgmoneta_destroy_walfile(wf);
+      wf = NULL;
+   }
+   free(buf);
+   unlink(seg_c);
+   unlink(seg_d);
+   reset_partial_record_craft();
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_walbridge_reader_cross_segment)
 {
    char base[PATH_MAX];
