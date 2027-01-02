@@ -122,6 +122,50 @@ cleanup:
    MCTF_FINISH();
 }
 
+MCTF_TEST(test_extraction_strip_backup_suffix)
+{
+   char* base = NULL;
+
+   /* Only .aes and the compression suffix are removed: a .tar or .tgz is part of the name */
+   MCTF_ASSERT_INT_EQ(pgmoneta_extraction_strip_backup_suffix("foo.tar.gz", &base), 0, cleanup, "strip_backup_suffix failed 1");
+   MCTF_ASSERT_STR_EQ(base, "foo.tar", cleanup, "strip_backup_suffix result 1 mismatch");
+   free(base);
+   base = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_extraction_strip_backup_suffix("bar.tgz.zstd.aes", &base), 0, cleanup, "strip_backup_suffix failed 2");
+   MCTF_ASSERT_STR_EQ(base, "bar.tgz", cleanup, "strip_backup_suffix result 2 mismatch");
+   free(base);
+   base = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_extraction_strip_backup_suffix("foo.tar", &base), 0, cleanup, "strip_backup_suffix failed 3");
+   MCTF_ASSERT_STR_EQ(base, "foo.tar", cleanup, "strip_backup_suffix result 3 mismatch");
+   free(base);
+   base = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_extraction_strip_backup_suffix("base/1/16384.lz4", &base), 0, cleanup, "strip_backup_suffix failed 4");
+   MCTF_ASSERT_STR_EQ(base, "base/1/16384", cleanup, "strip_backup_suffix result 4 mismatch");
+   free(base);
+   base = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_extraction_strip_backup_suffix("x.txt.bz2.aes", &base), 0, cleanup, "strip_backup_suffix failed 5");
+   MCTF_ASSERT_STR_EQ(base, "x.txt", cleanup, "strip_backup_suffix result 5 mismatch");
+   free(base);
+   base = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_extraction_strip_backup_suffix("postgresql.conf", &base), 0, cleanup, "strip_backup_suffix failed 6");
+   MCTF_ASSERT_STR_EQ(base, "postgresql.conf", cleanup, "strip_backup_suffix result 6 mismatch");
+   free(base);
+   base = NULL;
+
+cleanup:
+   if (base != NULL)
+   {
+      free(base);
+      base = NULL;
+   }
+   MCTF_FINISH();
+}
+
 MCTF_TEST(test_extraction_file_type_bitmask)
 {
    uint32_t type = 0;
