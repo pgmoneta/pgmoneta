@@ -28,9 +28,12 @@
  */
 
 #include <pgmoneta.h>
+#include <configuration.h>
 #include <mctf.h>
+#include <shmem.h>
 #include <tscommon.h>
 #include <utils.h>
+#include <verify.h>
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -71,12 +74,12 @@ write_file(char* path, char* content)
  * then fails
  */
 static int
-prepare_muse(char* conf, size_t size, bool with_chain)
+prepare_muse_at(char* conf, size_t size, bool with_chain, const char* base_dir)
 {
    char path[MAX_PATH];
    char content[4 * MAX_PATH];
 
-   pgmoneta_snprintf(muse_dir, sizeof(muse_dir), "%s/muse", TEST_BASE_DIR);
+   pgmoneta_snprintf(muse_dir, sizeof(muse_dir), "%s/muse", base_dir);
    pgmoneta_delete_directory(muse_dir);
 
    pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s", muse_dir, MUSE_BACKUP_ID);
@@ -172,6 +175,12 @@ prepare_muse(char* conf, size_t size, bool with_chain)
 }
 
 static int
+prepare_muse(char* conf, size_t size, bool with_chain)
+{
+   return prepare_muse_at(conf, size, with_chain, TEST_BASE_DIR);
+}
+
+static int
 run_muse_with(char* conf, char* args, int* exit_code, char** output)
 {
    char muse[MAX_PATH];
@@ -239,6 +248,173 @@ same_content(char* path, char* expected)
    fclose(f);
 
    return strcmp(buffer, expected) == 0;
+}
+
+static int
+run_pgbackrest_checksum_fixture(char* root, size_t root_size, char* label, size_t label_size, char** output)
+{
+   char conf[MAX_PATH];
+   char path[MAX_PATH];
+   int exit_code = 0;
+
+   pgmoneta_snprintf(root, root_size, "%s/muse-checksums-XXXXXX", pgmoneta_get_tmpdir());
+   if (mkdtemp(root) == NULL)
+   {
+      return 1;
+   }
+   if (prepare_muse_at(conf, sizeof(conf), true, root))
+   {
+      return 1;
+   }
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/pg_data/base/1", muse_dir, MUSE_BACKUP_ID);
+   if (pgmoneta_mkdir(path) != 0)
+   {
+      return 1;
+   }
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/pg_data/base/1/123", muse_dir, MUSE_BACKUP_ID);
+   if (write_file(path, "fixture-data") != 0)
+   {
+      return 1;
+   }
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/repo/%s/backup.manifest", muse_dir, MUSE_BACKUP_ID);
+   if (write_file(path,
+                  "[backup:db]\n"
+                  "db-system-id=" MUSE_SYSTEM_ID "\n"
+                  "db-version=\"17\"\n"
+                  "[backup:option]\n"
+                  "option-compress-type=\"none\"\n"
+                  "[target:file]\n"
+                  "pg_data/base/1/123={\"size\":12,\"timestamp\":1767225600}\n") != 0)
+   {
+      return 1;
+   }
+
+   /* Muse copies this segment without decoding it. The test verifies import, not recovery. */
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/archive.info", muse_dir);
+   if (write_file(path, "") != 0)
+   {
+      return 1;
+   }
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000", muse_dir);
+   if (pgmoneta_mkdir(path) != 0)
+   {
+      return 1;
+   }
+   pgmoneta_snprintf(path, sizeof(path), "%s/source/wal/0000000100000000/000000010000000000000002", muse_dir);
+   if (write_file(path, "") != 0 || truncate(path, 16 * 1024 * 1024) != 0)
+   {
+      return 1;
+   }
+
+   if (run_muse_with(conf, "-b " MUSE_BACKUP_ID, &exit_code, output) != 0 || exit_code != 0)
+   {
+      return 1;
+   }
+
+   label_of(MUSE_FULL_START, label, label_size);
+   return 0;
+}
+
+MCTF_TEST(test_muse_pgbackrest_import_lists_data_checksums)
+{
+   char root[MAX_PATH] = {0};
+   char path[MAX_PATH];
+   char label[MISC_LENGTH];
+   char line[512];
+   char* output = NULL;
+   FILE* checksums = NULL;
+   bool found = false;
+
+   pgmoneta_test_setup();
+   MCTF_ASSERT_INT_EQ(run_pgbackrest_checksum_fixture(root, sizeof(root), label, sizeof(label), &output), 0,
+                      cleanup, "pgBackRest import failed: %s", output != NULL ? output : "");
+   pgmoneta_snprintf(path, sizeof(path), "%s/muse/target/primary/backup/%s/data/base/1/123", root, label);
+   MCTF_ASSERT(same_content(path, "fixture-data"), cleanup, "imported data differs from the source");
+   pgmoneta_snprintf(path, sizeof(path), "%s/muse/target/primary/backup/%s/backup.sha512", root, label);
+   checksums = fopen(path, "r");
+   MCTF_ASSERT_PTR_NONNULL(checksums, cleanup, "could not read backup.sha512");
+   while (fgets(line, sizeof(line), checksums) != NULL)
+   {
+      if (strcmp(line, "557423931b0b4f5b6e96fa69ec328bb8770eb6dd29bc194e3fefd0ce35fa14f746"
+                       "94d576b7f6b420b253b470c78b9ee97414a6f42ba639904adbfb855c0eac65"
+                       " *./data/base/1/123\n") == 0)
+      {
+         found = true;
+         break;
+      }
+   }
+   MCTF_ASSERT(found, cleanup, "imported data file checksum is missing or incorrect");
+
+cleanup:
+   if (checksums != NULL)
+   {
+      fclose(checksums);
+   }
+   free(output);
+   if (root[0] != '\0')
+   {
+      pgmoneta_delete_directory(root);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}
+
+MCTF_TEST_NEGATIVE(test_muse_pgbackrest_corrupt_data_fails_verify)
+{
+   char root[MAX_PATH] = {0};
+   char path[MAX_PATH];
+   char label[MISC_LENGTH];
+   char* output = NULL;
+   struct main_configuration* config = NULL;
+   bool shmem_locally_allocated = false;
+
+   pgmoneta_test_setup();
+   if (shmem == NULL)
+   {
+      MCTF_ASSERT_INT_EQ(pgmoneta_create_shared_memory(sizeof(struct main_configuration), HUGEPAGE_OFF, &shmem), 0,
+                         cleanup, "Failed to allocate shmem");
+      pgmoneta_init_main_configuration(shmem);
+      shmem_locally_allocated = true;
+   }
+   else
+   {
+      pgmoneta_test_config_save();
+   }
+
+   MCTF_ASSERT_INT_EQ(run_pgbackrest_checksum_fixture(root, sizeof(root), label, sizeof(label), &output), 0,
+                      cleanup, "pgBackRest import failed: %s", output != NULL ? output : "");
+
+   config = (struct main_configuration*)shmem;
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s/muse/target", root);
+   config->common.number_of_servers = 1;
+   pgmoneta_snprintf(config->common.servers[0].name, sizeof(config->common.servers[0].name), "primary");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_verify_sha512_chain(0, label, true, false, NULL), 0,
+                      cleanup, "intact imported backup failed SHA-512 verification");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/muse/target/primary/backup/%s/data/base/1/123", root, label);
+   MCTF_ASSERT_INT_EQ(write_file(path, "corrupt-data"), 0, cleanup, "could not corrupt imported data file");
+   MCTF_ASSERT(pgmoneta_verify_sha512_chain(0, label, true, false, NULL) != 0,
+               cleanup, "corrupted imported backup passed SHA-512 verification");
+
+cleanup:
+   free(output);
+   if (root[0] != '\0')
+   {
+      pgmoneta_delete_directory(root);
+   }
+   if (shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_destroy_shared_memory(shmem, sizeof(struct main_configuration));
+      shmem = NULL;
+   }
+   else if (!shmem_locally_allocated && shmem != NULL)
+   {
+      pgmoneta_test_config_restore();
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
 }
 
 MCTF_TEST(test_muse_failed_migration_keeps_existing_data)
