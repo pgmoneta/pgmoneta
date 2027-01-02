@@ -125,6 +125,11 @@ elseif(${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
   add_compile_options(-D_DARWIN_C_SOURCE)
   add_compile_options(-DHAVE_OSX)
 
+  check_include_file("execinfo.h" HAVE_EXECINFO_H)
+  if (HAVE_EXECINFO_H)
+    add_compile_options(-DHAVE_EXECINFO_H)
+  endif()
+
   #
   # Include directories
   #
