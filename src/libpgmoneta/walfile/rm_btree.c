@@ -34,13 +34,34 @@
 #include <wal.h>
 
 /* system */
-#include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define SIZE_OF_BTREE_INSERT          (offsetof(struct xl_btree_insert, offnum) + sizeof(offset_number))
+#define SIZE_OF_BTREE_SPLIT           (offsetof(struct xl_btree_split, postingoff) + sizeof(uint16_t))
+#define SIZE_OF_BTREE_DEDUP           (offsetof(struct xl_btree_dedup, nintervals) + sizeof(uint16_t))
+#define SIZE_OF_BTREE_VACUUM          (offsetof(struct xl_btree_vacuum, nupdated) + sizeof(uint16_t))
+#define SIZE_OF_BTREE_MARK_HALFDEAD   (offsetof(struct xl_btree_mark_page_halfdead, topparent) + sizeof(block_number))
+#define SIZE_OF_BTREE_NEWROOT         (offsetof(struct xl_btree_newroot, level) + sizeof(uint32_t))
+#define SIZE_OF_BTREE_REUSE_PAGE_V13  (sizeof(struct rel_file_node) + sizeof(block_number) + sizeof(transaction_id))
+#define SIZE_OF_BTREE_REUSE_PAGE_V15  (sizeof(struct rel_file_node) + sizeof(block_number) + sizeof(struct full_transaction_id))
+#define SIZE_OF_BTREE_REUSE_PAGE_V16  (sizeof(struct rel_file_locator) + sizeof(block_number) + sizeof(struct full_transaction_id) + sizeof(bool))
+#define SIZE_OF_BTREE_DELETE_V13      (sizeof(transaction_id) + sizeof(uint32_t))
+#define SIZE_OF_BTREE_DELETE_V15      (sizeof(transaction_id) + 2 * sizeof(uint16_t))
+#define SIZE_OF_BTREE_DELETE_V16      (sizeof(transaction_id) + 2 * sizeof(uint16_t) + sizeof(bool))
+#define SIZE_OF_BTREE_METADATA_V13    (offsetof(struct xl_btree_metadata_v13, allequalimage) + sizeof(bool))
+#define SIZE_OF_BTREE_METADATA_V14    (offsetof(struct xl_btree_metadata_v14, allequalimage) + sizeof(bool))
+#define SIZE_OF_BTREE_UNLINK_PAGE_V13 (offsetof(struct xl_btree_unlink_page_v13, btpo_xact) + sizeof(transaction_id))
 
 struct xl_btree_reuse_page*
 pgmoneta_wal_create_xl_btree_reuse_page(void)
 {
    struct xl_btree_reuse_page* wrapper = malloc(sizeof(struct xl_btree_reuse_page));
+   if (wrapper == NULL)
+   {
+      return NULL;
+   }
 
    if (server_config->version >= 16)
    {
@@ -227,6 +248,10 @@ struct xl_btree_delete*
 pgmoneta_wal_create_xl_btree_delete(void)
 {
    struct xl_btree_delete* wrapper = malloc(sizeof(struct xl_btree_delete));
+   if (wrapper == NULL)
+   {
+      return NULL;
+   }
 
    if (server_config->version >= 16)
    {
@@ -313,6 +338,10 @@ struct xl_btree_metadata*
 pgmoneta_wal_create_xl_btree_metadata(void)
 {
    struct xl_btree_metadata* wrapper = malloc(sizeof(struct xl_btree_metadata));
+   if (wrapper == NULL)
+   {
+      return NULL;
+   }
 
    if (server_config->version >= 14)
    {
@@ -331,13 +360,15 @@ pgmoneta_wal_create_xl_btree_metadata(void)
 void
 pgmoneta_wal_parse_xl_btree_metadata_v13(struct xl_btree_metadata* wrapper, char* rec)
 {
-   memcpy(&wrapper->data.v13, rec, sizeof(struct xl_btree_metadata_v13));
+   memset(&wrapper->data.v13, 0, sizeof(struct xl_btree_metadata_v13));
+   memcpy(&wrapper->data.v13, rec, SIZE_OF_BTREE_METADATA_V13);
 }
 
 void
 pgmoneta_wal_parse_xl_btree_metadata_v14(struct xl_btree_metadata* wrapper, char* rec)
 {
-   memcpy(&wrapper->data.v14, rec, sizeof(struct xl_btree_metadata_v14));
+   memset(&wrapper->data.v14, 0, sizeof(struct xl_btree_metadata_v14));
+   memcpy(&wrapper->data.v14, rec, SIZE_OF_BTREE_METADATA_V14);
 }
 
 char*
@@ -363,6 +394,10 @@ struct xl_btree_unlink_page*
 pgmoneta_wal_create_xl_btree_unlink_page(void)
 {
    struct xl_btree_unlink_page* wrapper = malloc(sizeof(struct xl_btree_unlink_page));
+   if (wrapper == NULL)
+   {
+      return NULL;
+   }
 
    if (server_config->version >= 14)
    {
@@ -446,11 +481,29 @@ pgmoneta_wal_format_xl_btree_unlink_page_v14(struct xl_btree_unlink_page* wrappe
 }
 
 static char*
-pgmoneta_wal_delvacuum_desc(char* buf, char* block_data, uint16_t ndeleted, uint16_t nupdated, uint32_t block_size)
+pgmoneta_wal_delvacuum_desc(char* buf, char* block_data, size_t block_len, uint16_t ndeleted, uint16_t nupdated, uint32_t block_size)
 {
    offset_number* deletedoffsets;
    offset_number* updatedoffsets;
    struct xl_btree_update* updates;
+   size_t fixed_offsets_bytes;
+   size_t rem;
+   char* ptr;
+
+   if (block_data == NULL)
+   {
+      if (ndeleted > 0 || nupdated > 0)
+      {
+         return pgmoneta_format_and_append(buf, " (missing block data)");
+      }
+      return buf;
+   }
+
+   fixed_offsets_bytes = ((size_t)ndeleted + (size_t)nupdated) * sizeof(offset_number);
+   if (block_len < fixed_offsets_bytes)
+   {
+      return pgmoneta_format_and_append(buf, " (truncated vacuum block data)");
+   }
 
    /* Output deleted page offset number array */
    buf = pgmoneta_format_and_append(buf, ", deleted:");
@@ -464,17 +517,29 @@ pgmoneta_wal_delvacuum_desc(char* buf, char* block_data, uint16_t ndeleted, uint
     * that we could use.  Readability seems more important here.)
     */
    buf = pgmoneta_format_and_append(buf, ", updated: [");
-   updatedoffsets = (offset_number*)(block_data + ndeleted *
-                                                     sizeof(offset_number));
-   updates = (struct xl_btree_update*)((char*)updatedoffsets +
-                                       nupdated *
-                                          sizeof(offset_number));
+   updatedoffsets = (offset_number*)(block_data + (size_t)ndeleted * sizeof(offset_number));
+   ptr = (char*)updatedoffsets + (size_t)nupdated * sizeof(offset_number);
+   rem = block_len - fixed_offsets_bytes;
+
    for (int i = 0; i < nupdated; i++)
    {
       offset_number off = updatedoffsets[i];
+      uint16_t ndeletedtids;
+      size_t ptids_bytes;
 
-      assert(OFFSET_NUMBER_IS_VALID(off, block_size));
-      assert(updates->ndeletedtids > 0);
+      if ((block_size > 0 && !OFFSET_NUMBER_IS_VALID(off, block_size)) || rem < SIZE_OF_BTREE_UPDATE)
+      {
+         buf = pgmoneta_format_and_append(buf, " (truncated)");
+         break;
+      }
+
+      updates = (struct xl_btree_update*)ptr;
+      ndeletedtids = updates->ndeletedtids;
+      if (ndeletedtids == 0 || (size_t)ndeletedtids > (rem - SIZE_OF_BTREE_UPDATE) / sizeof(uint16_t))
+      {
+         buf = pgmoneta_format_and_append(buf, " (truncated)");
+         break;
+      }
 
       /*
        * "ptid" is the symbol name used when building each xl_btree_update's
@@ -482,15 +547,15 @@ pgmoneta_wal_delvacuum_desc(char* buf, char* block_data, uint16_t ndeleted, uint
        * xl_btree_update describes a subset of the existing TIDs to delete.
        */
       buf = pgmoneta_format_and_append(buf, "{ off: %u, nptids: %u, ptids: [",
-                                       off, updates->ndeletedtids);
-      for (int p = 0; p < updates->ndeletedtids; p++)
+                                       off, ndeletedtids);
+      for (int p = 0; p < ndeletedtids; p++)
       {
          uint16_t* ptid;
 
-         ptid = (uint16_t*)((char*)updates + SIZE_OF_BTREE_UPDATE) + p;
+         ptid = (uint16_t*)(ptr + SIZE_OF_BTREE_UPDATE) + p;
          buf = pgmoneta_format_and_append(buf, "%u", *ptid);
 
-         if (p < updates->ndeletedtids - 1)
+         if (p < ndeletedtids - 1)
          {
             buf = pgmoneta_format_and_append(buf, ", ");
          }
@@ -501,8 +566,9 @@ pgmoneta_wal_delvacuum_desc(char* buf, char* block_data, uint16_t ndeleted, uint
          buf = pgmoneta_format_and_append(buf, ", ");
       }
 
-      updates = (struct xl_btree_update*)((char*)updates + SIZE_OF_BTREE_UPDATE +
-                                          updates->ndeletedtids * sizeof(uint16_t));
+      ptids_bytes = (size_t)ndeletedtids * sizeof(uint16_t);
+      ptr += SIZE_OF_BTREE_UPDATE + ptids_bytes;
+      rem -= SIZE_OF_BTREE_UPDATE + ptids_bytes;
    }
    buf = pgmoneta_format_and_append(buf, "]");
 
@@ -512,8 +578,14 @@ pgmoneta_wal_delvacuum_desc(char* buf, char* block_data, uint16_t ndeleted, uint
 char*
 pgmoneta_wal_btree_desc(char* buf, struct decoded_xlog_record* record)
 {
-   char* rec = record->main_data;
-   uint8_t info = record->header.xl_info & ~XLR_INFO_MASK;
+   char* rec = XLOG_REC_GET_DATA(record);
+   uint32_t data_len = XLOG_REC_GET_DATA_LEN(record);
+   uint8_t info = XLOG_REC_GET_INFO(record) & ~XLR_INFO_MASK;
+
+   if (rec == NULL && info != XLOG_BTREE_META_CLEANUP)
+   {
+      return buf;
+   }
 
    switch (info)
    {
@@ -523,7 +595,10 @@ pgmoneta_wal_btree_desc(char* buf, struct decoded_xlog_record* record)
       case XLOG_BTREE_INSERT_POST:
       {
          struct xl_btree_insert* xlrec = (struct xl_btree_insert*)rec;
-         buf = pgmoneta_format_and_append(buf, "off: %u", xlrec->offnum);
+         if (data_len >= SIZE_OF_BTREE_INSERT)
+         {
+            buf = pgmoneta_format_and_append(buf, "off: %u", xlrec->offnum);
+         }
          break;
       }
       case XLOG_BTREE_SPLIT_L:
@@ -531,55 +606,88 @@ pgmoneta_wal_btree_desc(char* buf, struct decoded_xlog_record* record)
       {
          struct xl_btree_split* xlrec = (struct xl_btree_split*)rec;
 
-         buf = pgmoneta_format_and_append(buf, "level: %u, firstrightoff: %d, newitemoff: %d, postingoff: %d",
-                                          xlrec->level, xlrec->firstrightoff,
-                                          xlrec->newitemoff, xlrec->postingoff);
+         if (data_len >= SIZE_OF_BTREE_SPLIT)
+         {
+            buf = pgmoneta_format_and_append(buf, "level: %u, firstrightoff: %d, newitemoff: %d, postingoff: %d",
+                                             xlrec->level, xlrec->firstrightoff,
+                                             xlrec->newitemoff, xlrec->postingoff);
+         }
          break;
       }
       case XLOG_BTREE_DEDUP:
       {
          struct xl_btree_dedup* xlrec = (struct xl_btree_dedup*)rec;
 
-         buf = pgmoneta_format_and_append(buf, "nintervals: %u", xlrec->nintervals);
+         if (data_len >= SIZE_OF_BTREE_DEDUP)
+         {
+            buf = pgmoneta_format_and_append(buf, "nintervals: %u", xlrec->nintervals);
+         }
          break;
       }
       case XLOG_BTREE_VACUUM:
       {
          struct xl_btree_vacuum* xlrec = (struct xl_btree_vacuum*)rec;
 
+         if (data_len < SIZE_OF_BTREE_VACUUM)
+         {
+            break;
+         }
+
          buf = pgmoneta_format_and_append(buf, "ndeleted: %u, nupdated: %u",
                                           xlrec->ndeleted, xlrec->nupdated);
 
          if (XLogRecHasBlockData(record, 0))
          {
-            buf = pgmoneta_wal_delvacuum_desc(buf, pgmoneta_wal_get_record_block_data(record, 0, NULL),
+            size_t block_len = 0;
+            char* block_data = pgmoneta_wal_get_record_block_data(record, 0, &block_len);
+            buf = pgmoneta_wal_delvacuum_desc(buf, block_data, block_len,
                                               xlrec->ndeleted, xlrec->nupdated, record->block_size);
          }
          break;
       }
       case XLOG_BTREE_DELETE:
       {
-         struct xl_btree_delete* xlrec = pgmoneta_wal_create_xl_btree_delete();
-         xlrec->parse(xlrec, rec);
-         buf = xlrec->format(xlrec, buf);
-         free(xlrec);
+         size_t min_len = server_config->version >= 16   ? SIZE_OF_BTREE_DELETE_V16
+                          : server_config->version >= 14 ? SIZE_OF_BTREE_DELETE_V15
+                                                         : SIZE_OF_BTREE_DELETE_V13;
+         if (data_len >= min_len)
+         {
+            struct xl_btree_delete* xlrec = pgmoneta_wal_create_xl_btree_delete();
+            if (xlrec != NULL)
+            {
+               xlrec->parse(xlrec, rec);
+               buf = xlrec->format(xlrec, buf);
+               free(xlrec);
+            }
+         }
          break;
       }
       case XLOG_BTREE_MARK_PAGE_HALFDEAD:
       {
          struct xl_btree_mark_page_halfdead* xlrec = (struct xl_btree_mark_page_halfdead*)rec;
 
-         buf = pgmoneta_format_and_append(buf, "topparent: %u, leaf: %u, left: %u, right: %u",
-                                          xlrec->topparent, xlrec->leafblk, xlrec->leftblk, xlrec->rightblk);
+         if (data_len >= SIZE_OF_BTREE_MARK_HALFDEAD)
+         {
+            buf = pgmoneta_format_and_append(buf, "topparent: %u, leaf: %u, left: %u, right: %u",
+                                             xlrec->topparent, xlrec->leafblk, xlrec->leftblk, xlrec->rightblk);
+         }
          break;
       }
       case XLOG_BTREE_UNLINK_PAGE_META:
       case XLOG_BTREE_UNLINK_PAGE:
       {
-         struct xl_btree_unlink_page* xlrec = pgmoneta_wal_create_xl_btree_unlink_page();
-         xlrec->parse(xlrec, rec);
-         buf = xlrec->format(xlrec, buf);
-         free(xlrec);
+         size_t min_len = server_config->version >= 14 ? SIZE_OF_BTREE_UNLINK_PAGE_V14
+                                                       : SIZE_OF_BTREE_UNLINK_PAGE_V13;
+         if (data_len >= min_len)
+         {
+            struct xl_btree_unlink_page* xlrec = pgmoneta_wal_create_xl_btree_unlink_page();
+            if (xlrec != NULL)
+            {
+               xlrec->parse(xlrec, rec);
+               buf = xlrec->format(xlrec, buf);
+               free(xlrec);
+            }
+         }
 
          break;
       }
@@ -587,24 +695,45 @@ pgmoneta_wal_btree_desc(char* buf, struct decoded_xlog_record* record)
       {
          struct xl_btree_newroot* xlrec = (struct xl_btree_newroot*)rec;
 
-         buf = pgmoneta_format_and_append(buf, "level: %u", xlrec->level);
+         if (data_len >= SIZE_OF_BTREE_NEWROOT)
+         {
+            buf = pgmoneta_format_and_append(buf, "level: %u", xlrec->level);
+         }
          break;
       }
       case XLOG_BTREE_REUSE_PAGE:
       {
-         struct xl_btree_reuse_page* xlrec = pgmoneta_wal_create_xl_btree_reuse_page();
-         xlrec->parse(xlrec, rec);
-         buf = xlrec->format(xlrec, buf);
-         free(xlrec);
+         size_t min_len = server_config->version >= 16   ? SIZE_OF_BTREE_REUSE_PAGE_V16
+                          : server_config->version >= 14 ? SIZE_OF_BTREE_REUSE_PAGE_V15
+                                                         : SIZE_OF_BTREE_REUSE_PAGE_V13;
+         if (data_len >= min_len)
+         {
+            struct xl_btree_reuse_page* xlrec = pgmoneta_wal_create_xl_btree_reuse_page();
+            if (xlrec != NULL)
+            {
+               xlrec->parse(xlrec, rec);
+               buf = xlrec->format(xlrec, buf);
+               free(xlrec);
+            }
+         }
          break;
       }
       case XLOG_BTREE_META_CLEANUP:
       {
-         struct xl_btree_metadata* xlrec = pgmoneta_wal_create_xl_btree_metadata();
-
-         xlrec->parse(xlrec, pgmoneta_wal_get_record_block_data(record, 0, NULL));
-         buf = xlrec->format(xlrec, buf);
-         free(xlrec);
+         size_t block_len = 0;
+         char* block_data = pgmoneta_wal_get_record_block_data(record, 0, &block_len);
+         size_t min_len = server_config->version >= 14 ? SIZE_OF_BTREE_METADATA_V14
+                                                       : SIZE_OF_BTREE_METADATA_V13;
+         if (block_data != NULL && block_len >= min_len)
+         {
+            struct xl_btree_metadata* xlrec = pgmoneta_wal_create_xl_btree_metadata();
+            if (xlrec != NULL)
+            {
+               xlrec->parse(xlrec, block_data);
+               buf = xlrec->format(xlrec, buf);
+               free(xlrec);
+            }
+         }
          break;
       }
    }

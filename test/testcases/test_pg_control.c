@@ -44,6 +44,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <walfile/rm_btree.h>
 #include <walfile/rm_database.h>
 
 /*
@@ -584,6 +585,121 @@ MCTF_TEST(test_database_desc_main_data_len)
 
 cleanup:
    server_config = saved;
+   free(description);
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_btree_desc_bounds)
+{
+   struct server srv;
+   struct server* saved = server_config;
+   struct decoded_xlog_record record;
+   struct xl_btree_vacuum vac_main = {.ndeleted = 0, .nupdated = 1};
+   size_t vac_block_len = sizeof(offset_number) + SIZE_OF_BTREE_UPDATE + sizeof(uint16_t);
+   char* buf = NULL;
+   char* description = NULL;
+
+   memset(&srv, 0, sizeof(srv));
+   srv.version = 17;
+   server_config = &srv;
+
+   /* META_CLEANUP without block data must not crash */
+   memset(&record, 0, sizeof(record));
+   record.header.xl_rmid = RM_BTREE_ID;
+   record.header.xl_info = XLOG_BTREE_META_CLEANUP;
+   description = pgmoneta_wal_btree_desc(pgmoneta_append(NULL, "meta: "), &record);
+   MCTF_ASSERT(description != NULL && strcmp(description, "meta: ") == 0, cleanup,
+               "META_CLEANUP without block data must leave description unchanged");
+   free(description);
+   description = NULL;
+
+   /* META_CLEANUP with valid exact 25-byte block payload (no trailing struct padding) */
+   buf = calloc(1, offsetof(struct xl_btree_metadata_v14, allequalimage) + sizeof(bool));
+   MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "calloc meta failed");
+   ((struct xl_btree_metadata_v14*)buf)->last_cleanup_num_delpages = 7;
+   record.max_block_id = 0;
+   record.blocks[0].in_use = true;
+   record.blocks[0].has_data = true;
+   record.blocks[0].data = buf;
+   record.blocks[0].data_len = (uint16_t)(offsetof(struct xl_btree_metadata_v14, allequalimage) + sizeof(bool));
+   description = pgmoneta_wal_btree_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "last_cleanup_num_delpages: 7") != NULL, cleanup,
+               "valid 25-byte META_CLEANUP payload must be described");
+   free(description);
+   description = NULL;
+   free(buf);
+   buf = NULL;
+
+   /* VACUUM with truncated block data must not read past block_data_len or abort */
+   buf = calloc(1, sizeof(struct xl_btree_vacuum));
+   MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "calloc vacuum failed");
+   ((struct xl_btree_vacuum*)buf)->ndeleted = 4;
+   ((struct xl_btree_vacuum*)buf)->nupdated = 2;
+   memset(&record, 0, sizeof(record));
+   record.header.xl_rmid = RM_BTREE_ID;
+   record.header.xl_info = XLOG_BTREE_VACUUM;
+   record.block_size = 8192;
+   record.main_data = buf;
+   record.main_data_len = sizeof(struct xl_btree_vacuum);
+   record.max_block_id = 0;
+   record.blocks[0].in_use = true;
+   record.blocks[0].has_data = true;
+   record.blocks[0].data = buf;
+   record.blocks[0].data_len = 2;
+   description = pgmoneta_wal_btree_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "truncated vacuum block data") != NULL, cleanup,
+               "truncated VACUUM block data must be reported without over-reading");
+   free(description);
+   description = NULL;
+   free(buf);
+   buf = NULL;
+
+   /* VACUUM with missing block data must not dereference NULL */
+   buf = calloc(1, sizeof(struct xl_btree_vacuum));
+   MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "calloc vacuum null block failed");
+   ((struct xl_btree_vacuum*)buf)->ndeleted = 2;
+   record.blocks[0].data = NULL;
+   record.blocks[0].data_len = 0;
+   description = pgmoneta_wal_btree_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "missing block data") != NULL, cleanup,
+               "missing VACUUM block data must not crash");
+   free(description);
+   description = NULL;
+   free(buf);
+   buf = NULL;
+
+   /* VACUUM with truncated xl_btree_update posting list must not over-read */
+   buf = calloc(1, vac_block_len);
+   MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "calloc vacuum update failed");
+   *(offset_number*)buf = 1;
+   ((struct xl_btree_update*)(buf + sizeof(offset_number)))->ndeletedtids = 10;
+   record.main_data = (char*)&vac_main;
+   record.main_data_len = sizeof(vac_main);
+   record.blocks[0].data = buf;
+   record.blocks[0].data_len = (uint16_t)vac_block_len;
+   description = pgmoneta_wal_btree_desc(NULL, &record);
+   MCTF_ASSERT(description != NULL && strstr(description, "(truncated)") != NULL, cleanup,
+               "oversized ndeletedtids in VACUUM update must stop cleanly");
+   free(description);
+   description = NULL;
+   free(buf);
+   buf = NULL;
+
+   /* Truncated DELETE must not read past main_data_len */
+   buf = calloc(1, 4);
+   MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "calloc delete failed");
+   memset(&record, 0, sizeof(record));
+   record.header.xl_rmid = RM_BTREE_ID;
+   record.header.xl_info = XLOG_BTREE_DELETE;
+   record.main_data = buf;
+   record.main_data_len = 4;
+   description = pgmoneta_wal_btree_desc(pgmoneta_append(NULL, "del: "), &record);
+   MCTF_ASSERT(description != NULL && strcmp(description, "del: ") == 0, cleanup,
+               "truncated DELETE must not be described");
+
+cleanup:
+   server_config = saved;
+   free(buf);
    free(description);
    MCTF_FINISH();
 }
