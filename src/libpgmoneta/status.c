@@ -166,7 +166,7 @@ pgmoneta_status(SSL* ssl, int client_fd, uint8_t compression, uint8_t encryption
 
       if (strlen(config->common.servers[i].workspace) > 0)
       {
-         workspace_size = pgmoneta_directory_size(config->common.servers[i].workspace);
+         workspace_size = pgmoneta_free_space(config->common.servers[i].workspace);
       }
       else
       {
