@@ -48,6 +48,7 @@
 
 /* system */
 #include <assert.h>
+#include <ctype.h>
 #include <inttypes.h>
 #include <libgen.h>
 #include <stdint.h>
@@ -2251,6 +2252,134 @@ pgmoneta_wal_record_end_lsn(struct decoded_xlog_record* record)
 }
 
 static bool
+is_numeric(const char* s)
+{
+   if (s == NULL || s[0] == '\0')
+   {
+      return false;
+   }
+
+   for (size_t i = 0; s[i] != '\0'; i++)
+   {
+      if (!isdigit((unsigned char)s[i]))
+      {
+         return false;
+      }
+   }
+
+   return true;
+}
+
+static bool
+has_field_prefix(const char* rm_desc, const char* p, const char* prefix, size_t prefix_len)
+{
+   if ((size_t)(p - rm_desc) < prefix_len)
+   {
+      return false;
+   }
+
+   if (strncmp(p - prefix_len, prefix, prefix_len) != 0)
+   {
+      return false;
+   }
+
+   return (p - prefix_len == rm_desc) || !isalnum((unsigned char)*(p - prefix_len - 1));
+}
+
+static bool
+is_in_relids_list(const char* rm_desc, const char* p)
+{
+   const char* q = p;
+
+   while (q > rm_desc && (isdigit((unsigned char)q[-1]) || q[-1] == ' '))
+   {
+      q--;
+   }
+
+   return q < p && has_field_prefix(rm_desc, q, "relids", 6);
+}
+
+static bool
+is_valid_oid_slash_token(const char* rm_desc, const char* p, size_t oid_len, rmgr_id rm_id)
+{
+   const char* tok_start = p;
+   const char* tok_end = p + oid_len;
+   int slashes = 0;
+
+   while (tok_start > rm_desc && (isalnum((unsigned char)tok_start[-1]) || tok_start[-1] == '/'))
+   {
+      tok_start--;
+   }
+   while (*tok_end != '\0' && (isalnum((unsigned char)*tok_end) || *tok_end == '/'))
+   {
+      tok_end++;
+   }
+
+   for (const char* q = tok_start; q < tok_end; q++)
+   {
+      if (*q == '/')
+      {
+         if (q == tok_start || q + 1 == tok_end || q[-1] == '/')
+         {
+            return false;
+         }
+         slashes++;
+      }
+      else if (!isdigit((unsigned char)*q))
+      {
+         return false;
+      }
+   }
+
+   if (slashes == 1)
+   {
+      return rm_id == RM_DBASE_ID ||
+             has_field_prefix(rm_desc, tok_start, "dir ", 4) ||
+             has_field_prefix(rm_desc, tok_start, "to ", 3);
+   }
+
+   return slashes == 2;
+}
+
+static bool
+contains_oid(const char* rm_desc, const char* oid, rmgr_id rm_id)
+{
+   size_t oid_len;
+   const char* p;
+
+   if (rm_desc == NULL || oid == NULL || oid[0] == '\0')
+   {
+      return false;
+   }
+
+   oid_len = strlen(oid);
+   p = rm_desc;
+
+   while ((p = strstr(p, oid)) != NULL)
+   {
+      bool left_ok = (p == rm_desc) || !isdigit((unsigned char)p[-1]);
+      bool right_ok = !isdigit((unsigned char)p[oid_len]);
+      bool in_oid_field = (((p > rm_desc && p[-1] == '/') || p[oid_len] == '/') &&
+                           is_valid_oid_slash_token(rm_desc, p, oid_len, rm_id)) ||
+                          (rm_id == RM_TBLSPC_ID && p == rm_desc) ||
+                          has_field_prefix(rm_desc, p, "in DB ", 6) ||
+                          has_field_prefix(rm_desc, p, "relcache ", 9) ||
+                          has_field_prefix(rm_desc, p, "db_id ", 6) ||
+                          has_field_prefix(rm_desc, p, "ts_id ", 6) ||
+                          is_in_relids_list(rm_desc, p);
+
+      if (left_ok && right_ok && in_oid_field)
+      {
+         return true;
+      }
+
+      p++;
+   }
+
+   return false;
+}
+
+static bool
 is_included(char* rm, struct deque* rms, uint64_t s_lsn, uint64_t start_lsn, uint64_t e_lsn, uint64_t end_lsn,
             uint32_t xid, struct deque* xids, char** included_objects, char* rm_desc, uint32_t xl_info, rmgr_id rm_id)
 {
@@ -2329,68 +2458,58 @@ is_included(char* rm, struct deque* rms, uint64_t s_lsn, uint64_t start_lsn, uin
       }
    }
 
-   if (included_objects != NULL && rm_desc != NULL)
+   if (included_objects != NULL && included_objects[0] != NULL && rm_desc != NULL)
    {
+      typedef int (*oid_lookup_fn)(char*, char**);
+      static const oid_lookup_fn lookups[] = {
+         pgmoneta_get_relation_oid,
+         pgmoneta_get_database_oid,
+         pgmoneta_get_tablespace_oid,
+      };
       char* oid = NULL;
       bool included = false;
 
       for (int i = 0; included_objects[i] != NULL; i++)
       {
-         // If the object name is already there
-         if (pgmoneta_is_substring(included_objects[i], rm_desc))
+         // If the object name or direct OID is already there
+         if (is_numeric(included_objects[i])
+                ? contains_oid(rm_desc, included_objects[i], rm_id)
+                : pgmoneta_is_substring(included_objects[i], rm_desc))
          {
             included = true;
-            free(oid);
             break;
          }
 
-         // If the object name is not in rm_desc, then we need to get its oid
-         // and try to find it in the rm_desc again
-
-         // 1. The object maybe a relation
-         if (!pgmoneta_get_relation_oid(included_objects[i], &oid))
+         // If the object name is not in rm_desc, resolve its OID and check rm_desc again
+         for (size_t k = 0; k < sizeof(lookups) / sizeof(lookups[0]); k++)
          {
-            // If oid == included_objects[i], then the object was not found
-            // and we don't need to check for substring
-            if (oid != included_objects[i] && pgmoneta_is_substring(rm_desc, oid))
+            if (!lookups[k](included_objects[i], &oid))
             {
-               included = true;
-               free(oid);
-               break;
+               if (oid != NULL &&
+                   !pgmoneta_compare_string(oid, included_objects[i]) &&
+                   contains_oid(rm_desc, oid, rm_id))
+               {
+                  included = true;
+               }
             }
-         }
-
-         // 2. The object maybe a database
-         if (!pgmoneta_get_database_oid(included_objects[i], &oid))
-         {
-            // If oid == included_objects[i], then the object was not found
-            // and we don't need to check for substring
-            if (oid != included_objects[i] && pgmoneta_is_substring(rm_desc, oid))
-            {
-               included = true;
-               free(oid);
-               break;
-            }
-         }
-
-         // 3. The object maybe a tablespace
-         if (!pgmoneta_get_tablespace_oid(included_objects[i], &oid))
-         {
-            // If oid == included_objects[i], then the object was not found
-            // and we don't need to check for substring
-            if (oid != included_objects[i] && pgmoneta_is_substring(rm_desc, oid))
-            {
-               included = true;
-               free(oid);
-               break;
-            }
-         }
-
-         if (!included)
-         {
             free(oid);
-            goto no;
+            oid = NULL;
+
+            if (included)
+            {
+               break;
+            }
          }
+
+         if (included)
+         {
+            break;
+         }
+      }
+
+      if (!included)
+      {
+         goto no;
       }
    }
 
