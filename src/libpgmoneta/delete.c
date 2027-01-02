@@ -536,10 +536,8 @@ delete_wal_older_than(int srv, char* srv_wal, char* base)
 
          if (srv_wal != NULL)
          {
-            if (strcmp(file, srv_wal) < 0)
-            {
-               delete = true;
-            }
+            /* The names may differ in their .partial, compression and encryption suffixes */
+            delete = pgmoneta_wal_segment_is_older(file, srv_wal);
          }
          else
          {
