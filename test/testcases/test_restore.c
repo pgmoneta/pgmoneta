@@ -348,3 +348,91 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_pgmoneta_restore_truncated_after_rollup)
+{
+   char* zeros = NULL;
+   char* rel = NULL;
+   char* backup_dir = NULL;
+   char* save = NULL;
+   int number_of_backups = 0;
+   struct backup** backups = NULL;
+   char path[MAX_PATH];
+   char copy[MAX_PATH];
+   char filler[101];
+   char page[8192];
+   char zero[8192] = {0};
+   FILE* restored = NULL;
+   int stale = 0;
+   const char* version = getenv("TEST_PG_VERSION");
+
+   pgmoneta_test_setup();
+
+   if (version != NULL && atoi(version) < 16)
+   {
+      MCTF_SKIP("COPY leaves unwritten pages on PostgreSQL 16+; TEST_PG_VERSION=%s", version);
+   }
+
+   memset(filler, 'N', sizeof(filler) - 1);
+   filler[sizeof(filler) - 1] = '\0';
+   pgmoneta_snprintf(copy, sizeof(copy), "COPY trunc_t FROM PROGRAM 'seq -f %%.0f,%s 1000000 1020000' (FORMAT csv)", filler);
+
+   MCTF_ASSERT(pgmoneta_tsclient_mode("primary", "online", 0) == 0, cleanup, "mode online failed");
+   MCTF_ASSERT(pgmoneta_test_superuser_query("CREATE TABLE trunc_t (i int, p text) WITH (autovacuum_enabled = off)", NULL) == 0, cleanup, "create table failed");
+   MCTF_ASSERT(pgmoneta_test_superuser_query("INSERT INTO trunc_t SELECT g, repeat('S', 100) FROM generate_series(1, 200000) g", NULL) == 0, cleanup, "insert failed");
+   MCTF_ASSERT(pgmoneta_test_superuser_query("VACUUM (FREEZE) trunc_t", NULL) == 0, cleanup, "vacuum failed");
+   MCTF_ASSERT(pgmoneta_tsclient_backup("primary", NULL, false, NULL, 0) == 0, cleanup, "full backup failed");
+
+   /* the first incremental backup sees the truncated relation */
+   MCTF_ASSERT(pgmoneta_test_superuser_query("DELETE FROM trunc_t WHERE i > 120000", NULL) == 0, cleanup, "delete failed");
+   MCTF_ASSERT(pgmoneta_test_superuser_query("VACUUM trunc_t", NULL) == 0, cleanup, "vacuum failed");
+   MCTF_ASSERT(pgmoneta_tsclient_backup("primary", "newest", false, NULL, 0) == 0, cleanup, "first incremental backup failed");
+
+   /* the second one sees it extended again, COPY leaves pages that were never written */
+   MCTF_ASSERT(pgmoneta_test_superuser_query(copy, NULL) == 0, cleanup, "copy failed");
+   MCTF_ASSERT(pgmoneta_tsclient_backup("primary", "newest", false, NULL, 0) == 0, cleanup, "second incremental backup failed");
+
+   backup_dir = pgmoneta_get_server_backup(PRIMARY_SERVER);
+   MCTF_ASSERT(pgmoneta_load_infos(backup_dir, &number_of_backups, &backups) == 0 && number_of_backups == 3, cleanup, "failed to load the backups");
+   MCTF_ASSERT(pgmoneta_tsclient_delete("primary", backups[1]->label, false, 0) == 0, cleanup, "delete of the first incremental backup failed");
+   MCTF_ASSERT(pgmoneta_tsclient_restore("primary", "newest", "current", false, 0) == 0, cleanup, "restore failed");
+
+   /* pages that are zero in the source must be zero in the restored relation */
+   MCTF_ASSERT(pgmoneta_test_superuser_query("SELECT pg_relation_filepath('trunc_t')", &rel) == 0 && rel != NULL, cleanup, "no relation path");
+   MCTF_ASSERT(pgmoneta_test_superuser_query("SELECT string_agg(b::text, ',') FROM generate_series(0, pg_relation_size('trunc_t') / 8192 - 1) b "
+                                             "WHERE pg_read_binary_file(pg_relation_filepath('trunc_t'), b * 8192, 8192) = decode(repeat('00', 8192), 'hex')",
+                                             &zeros) == 0 &&
+                  zeros != NULL && zeros[0] >= '0' && zeros[0] <= '9',
+               cleanup, "no unwritten page in the relation");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/primary-%s/%s", TEST_RESTORE_DIR, backups[2]->label, rel);
+   restored = fopen(path, "r");
+   MCTF_ASSERT_PTR_NONNULL(restored, cleanup, "cannot open %s", path);
+
+   for (char* z = strtok_r(zeros, ",", &save); z != NULL; z = strtok_r(NULL, ",", &save))
+   {
+      MCTF_ASSERT(fseek(restored, atol(z) * 8192, SEEK_SET) == 0 && fread(page, 1, sizeof(page), restored) == sizeof(page), cleanup, "the restored relation is too short");
+      if (memcmp(page, zero, sizeof(zero)))
+      {
+         stale++;
+      }
+   }
+   MCTF_ASSERT_INT_EQ(stale, 0, cleanup, "pages from before the truncation were restored");
+
+cleanup:
+   if (restored != NULL)
+   {
+      fclose(restored);
+   }
+   for (int i = 0; i < number_of_backups; i++)
+   {
+      free(backups[i]);
+   }
+   free(backups);
+   free(backup_dir);
+   free(zeros);
+   free(rel);
+   pgmoneta_test_superuser_query("DROP TABLE IF EXISTS trunc_t", NULL);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}

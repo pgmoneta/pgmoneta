@@ -240,6 +240,7 @@ write_reconstructed_file_incremental(char* output_file_path,
                                      uint32_t block_length,
                                      struct rfile** source_map,
                                      struct rfile* latest_source,
+                                     uint32_t truncation_block_length,
                                      off_t* offset_map,
                                      uint32_t blocksz);
 
@@ -2207,7 +2208,7 @@ reconstruct_backup_file(int server,
       }
       else
       {
-         if (write_reconstructed_file_incremental(ofullpath, block_length, source_map, latest_source, offset_map, blocksz))
+         if (write_reconstructed_file_incremental(ofullpath, block_length, source_map, latest_source, truncation_block_length, offset_map, blocksz))
          {
             pgmoneta_log_error("reconstruct: fail to write reconstructed incremental file at %s", ofullpath);
             goto error;
@@ -2450,6 +2451,7 @@ write_reconstructed_file_incremental(char* output_file_path,
                                      uint32_t block_length,
                                      struct rfile** source_map,
                                      struct rfile* latest_source,
+                                     uint32_t truncation_block_length,
                                      off_t* offset_map,
                                      uint32_t blocksz)
 {
@@ -2465,10 +2467,13 @@ write_reconstructed_file_incremental(char* output_file_path,
 
    pgmoneta_log_debug("reconstruct incremental file %s", output_file_path);
 
+   // Blocks at or beyond truncation_block_length that no backup has were never written after
+   // the truncation. They are written as zero blocks, since a later restore would otherwise
+   // source them from a backup taken before the truncation.
    // build header
    for (uint32_t i = 0; i < block_length; i++)
    {
-      if (source_map[i] != NULL)
+      if (source_map[i] != NULL || i >= truncation_block_length)
       {
          num_blocks++;
       }
@@ -2497,7 +2502,7 @@ write_reconstructed_file_incremental(char* output_file_path,
 
    for (idx = 0; idx < block_length; idx++)
    {
-      if (source_map[idx] != NULL)
+      if (source_map[idx] != NULL || idx >= truncation_block_length)
       {
          memcpy(header + hdrptr, &idx, sizeof(idx));
          hdrptr += sizeof(idx);
@@ -2528,6 +2533,9 @@ write_reconstructed_file_incremental(char* output_file_path,
          {
             goto error;
          }
+      }
+      if (s != NULL || i >= truncation_block_length)
+      {
          if (fwrite(buffer, 1, blocksz, wfp) != blocksz)
          {
             pgmoneta_log_error("reconstruct: fail to write to file %s", output_file_path);
