@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static struct json*
@@ -109,6 +110,91 @@ cleanup:
    pgmoneta_json_destroy(response);
    pgmoneta_job_cleanup(PRIMARY_SERVER);
    pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
+MCTF_TEST(test_job_restore_retry_preserves_failed_result)
+{
+   struct main_configuration* config = NULL;
+   struct json* payload = NULL;
+   struct json* failed = NULL;
+   struct json* completed = NULL;
+   struct json* metadata = NULL;
+   void* saved_shmem = shmem;
+   const char* tmpdir = getenv("TMPDIR");
+   char directory[MAX_PATH];
+   char jobs[MAX_EXTRA_PATH];
+   char path[MAX_EXTRA_PATH];
+   char original_id[MISC_LENGTH];
+   char retry_id[MISC_LENGTH];
+   bool created = false;
+   bool same_second = false;
+   int length;
+
+   config = calloc(1, sizeof(*config));
+   MCTF_ASSERT_PTR_NONNULL(config, cleanup, "configuration allocation failed");
+   shmem = config;
+   MCTF_ASSERT_INT_EQ(pgmoneta_init_main_configuration(config), 0, cleanup, "configuration init failed");
+   config->common.number_of_servers = 1;
+
+   length = pgmoneta_snprintf(directory, sizeof(directory), "%s/pgmoneta-job-retry-XXXXXX", tmpdir != NULL ? tmpdir : "/tmp");
+   MCTF_ASSERT(length > 0 && (size_t)length < sizeof(directory), cleanup, "temporary directory path is too long");
+   MCTF_ASSERT_PTR_NONNULL(mkdtemp(directory), cleanup, "temporary directory creation failed");
+   created = true;
+   pgmoneta_snprintf(config->base_dir, sizeof(config->base_dir), "%s", directory);
+   pgmoneta_snprintf(jobs, sizeof(jobs), "%s/%s", directory, JOBS_DIR);
+   MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(jobs), 0, cleanup, "jobs directory creation failed");
+   MCTF_ASSERT_INT_EQ(chmod(jobs, S_IWUSR | S_IXUSR), 0, cleanup, "could not disable listing the jobs directory");
+
+   for (int attempt = 0; attempt < 5; attempt++)
+   {
+      time_t start = time(NULL);
+      MCTF_ASSERT_INT_EQ(pgmoneta_job_init(0, WORKFLOW_TYPE_RESTORE), 0, cleanup, "original restore job initialization failed");
+      pgmoneta_snprintf(original_id, sizeof(original_id), "%s", config->common.servers[0].job.id);
+      pgmoneta_job_update_state(0, JOB_STATE_RUNNING);
+      pgmoneta_job_owner_exited(getpid());
+      MCTF_ASSERT(!pgmoneta_job_is_active(0), cleanup, "failed restore job is still active");
+
+      MCTF_ASSERT_INT_EQ(pgmoneta_job_init(0, WORKFLOW_TYPE_RESTORE), 0, cleanup, "retry restore job initialization failed");
+      if (time(NULL) == start)
+      {
+         same_second = true;
+         break;
+      }
+
+      pgmoneta_job_cleanup(0);
+   }
+
+   MCTF_ASSERT(same_second, cleanup, "could not start both restore jobs in the same second");
+   pgmoneta_snprintf(retry_id, sizeof(retry_id), "%s", config->common.servers[0].job.id);
+   MCTF_ASSERT(strcmp(original_id, retry_id) != 0, cleanup, "retry reused the original job ID");
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_create(&payload), 0, cleanup, "job payload allocation failed");
+   pgmoneta_job_update_state(0, JOB_STATE_COMPLETED);
+   MCTF_ASSERT_INT_EQ(pgmoneta_job_finish(0, payload), 0, cleanup, "retry job finish failed");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/%s%s%s", jobs, JOB_FILE_PREFIX, original_id, JOB_FILE_EXTENSION);
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_read_file(path, &failed), 0, cleanup, "original job result is missing");
+   metadata = (struct json*)pgmoneta_json_get(failed, MANAGEMENT_CATEGORY_JOB);
+   MCTF_ASSERT_PTR_NONNULL(metadata, cleanup, "original job metadata is missing");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get(metadata, MANAGEMENT_ARGUMENT_JOB_STATE), "Failed", cleanup, "original job state changed");
+
+   pgmoneta_snprintf(path, sizeof(path), "%s/%s%s%s", jobs, JOB_FILE_PREFIX, retry_id, JOB_FILE_EXTENSION);
+   MCTF_ASSERT_INT_EQ(pgmoneta_json_read_file(path, &completed), 0, cleanup, "retry job result is missing");
+   metadata = (struct json*)pgmoneta_json_get(completed, MANAGEMENT_CATEGORY_JOB);
+   MCTF_ASSERT_PTR_NONNULL(metadata, cleanup, "retry job metadata is missing");
+   MCTF_ASSERT_STR_EQ((char*)pgmoneta_json_get(metadata, MANAGEMENT_ARGUMENT_JOB_STATE), "Completed", cleanup, "retry job did not complete");
+
+cleanup:
+   pgmoneta_json_destroy(payload);
+   pgmoneta_json_destroy(failed);
+   pgmoneta_json_destroy(completed);
+   shmem = saved_shmem;
+   free(config);
+   if (created)
+   {
+      chmod(jobs, S_IRWXU);
+      pgmoneta_delete_directory(directory);
+   }
    MCTF_FINISH();
 }
 

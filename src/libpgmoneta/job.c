@@ -36,9 +36,14 @@
 #include <workflow.h>
 
 /* system */
+#include <errno.h>
+#include <inttypes.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
-#define NAME "job"
+#define NAME                    "job"
+#define JOB_ID_TIMESTAMP_LENGTH 14
+#define JOB_ID_SEQUENCE_LENGTH  20
 
 static int
 job_include_job_in_payload(int server, struct json* payload);
@@ -114,7 +119,6 @@ pgmoneta_job_init(int server_id, int workflow_type)
    job->workflow_type = workflow_type;
 
    atomic_store(&job->current_phase, PHASE_NONE);
-   atomic_store(&job->state, JOB_STATE_STARTING);
 
    if (job_gen_id(job, job_management_tp_wkflw_tp(workflow_type)))
    {
@@ -124,6 +128,7 @@ pgmoneta_job_init(int server_id, int workflow_type)
    memset(&job->finished_at, 0, sizeof(job->finished_at));
    job_set_timestamp(&job->started_at);
    job_set_timestamp(&job->updated_at);
+   atomic_store(&job->state, JOB_STATE_STARTING);
 
    return 0;
 }
@@ -1656,6 +1661,7 @@ job_parse_id(char* id, int* server_id, int* command, char** timestamp)
    int server_id_l = -1;
    int command_l = -1;
    int consumed = 0;
+   size_t timestamp_length;
 
    if (id == NULL)
    {
@@ -1670,7 +1676,9 @@ job_parse_id(char* id, int* server_id, int* command, char** timestamp)
 
    command_l = job_command_type(command_str);
 
-   if (server_id_l < 0 || server_id_l >= NUMBER_OF_SERVERS || command_l == -1 || strlen(timestamp_l) != 14)
+   timestamp_length = strlen(timestamp_l);
+   if (server_id_l < 0 || server_id_l >= NUMBER_OF_SERVERS || command_l == -1 ||
+       (timestamp_length != JOB_ID_TIMESTAMP_LENGTH && timestamp_length != JOB_ID_TIMESTAMP_LENGTH + JOB_ID_SEQUENCE_LENGTH))
    {
       return 1;
    }
@@ -1700,32 +1708,66 @@ job_parse_id(char* id, int* server_id, int* command, char** timestamp)
 static int
 job_gen_id(struct job* job, int command)
 {
-   time_t t;
-   char timestamp[15];
-   struct tm* tm_info;
+   struct main_configuration* config = (struct main_configuration*)shmem;
+   time_t now = time(NULL);
+   struct tm tm_info;
+   struct timespec monotonic;
+   struct stat info;
+   char timestamp[JOB_ID_TIMESTAMP_LENGTH + 1];
+   char id[MISC_LENGTH];
+   char path[MAX_EXTRA_PATH];
+   uint64_t sequence;
+   int length;
 
-   if (job == NULL || job->server_id < 0 || job->server_id >= NUMBER_OF_SERVERS)
+   if (job == NULL || job->server_id < 0 || job->server_id >= NUMBER_OF_SERVERS ||
+       now == (time_t)-1 || localtime_r(&now, &tm_info) == NULL ||
+       strftime(timestamp, sizeof(timestamp), "%Y%m%d%H%M%S", &tm_info) != JOB_ID_TIMESTAMP_LENGTH ||
+       clock_gettime(CLOCK_MONOTONIC, &monotonic) != 0)
    {
       return -1;
    }
 
-   time(&t);
-
-   tm_info = localtime(&t);
-
-   if (tm_info == NULL)
+   sequence = (uint64_t)monotonic.tv_sec * 1000000000 + (uint64_t)monotonic.tv_nsec;
+   if (sequence <= job->last_id_sequence)
    {
-      return -1;
+      sequence = job->last_id_sequence + 1;
    }
 
-   strftime(timestamp, sizeof(timestamp), "%Y%m%d%H%M%S", tm_info);
-
-   if (pgmoneta_snprintf(job->id, sizeof(job->id), "s%d-%s-%s", job->server_id, job_command_name(command), timestamp) < 0)
+   for (; sequence < UINT64_MAX; sequence++)
    {
-      return -1;
+      length = pgmoneta_snprintf(id, sizeof(id), "s%d-%s-%s%0*" PRIu64, job->server_id,
+                                 job_command_name(command), timestamp, JOB_ID_SEQUENCE_LENGTH, sequence);
+      if (length < 0 || (size_t)length >= sizeof(id))
+      {
+         return -1;
+      }
+
+      pgmoneta_snprintf(path, sizeof(path), "%s/%s/%s%s%s", config->base_dir, JOBS_DIR, JOB_FILE_PREFIX, id, JOB_FILE_EXTENSION);
+      if (lstat(path, &info) == 0)
+      {
+         continue;
+      }
+      if (errno != ENOENT)
+      {
+         return -1;
+      }
+
+      pgmoneta_snprintf(path, sizeof(path), "%s/%s/%s%s%s", config->base_dir, JOBS_DIR, JOB_FILE_PREFIX, id, JOB_FILE_TEMP_EXTENSION);
+      if (lstat(path, &info) == 0)
+      {
+         continue;
+      }
+      if (errno != ENOENT)
+      {
+         return -1;
+      }
+
+      memcpy(job->id, id, length + 1);
+      job->last_id_sequence = sequence;
+      return 0;
    }
 
-   return 0;
+   return -1;
 }
 
 static char*
