@@ -1086,3 +1086,83 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_walinfo_read_mappings_from_json_array)
+{
+   char map_path[MAX_PATH];
+   int map_fd = -1;
+   bool unlink_map = false;
+   FILE* mf = NULL;
+   char* oid = NULL;
+
+   pgmoneta_test_setup();
+
+   pgmoneta_snprintf(map_path, sizeof(map_path), "%s/pgmoneta-oid-array-XXXXXX", TEST_BASE_DIR);
+   map_fd = mkstemp(map_path);
+   MCTF_ASSERT(map_fd != -1, cleanup, "mkstemp map_path failed");
+   mf = fdopen(map_fd, "w");
+   MCTF_ASSERT_PTR_NONNULL(mf, cleanup, "fdopen map_path failed");
+   map_fd = -1;
+   unlink_map = true;
+   fputs("{\"tablespaces\":[{\"pg_default\":\"1663\"}],\"databases\":[{\"mydb\":\"16384\",\"postgres\":\"5\"}],\"relations\":[{\"public.t\":\"24576\"}]}\n", mf);
+   fclose(mf);
+   mf = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_mappings_from_json(map_path), 0, cleanup,
+                      "read_mappings_from_json should accept array-form mappings");
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_get_tablespace_oid("pg_default", &oid), 0, cleanup, "get_tablespace_oid failed");
+   MCTF_ASSERT_STR_EQ(oid, "1663", cleanup, "tablespace OID mismatch");
+   free(oid);
+   oid = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_get_database_oid("mydb", &oid), 0, cleanup, "get_database_oid failed");
+   MCTF_ASSERT_STR_EQ(oid, "16384", cleanup, "database OID mismatch");
+   free(oid);
+   oid = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_get_database_oid("postgres", &oid), 0, cleanup, "get_database_oid postgres failed");
+   MCTF_ASSERT_STR_EQ(oid, "5", cleanup, "postgres database OID mismatch");
+   free(oid);
+   oid = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_get_relation_oid("public.t", &oid), 0, cleanup, "get_relation_oid failed");
+   MCTF_ASSERT_STR_EQ(oid, "24576", cleanup, "relation OID mismatch");
+   free(oid);
+   oid = NULL;
+
+   mf = fopen(map_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(mf, cleanup, "fopen map_path failed");
+   fputs("{\"databases\":[{}]}\n", mf);
+   fclose(mf);
+   mf = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_mappings_from_json(map_path), 1, cleanup,
+                      "empty object array element should fail cleanly");
+
+   mf = fopen(map_path, "w");
+   MCTF_ASSERT_PTR_NONNULL(mf, cleanup, "fopen map_path failed");
+   fputs("{\"databases\":[\"16384\"]}\n", mf);
+   fclose(mf);
+   mf = NULL;
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_read_mappings_from_json(map_path), 1, cleanup,
+                      "non-object array element should fail cleanly");
+
+cleanup:
+   free(oid);
+   if (mf != NULL)
+   {
+      fclose(mf);
+   }
+   if (map_fd != -1)
+   {
+      close(map_fd);
+   }
+   if (unlink_map)
+   {
+      unlink(map_path);
+   }
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}

@@ -1790,9 +1790,38 @@ pgmoneta_read_mappings_from_json(char* mappings_path)
          }
          else if (section->type == JSONArray)
          {
-            total_entries += pgmoneta_json_array_length(section);
+            if (pgmoneta_json_iterator_create(section, &iter))
+            {
+               goto error;
+            }
+            while (pgmoneta_json_iterator_next(iter))
+            {
+               if (iter->value != NULL && iter->value->type == ValueJSON)
+               {
+                  struct json* item = (struct json*)pgmoneta_value_data(iter->value);
+                  if (item != NULL && item->type == JSONItem)
+                  {
+                     struct art* art_tree = (struct art*)item->elements;
+                     total_entries += art_tree->size;
+                  }
+               }
+            }
+            pgmoneta_json_iterator_destroy(iter);
+            iter = NULL;
          }
       }
+   }
+
+   if (oidMappings != NULL)
+   {
+      for (int j = 0; j < mappings_size; j++)
+      {
+         free(oidMappings[j].name);
+      }
+      free(oidMappings);
+      oidMappings = NULL;
+      mappings_size = 0;
+      enable_translation = false;
    }
 
    oidMappings = (oid_mapping*)malloc(total_entries * sizeof(oid_mapping));
@@ -1835,7 +1864,15 @@ pgmoneta_read_mappings_from_json(char* mappings_path)
             }
             while (pgmoneta_json_iterator_next(iter))
             {
-               struct json* item = (struct json*)iter->value;
+               struct json* item = NULL;
+
+               if (iter->value == NULL || iter->value->type != ValueJSON)
+               {
+                  pgmoneta_json_iterator_destroy(iter);
+                  goto error;
+               }
+
+               item = (struct json*)pgmoneta_value_data(iter->value);
                if (item == NULL || item->type != JSONItem)
                {
                   pgmoneta_json_iterator_destroy(iter);
@@ -1851,6 +1888,12 @@ pgmoneta_read_mappings_from_json(char* mappings_path)
                while (pgmoneta_json_iterator_next(inner_iter))
                {
                   char* name = inner_iter->key;
+                  if (inner_iter->value == NULL || inner_iter->value->type != ValueString || index >= total_entries)
+                  {
+                     pgmoneta_json_iterator_destroy(inner_iter);
+                     pgmoneta_json_iterator_destroy(iter);
+                     goto error;
+                  }
                   oid_str = (char*)inner_iter->value->data;
                   oid = (int)strtol(oid_str, NULL, 10);
 
@@ -1866,13 +1909,21 @@ pgmoneta_read_mappings_from_json(char* mappings_path)
       }
    }
 
-   mappings_size = total_entries;
+   mappings_size = index;
    pgmoneta_json_destroy(root);
    enable_translation = true;
 
    return 0;
 
 error:
+   for (int j = 0; j < index; j++)
+   {
+      free(oidMappings[j].name);
+   }
+   free(oidMappings);
+   oidMappings = NULL;
+   mappings_size = 0;
+   enable_translation = false;
    pgmoneta_json_destroy(root);
    return 1;
 }
