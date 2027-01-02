@@ -216,6 +216,18 @@ int
 pgmoneta_get_relation_oid(char* name, char** oid);
 
 /**
+ * Determine the WAL streaming start point from an archive directory
+ * @param basedir The WAL archive directory
+ * @param segsize The WAL segment size in bytes
+ * @param timeline [out] The starting timeline (0 if archive has no WAL segments)
+ * @param high32 [out] The high 32 bits of the starting LSN
+ * @param low32 [out] The low 32 bits of the starting LSN
+ * @return 0 on success, otherwise 1
+ */
+int
+pgmoneta_wal_find_streaming_start(char* basedir, int segsize, uint32_t* timeline, uint32_t* high32, uint32_t* low32);
+
+/**
  * WAL compress/encrypt
  * @param srv The server
  * @param argv The argv
