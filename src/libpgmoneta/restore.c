@@ -3719,7 +3719,7 @@ copy_tablespaces_hotstandby(int server, char* from, char* to, char* tblspc_mappi
                   k = pgmoneta_remove_whitespace(k_part);
                   v = pgmoneta_remove_whitespace(v_part);
 
-                  if (k != NULL && k != k_part && v != NULL && v != v_part)
+                  if (k != NULL && strlen(k) > 0 && v != NULL && strlen(v) > 0)
                   {
                      if (pgmoneta_compare_string(k, backup->tablespaces_oids[i]) || pgmoneta_compare_string(k, backup->tablespaces_paths[i]))
                      {
@@ -3728,14 +3728,8 @@ copy_tablespaces_hotstandby(int server, char* from, char* to, char* tblspc_mappi
                      }
                   }
 
-                  if (k != k_part)
-                  {
-                     free(k);
-                  }
-                  if (v != v_part)
-                  {
-                     free(v);
-                  }
+                  free(k);
+                  free(v);
 
                   if (found)
                   {
