@@ -220,6 +220,14 @@ pgmoneta_relink(char* from, char* to, struct workers* workers)
       goto error;
    }
 
+   /* The next backup has no links in a directory it doesn't have, like the one of a dropped database */
+   if (to_dir == NULL && errno == ENOENT)
+   {
+      errno = 0;
+      closedir(from_dir);
+      return 0;
+   }
+
    if (to_dir == NULL)
    {
       goto error;

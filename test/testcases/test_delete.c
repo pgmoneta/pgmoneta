@@ -51,6 +51,25 @@ cleanup:
    MCTF_FINISH();
 }
 
+// The directory of a dropped database is only in the oldest backup
+MCTF_TEST(test_pgmoneta_delete_after_drop_database)
+{
+   pgmoneta_test_setup();
+
+   MCTF_ASSERT(pgmoneta_test_superuser_query("CREATE DATABASE delete_dropped_db", NULL) == 0, cleanup, "failed to create the database");
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "first backup failed");
+   MCTF_ASSERT(pgmoneta_test_superuser_query("DROP DATABASE delete_dropped_db", NULL) == 0, cleanup, "failed to drop the database");
+   MCTF_ASSERT(pgmoneta_test_add_backup() == 0, cleanup, "second backup failed");
+
+   MCTF_ASSERT(pgmoneta_tsclient_delete("primary", "oldest", false, 0) == 0, cleanup, "delete of the oldest backup failed");
+   MCTF_ASSERT(pgmoneta_tsclient_restore("primary", "newest", "current", false, 0) == 0, cleanup, "restore of the remaining backup failed");
+
+cleanup:
+   pgmoneta_test_superuser_query("DROP DATABASE IF EXISTS delete_dropped_db", NULL);
+   pgmoneta_test_basedir_cleanup();
+   MCTF_FINISH();
+}
+
 MCTF_TEST_NEGATIVE(test_pgmoneta_delete_retained_backup_rejects_delete)
 {
    pgmoneta_test_setup();

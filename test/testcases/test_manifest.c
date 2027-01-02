@@ -1055,6 +1055,7 @@ MCTF_TEST_NEGATIVE(test_link_workflow_cleanup_and_error_propagation)
    char b1_data[MAX_PATH] = {0};
    char b2_data[MAX_PATH] = {0};
    char b1_sub[MAX_PATH] = {0};
+   char b2_sub[MAX_PATH] = {0};
    char b1_file[MAX_PATH] = {0};
    char b2_file[MAX_PATH] = {0};
    char b1_manifest[MAX_PATH] = {0};
@@ -1092,6 +1093,7 @@ MCTF_TEST_NEGATIVE(test_link_workflow_cleanup_and_error_propagation)
    pgmoneta_snprintf(b1_data, sizeof(b1_data), "%s/data", b1_dir);
    pgmoneta_snprintf(b2_data, sizeof(b2_data), "%s/data", b2_dir);
    pgmoneta_snprintf(b1_sub, sizeof(b1_sub), "%s/missing_in_target", b1_data);
+   pgmoneta_snprintf(b2_sub, sizeof(b2_sub), "%s/missing_in_target", b2_data);
    pgmoneta_snprintf(b1_file, sizeof(b1_file), "%s/same.dat", b1_data);
    pgmoneta_snprintf(b2_file, sizeof(b2_file), "%s/same.dat", b2_data);
    pgmoneta_snprintf(b1_manifest, sizeof(b1_manifest), "%s/backup.manifest", b1_dir);
@@ -1107,7 +1109,15 @@ MCTF_TEST_NEGATIVE(test_link_workflow_cleanup_and_error_propagation)
    MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b2_data), 0, cleanup, "Failed to create b2_data");
    MCTF_ASSERT_INT_EQ(pgmoneta_mkdir(b1_sub), 0, cleanup, "Failed to create b1_sub");
 
-   /* Missing target subdirectory must fail pgmoneta_relink */
+   /* Nothing links into a subdirectory that the target doesn't have */
+   MCTF_ASSERT_INT_EQ(pgmoneta_relink(b1_data, b2_data, NULL), 0, cleanup,
+                      "pgmoneta_relink must skip a directory that the target doesn't have");
+
+   /* A target that can't be opened as a directory must fail pgmoneta_relink */
+   fp = fopen(b2_sub, "w");
+   MCTF_ASSERT_PTR_NONNULL(fp, cleanup, "Failed to create b2_sub");
+   fclose(fp);
+   fp = NULL;
    MCTF_ASSERT_INT_EQ(pgmoneta_relink(b1_data, b2_data, NULL), 1, cleanup,
                       "pgmoneta_relink must propagate recursive directory open errors");
 
