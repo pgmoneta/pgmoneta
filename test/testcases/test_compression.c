@@ -1868,3 +1868,76 @@ cleanup:
    pgmoneta_test_teardown();
    MCTF_FINISH();
 }
+
+MCTF_TEST_NEGATIVE(test_lz4_stream_truncated)
+{
+   char payload[1024];
+   unsigned char* compressed = NULL;
+   size_t compressed_size = 0;
+   size_t compressed_cap = 0;
+   struct compressor* c = NULL;
+   struct compressor* d1 = NULL;
+   struct compressor* d2 = NULL;
+   char out[1024];
+   size_t produced = 0;
+   bool finished = false;
+
+   pgmoneta_test_setup();
+
+   for (size_t i = 0; i < sizeof(payload); i++)
+   {
+      payload[i] = (char)('a' + (i % 26));
+   }
+
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4_compressor_create(&c), 0, cleanup, "lz4 compressor create failed");
+   pgmoneta_compressor_prepare(c, payload, sizeof(payload), true);
+
+   compressed_cap = 2048;
+   compressed = malloc(compressed_cap);
+   MCTF_ASSERT_PTR_NONNULL(compressed, cleanup, "failed to allocate compressed buffer");
+
+   while (!finished)
+   {
+      if (compressed_size == compressed_cap)
+      {
+         unsigned char* tmp = realloc(compressed, compressed_cap * 2);
+         MCTF_ASSERT_PTR_NONNULL(tmp, cleanup, "failed to grow compressed buffer");
+         compressed = tmp;
+         compressed_cap *= 2;
+      }
+      MCTF_ASSERT_INT_EQ(c->compress(c, compressed + compressed_size, compressed_cap - compressed_size, &produced, &finished),
+                         0, cleanup, "lz4 compress failed");
+      compressed_size += produced;
+   }
+   MCTF_ASSERT(compressed_size > 8, cleanup, "compressed stream unexpectedly small");
+
+   /* Single-chunk truncated mid-block with last_chunk = true must fail */
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4_compressor_create(&d1), 0, cleanup, "lz4 decompressor create failed");
+   pgmoneta_compressor_prepare(d1, compressed, compressed_size - 1, true);
+   finished = false;
+   MCTF_ASSERT_INT_EQ(d1->decompress(d1, out, sizeof(out), &produced, &finished), 1,
+                      cleanup, "truncated lz4 block in single chunk must fail");
+   MCTF_ASSERT(finished, cleanup, "finished must be true on error");
+
+   /* Multi-chunk entering LZ4_NEED_DATA then ending mid-block must fail */
+   MCTF_ASSERT_INT_EQ(pgmoneta_lz4_compressor_create(&d2), 0, cleanup, "lz4 decompressor create failed");
+   pgmoneta_compressor_prepare(d2, compressed, 6, false);
+   finished = false;
+   MCTF_ASSERT_INT_EQ(d2->decompress(d2, out, sizeof(out), &produced, &finished), 0,
+                      cleanup, "partial lz4 block with last_chunk = false should request more data");
+   MCTF_ASSERT(finished, cleanup, "finished must be true after consuming partial input");
+
+   pgmoneta_compressor_prepare(d2, compressed + 6, 1, true);
+   finished = false;
+   MCTF_ASSERT_INT_EQ(d2->decompress(d2, out, sizeof(out), &produced, &finished), 1,
+                      cleanup, "truncated lz4 block in LZ4_NEED_DATA with last_chunk = true must fail");
+   MCTF_ASSERT(finished, cleanup, "finished must be true on error");
+
+cleanup:
+   pgmoneta_compressor_destroy(d2);
+   pgmoneta_compressor_destroy(d1);
+   pgmoneta_compressor_destroy(c);
+   free(compressed);
+   pgmoneta_test_teardown();
+   MCTF_FINISH();
+}

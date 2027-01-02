@@ -850,13 +850,23 @@ lz4_compressor_decompress(struct compressor* compressor, void* out_buf, size_t o
       // read new data from buffer, our buffer is actually slightly larger than the claimed capacity because
       // compressed data could be larger
       bytes_to_read = MIN(sizeof(this->in_buf[this->in_buf_idx]) - this->in_size, this->super.in_size - this->super.in_pos);
-      memcpy(this->in_buf[this->in_buf_idx] + this->in_size, this->super.in_buf + this->super.in_pos, bytes_to_read);
+      if (bytes_to_read > 0)
+      {
+         memcpy(this->in_buf[this->in_buf_idx] + this->in_size, this->super.in_buf + this->super.in_pos, bytes_to_read);
+      }
       this->in_size += bytes_to_read;
       this->super.in_pos += bytes_to_read;
       if (this->in_size >= this->compressed_bytes)
       {
          this->state = LZ4_PROCESS;
       }
+   }
+
+   if (this->state == LZ4_NEED_DATA && this->super.last_chunk && this->super.in_pos == this->super.in_size)
+   {
+      pgmoneta_log_error("lz4 compressor: truncated block at end of stream");
+      *finished = true;
+      goto error;
    }
 
    if (this->state == LZ4_PROCESS)
