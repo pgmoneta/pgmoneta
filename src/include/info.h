@@ -138,7 +138,7 @@ struct backup
    char extra[MAX_EXTRA_PATH];                                    /**< The extra directory */
    int type;                                                      /**< The backup type */
    char parent_label[MISC_LENGTH];                                /**< The label of backup's parent, only used when backup is incremental */
-} __attribute__((aligned(64)));
+};
 
 /**
  * Update backup information: annotate
