@@ -3226,10 +3226,9 @@ cleanup_workspaces(int server, struct deque* labels)
 static int
 construct_backup_label_chain(int server, char* newest_label, char* oldest_label, bool inclusive, struct deque** labels)
 {
-   struct backup* bck = NULL;
-   char* server_dir = NULL;
-   char label[MISC_LENGTH];
    struct deque* l = NULL;
+
+   *labels = NULL;
 
    if (pgmoneta_compare_string(newest_label, oldest_label))
    {
@@ -3237,77 +3236,21 @@ construct_backup_label_chain(int server, char* newest_label, char* oldest_label,
       goto error;
    }
 
-   server_dir = pgmoneta_get_server_backup(server);
-   pgmoneta_deque_create(false, &l);
-
-   pgmoneta_load_info(server_dir, newest_label, &bck);
-   if (bck == NULL)
+   if (pgmoneta_get_backup_chain(server, newest_label, oldest_label, &l, NULL))
    {
-      pgmoneta_log_error("Unable to find backup %s", newest_label);
       goto error;
    }
 
-   if (inclusive)
+   if (!inclusive)
    {
-      pgmoneta_deque_add(l, NULL, (uintptr_t)bck->label, ValueString);
-   }
-
-   /*
-    * 4 cases: 1.oldest label isn't specified, full backup is not found, then the chain is breaking due to missing full backup
-    * 2. oldest label isn't specified, full backup is found, then we are restoring into full backup
-    * 3. oldest label is specified, oldest backup is not found, then the oldest backup is not in the chain
-    * 4. oldest label is specified, oldest backup is found, then the oldest backup's type determines what we are restoring into
-    */
-   if (oldest_label == NULL)
-   {
-      while (bck->type != TYPE_FULL)
-      {
-         memset(label, 0, MISC_LENGTH);
-         memcpy(label, bck->parent_label, sizeof(bck->parent_label));
-         free(bck);
-         bck = NULL;
-
-         pgmoneta_load_info(server_dir, label, &bck);
-
-         if (bck == NULL)
-         {
-            pgmoneta_log_error("Unable to find backup %s", label);
-            goto error;
-         }
-
-         pgmoneta_deque_add(l, NULL, (uintptr_t)label, ValueString);
-      }
-   }
-   else
-   {
-      while (!pgmoneta_compare_string(bck->label, oldest_label))
-      {
-         memset(label, 0, MISC_LENGTH);
-         memcpy(label, bck->parent_label, sizeof(bck->parent_label));
-         free(bck);
-         bck = NULL;
-
-         pgmoneta_load_info(server_dir, label, &bck);
-
-         if (bck == NULL)
-         {
-            pgmoneta_log_error("Unable to find backup %s", label);
-            goto error;
-         }
-
-         pgmoneta_deque_add(l, NULL, (uintptr_t)label, ValueString);
-      }
+      free((char*)pgmoneta_deque_poll(l, NULL));
    }
 
    *labels = l;
 
-   free(bck);
-   free(server_dir);
    return 0;
 
 error:
-   free(bck);
-   free(server_dir);
    pgmoneta_deque_destroy(l);
    return 1;
 }

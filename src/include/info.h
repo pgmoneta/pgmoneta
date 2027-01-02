@@ -35,6 +35,7 @@ extern "C" {
 
 /* pgmoneta */
 #include <pgmoneta.h>
+#include <deque.h>
 #include <json.h>
 
 /* system */
@@ -80,6 +81,8 @@ extern "C" {
 #define TYPE_FULL                      0
 #define TYPE_INCREMENTAL               1
 #define TYPE_DIFFERENTIAL              2 // Not supported by pgmoneta
+
+#define MAX_CHAIN_DEPTH                10000
 
 #define VALID_UNKNOWN                  -1
 #define VALID_FALSE                    0
@@ -208,6 +211,23 @@ pgmoneta_get_backup_parent(int server, struct backup* backup, struct backup** pa
  */
 int
 pgmoneta_get_backup_root(int server, struct backup* backup, struct backup** root);
+
+/**
+ * Get the incremental chain of a backup from its backup.info files, walking
+ * each parent once: the backup first, then its parents, ending with the full
+ * backup or with oldest_label. Fails on a missing backup or parent, an
+ * incremental without a parent, a backup that appears twice (a cycle), a
+ * chain deeper than MAX_CHAIN_DEPTH, or an oldest_label that is not in the chain.
+ * @param server The server
+ * @param label The backup label
+ * @param oldest_label The last backup of the chain, or NULL for the full backup
+ * @param chain The labels, as ValueString (caller destroys). On failure it holds
+ *              the labels read before the problem, or NULL
+ * @param problem The reason the chain is broken (caller frees), or NULL to log it instead
+ * @return 0 upon success, otherwise 1
+ */
+int
+pgmoneta_get_backup_chain(int server, char* label, char* oldest_label, struct deque** chain, char** problem);
 
 /**
  * Get the child for a backup

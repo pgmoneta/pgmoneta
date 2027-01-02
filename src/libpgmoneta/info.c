@@ -28,7 +28,9 @@
 
 /* pgmoneta */
 #include <pgmoneta.h>
+#include <art.h>
 #include <backup.h>
+#include <deque.h>
 #include <info.h>
 #include <logging.h>
 #include <management.h>
@@ -813,8 +815,9 @@ error:
 int
 pgmoneta_get_backup_root(int server, struct backup* backup, struct backup** root)
 {
+   char* d = NULL;
    struct backup* p = NULL;
-   struct backup* bck = NULL;
+   struct deque* chain = NULL;
 
    *root = NULL;
 
@@ -828,27 +831,152 @@ pgmoneta_get_backup_root(int server, struct backup* backup, struct backup** root
       goto error;
    }
 
-   if (pgmoneta_get_backup_parent(server, backup, &p))
+   if (pgmoneta_get_backup_chain(server, backup->label, NULL, &chain, NULL))
    {
       goto error;
    }
 
-   while (p->type != TYPE_FULL)
+   d = pgmoneta_get_server_backup(server);
+
+   if (d == NULL || pgmoneta_load_info(d, (char*)pgmoneta_deque_peek_last(chain, NULL), &p) || p == NULL)
    {
-      if (pgmoneta_get_backup_parent(server, p, &bck))
-      {
-         goto error;
-      }
-      free(p);
-      p = bck;
+      goto error;
    }
 
    *root = p;
+
+   pgmoneta_deque_destroy(chain);
+   free(d);
 
    return 0;
 
 error:
    free(p);
+   pgmoneta_deque_destroy(chain);
+   free(d);
+
+   return 1;
+}
+
+int
+pgmoneta_get_backup_chain(int server, char* label, char* oldest_label, struct deque** chain, char** problem)
+{
+   char* d = NULL;
+   char* reason = NULL;
+   char current[MISC_LENGTH];
+   struct backup* bck = NULL;
+   struct deque* labels = NULL;
+   struct art* seen = NULL;
+   int depth = 0;
+
+   *chain = NULL;
+
+   if (problem != NULL)
+   {
+      *problem = NULL;
+   }
+
+   if (label == NULL || strlen(label) == 0)
+   {
+      reason = pgmoneta_append(NULL, "no backup");
+      goto error;
+   }
+
+   d = pgmoneta_get_server_backup(server);
+
+   if (d == NULL || pgmoneta_deque_create(false, &labels) || pgmoneta_art_create(&seen))
+   {
+      reason = pgmoneta_append(NULL, "out of memory");
+      goto error;
+   }
+
+   pgmoneta_snprintf(current, sizeof(current), "%s", label);
+
+   while (true)
+   {
+      /* load_info returns an empty struct (no label) when backup.info is
+       * absent, so an empty label means the backup is gone */
+      if (pgmoneta_load_info(d, current, &bck) || bck == NULL || strlen(bck->label) == 0)
+      {
+         reason = pgmoneta_format_and_append(NULL, "backup %s is missing or unreadable (broken chain)", current);
+         goto error;
+      }
+
+      if (pgmoneta_art_contains_key(seen, bck->label))
+      {
+         reason = pgmoneta_format_and_append(NULL, "backup %s appears twice in the chain (cyclic chain)", bck->label);
+         goto error;
+      }
+
+      if (++depth > MAX_CHAIN_DEPTH)
+      {
+         reason = pgmoneta_append(NULL, "incremental chain exceeds the maximum depth");
+         goto error;
+      }
+
+      if (pgmoneta_art_insert(seen, bck->label, (uintptr_t)true, ValueBool) ||
+          pgmoneta_deque_add(labels, NULL, (uintptr_t)bck->label, ValueString))
+      {
+         reason = pgmoneta_append(NULL, "out of memory");
+         goto error;
+      }
+
+      if (oldest_label != NULL && pgmoneta_compare_string(bck->label, oldest_label))
+      {
+         break;
+      }
+
+      if (bck->type != TYPE_INCREMENTAL)
+      {
+         if (oldest_label != NULL)
+         {
+            reason = pgmoneta_format_and_append(NULL, "backup %s is not in the chain of %s", oldest_label, label);
+            goto error;
+         }
+         break;
+      }
+
+      if (strlen(bck->parent_label) == 0)
+      {
+         reason = pgmoneta_format_and_append(NULL, "incremental backup %s has no parent (dangling chain)", bck->label);
+         goto error;
+      }
+
+      pgmoneta_snprintf(current, sizeof(current), "%s", bck->parent_label);
+      free(bck);
+      bck = NULL;
+   }
+
+   *chain = labels;
+
+   free(bck);
+   pgmoneta_art_destroy(seen);
+   free(d);
+
+   return 0;
+
+error:
+
+   if (problem != NULL)
+   {
+      *problem = reason;
+   }
+   else
+   {
+      pgmoneta_log_error("Backup %s: %s", label != NULL ? label : "", reason != NULL ? reason : "broken chain");
+      free(reason);
+   }
+
+   free(bck);
+   pgmoneta_art_destroy(seen);
+   free(d);
+
+   if (labels != NULL && pgmoneta_deque_size(labels) == 0)
+   {
+      pgmoneta_deque_destroy(labels);
+      labels = NULL;
+   }
+   *chain = labels;
 
    return 1;
 }

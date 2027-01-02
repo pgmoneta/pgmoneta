@@ -49,9 +49,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-#define NAME            "verify"
-
-#define MAX_CHAIN_DEPTH 1000000
+#define NAME "verify"
 
 /*
  * Check whether the incremental backup chain is restorable from its metadata.
@@ -64,9 +62,9 @@
 static int
 verify_chain_broken(int server, struct backup* backup, char** problem)
 {
-   struct backup* current = NULL;
-   struct backup* owned = NULL;
-   int depth = 0;
+   char* d = NULL;
+   struct deque* chain = NULL;
+   struct deque_iterator* iter = NULL;
    int broken = 0;
 
    *problem = NULL;
@@ -76,53 +74,48 @@ verify_chain_broken(int server, struct backup* backup, char** problem)
       return 0;
    }
 
-   current = backup;
-
-   while (current->type == TYPE_INCREMENTAL)
+   if (pgmoneta_get_backup_chain(server, backup->label, NULL, &chain, problem))
    {
-      struct backup* parent = NULL;
-
-      if (depth++ > MAX_CHAIN_DEPTH)
-      {
-         *problem = pgmoneta_append(NULL, "incremental chain exceeds the maximum depth or is cyclic");
-         broken = 1;
-         break;
-      }
-
-      if (strlen(current->parent_label) == 0)
-      {
-         *problem = pgmoneta_append(NULL, "incremental backup has no parent (dangling chain)");
-         broken = 1;
-         break;
-      }
-
-      if (pgmoneta_get_backup_parent(server, current, &parent) || parent == NULL || strlen(parent->label) == 0)
-      {
-         /* load_info returns an empty struct (no label) when backup.info is
-          * absent, so an empty label means the parent is gone, not full. */
-         *problem = pgmoneta_format_and_append(NULL, "parent backup %s is missing or unreadable (broken chain)", current->parent_label);
-         broken = 1;
-         free(parent);
-         break;
-      }
-
-      if (parent->valid == VALID_FALSE)
-      {
-         *problem = pgmoneta_format_and_append(NULL, "backup %s in the chain is marked invalid", parent->label);
-         broken = 1;
-         free(parent);
-         break;
-      }
-
-      if (owned != NULL)
-      {
-         free(owned);
-      }
-      owned = parent;
-      current = parent;
+      pgmoneta_deque_destroy(chain);
+      return 1;
    }
 
-   free(owned);
+   d = pgmoneta_get_server_backup(server);
+
+   if (d == NULL || pgmoneta_deque_iterator_create(chain, &iter))
+   {
+      *problem = pgmoneta_append(NULL, "out of memory while checking the chain");
+      broken = 1;
+      goto done;
+   }
+
+   /* The first label is the backup itself; only its ancestors are checked */
+   pgmoneta_deque_iterator_next(iter);
+
+   while (!broken && pgmoneta_deque_iterator_next(iter))
+   {
+      char* label = (char*)iter->value->data;
+      struct backup* parent = NULL;
+
+      if (pgmoneta_load_info(d, label, &parent) || parent == NULL || strlen(parent->label) == 0)
+      {
+         *problem = pgmoneta_format_and_append(NULL, "parent backup %s is missing or unreadable (broken chain)", label);
+         broken = 1;
+      }
+      else if (parent->valid == VALID_FALSE)
+      {
+         *problem = pgmoneta_format_and_append(NULL, "backup %s in the chain is marked invalid", label);
+         broken = 1;
+      }
+
+      free(parent);
+   }
+
+done:
+
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(chain);
+   free(d);
 
    return broken;
 }
@@ -1338,52 +1331,56 @@ done:
 int
 pgmoneta_verify_sha512_chain(int server, char* label, bool self, bool missing_ok, struct deque* failed)
 {
-   char current[MISC_LENGTH];
-   char* backup_dir = NULL;
-   struct backup* bck = NULL;
+   char* problem = NULL;
+   struct deque* chain = NULL;
+   struct deque_iterator* iter = NULL;
    int ret = 0;
    struct main_configuration* config;
 
    config = (struct main_configuration*)shmem;
 
-   backup_dir = pgmoneta_get_server_backup(server);
-   pgmoneta_snprintf(current, sizeof(current), "%s", label);
-
-   while (true)
+   /* Get the whole chain from backup.info before hashing any of it, so a
+    * broken or cyclic chain fails without reading backup files */
+   if (pgmoneta_get_backup_chain(server, label, NULL, &chain, &problem))
    {
-      if (pgmoneta_load_info(backup_dir, current, &bck) || bck == NULL)
-      {
-         pgmoneta_log_error("Verify: %s: unable to find backup %s", config->common.servers[server].name, current);
-         ret = 1;
-         break;
-      }
-
-      if (self || !pgmoneta_compare_string(current, label))
-      {
-         int r = pgmoneta_verify_sha512(server, current, missing_ok, failed);
-
-         if (r == 2)
-         {
-            pgmoneta_log_warn("Verify: %s/%s has no backup.sha512, not checked", config->common.servers[server].name, current);
-         }
-         else if (r != 0)
-         {
-            ret = 1;
-         }
-      }
-
-      if (bck->type != TYPE_INCREMENTAL)
-      {
-         break;
-      }
-
-      pgmoneta_snprintf(current, sizeof(current), "%s", bck->parent_label);
-      free(bck);
-      bck = NULL;
+      pgmoneta_log_error("Verify: %s/%s: %s", config->common.servers[server].name, label, problem != NULL ? problem : "broken chain");
+      ret = 1;
+      goto done;
    }
 
-   free(bck);
-   free(backup_dir);
+   if (pgmoneta_deque_iterator_create(chain, &iter))
+   {
+      ret = 1;
+      goto done;
+   }
+
+   while (pgmoneta_deque_iterator_next(iter))
+   {
+      char* current = (char*)iter->value->data;
+      int r = 0;
+
+      if (!self && pgmoneta_compare_string(current, label))
+      {
+         continue;
+      }
+
+      r = pgmoneta_verify_sha512(server, current, missing_ok, failed);
+
+      if (r == 2)
+      {
+         pgmoneta_log_warn("Verify: %s/%s has no backup.sha512, not checked", config->common.servers[server].name, current);
+      }
+      else if (r != 0)
+      {
+         ret = 1;
+      }
+   }
+
+done:
+
+   pgmoneta_deque_iterator_destroy(iter);
+   pgmoneta_deque_destroy(chain);
+   free(problem);
 
    return ret;
 }
