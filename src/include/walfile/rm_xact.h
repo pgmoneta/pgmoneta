@@ -548,20 +548,24 @@ pgmoneta_wal_parse_xact_commit_v15(struct xl_xact_parsed_commit* wrapper, void* 
  *
  * @param info The additional information inside the record
  * @param xlrec The main data of the record
+ * @param data_len The length of the record's main data in bytes
  * @param parsed [out] The parsed contents
+ * @return 0 on success, 1 if the record is truncated or invalid
  */
-void
-pgmoneta_wal_parse_commit_record_l15(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xact_parsed_commit_v14* parsed);
+int
+pgmoneta_wal_parse_commit_record_l15(uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, struct xl_xact_parsed_commit_v14* parsed);
 
 /**
  * Parses a commit record for versions greater than or equal to 15
  *
  * @param info The additional information inside the record
  * @param xlrec The main data of the record
+ * @param data_len The length of the record's main data in bytes
  * @param parsed [out] The parsed contents
+ * @return 0 on success, 1 if the record is truncated or invalid
  */
-void
-pgmoneta_wal_parse_commit_record_ge15(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xact_parsed_commit_v15* parsed);
+int
+pgmoneta_wal_parse_commit_record_ge15(uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, struct xl_xact_parsed_commit_v15* parsed);
 
 /**
  * Formats a commit record for version 14 into a human-readable string.
@@ -622,24 +626,28 @@ void
 pgmoneta_wal_parse_xl_xact_parsed_abort_v15(struct xl_xact_parsed_abort* wrapper, void* rec);
 
 /**
- * Parses a abort record for versions less than 15
+ * Parses an abort record for versions less than 15
  *
  * @param info The additional information inside the record
  * @param xlrec The main data of the record
+ * @param data_len The length of the record's main data in bytes
  * @param parsed [out] The parsed contents
+ * @return 0 on success, 1 if the record is truncated or invalid
  */
-void
-pgmoneta_wal_parse_abort_record_l15(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact_parsed_abort_v14* parsed);
+int
+pgmoneta_wal_parse_abort_record_l15(uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len, struct xl_xact_parsed_abort_v14* parsed);
 
 /**
- * Parses a abort record for versions greater than equal to 15
+ * Parses an abort record for versions greater than equal to 15
  *
  * @param info The additional information inside the record
  * @param xlrec The main data of the record
+ * @param data_len The length of the record's main data in bytes
  * @param parsed [out] The parsed contents
+ * @return 0 on success, 1 if the record is truncated or invalid
  */
-void
-pgmoneta_wal_parse_abort_record_ge15(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact_parsed_abort_v15* parsed);
+int
+pgmoneta_wal_parse_abort_record_ge15(uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len, struct xl_xact_parsed_abort_v15* parsed);
 
 /**
  * Format a transaction abort record (v14) as a string.

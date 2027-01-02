@@ -31,32 +31,38 @@
 #include <walfile/rm_xact.h>
 #include <utils.h>
 
+#include <stddef.h>
 #include <string.h>
 
 typedef struct xl_xact_xinfo xl_xact_xinfo;
 
 static char* xact_desc_relations(char* buf, char* label, int nrels, struct rel_file_node* xnodes);
 
-static char* xact_desc_commit_v14(char* buf, uint8_t info, struct xl_xact_commit* xlrec, rep_origin_id origin_id);
-static char* xact_desc_abort_v14(char* buf, uint8_t info, struct xl_xact_abort* xlrec);
+static char* xact_desc_commit_v14(char* buf, uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, rep_origin_id origin_id);
+static char* xact_desc_abort_v14(char* buf, uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len);
 static char* xact_desc_prepare_v14(char* buf, uint8_t info, struct xl_xact_prepare_v14* xlrec, uint32_t data_len);
 
-static char* xact_desc_commit_v15(char* buf, uint8_t info, struct xl_xact_commit* xlrec, rep_origin_id origin_id);
-static char* xact_desc_abort_v15(char* buf, uint8_t info, struct xl_xact_abort* xlrec);
+static char* xact_desc_commit_v15(char* buf, uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, rep_origin_id origin_id);
+static char* xact_desc_abort_v15(char* buf, uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len);
 static char* xact_desc_prepare_v15(char* buf, uint8_t info, struct xl_xact_prepare_v15* xlrec, uint32_t data_len);
 
-static char* xact_desc_assignment(char* buf, struct xl_xact_assignment* xlrec);
+static char* xact_desc_assignment(char* buf, struct xl_xact_assignment* xlrec, uint32_t data_len);
 static char* xact_desc_subxacts(char* buf, int nsubxacts, transaction_id* subxacts);
 static size_t xact_stats_item_size(void);
 
-void parse_abort_record_v14(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact_parsed_abort_v14* parsed);
-void parse_abort_record_v15(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact_parsed_abort_v15* parsed);
+static int xact_read_counted_section(char** data, size_t* rem, size_t header_size, int count, size_t elem_size);
+static int xact_read_twophase(char** data, size_t* rem, uint32_t xinfo, transaction_id* xid, char** gid);
+static int xact_read_origin(char** data, size_t* rem, xlog_rec_ptr* origin_lsn, timestamp_tz* origin_timestamp);
+static int xact_prepare_slice(char** bufptr, size_t* rem, int32_t count, size_t elem_size, void** out);
+
+int parse_abort_record_v14(uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len, struct xl_xact_parsed_abort_v14* parsed);
+int parse_abort_record_v15(uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len, struct xl_xact_parsed_abort_v15* parsed);
 
 int parse_prepare_record_v14(uint8_t info, struct xl_xact_prepare_v14* xlrec, uint32_t data_len, xl_xact_parsed_prepare_v14* parsed);
 int parse_prepare_record_v15(uint8_t info, struct xl_xact_prepare_v15* xlrec, uint32_t data_len, xl_xact_parsed_prepare_v15* parsed);
 
-void parse_commit_record_v14(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xact_parsed_commit_v14* parsed);
-void parse_commit_record_v15(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xact_parsed_commit_v15* parsed);
+int parse_commit_record_v14(uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, struct xl_xact_parsed_commit_v14* parsed);
+int parse_commit_record_v15(uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, struct xl_xact_parsed_commit_v15* parsed);
 
 /**
  * Parses a version 14 xl_xact_prepare record.
@@ -377,28 +383,28 @@ pgmoneta_wal_parse_xl_xact_parsed_abort_v15(struct xl_xact_parsed_abort* wrapper
    memcpy(&wrapper->data.v15.origin_timestamp, ptr, sizeof(timestamp_tz));
 }
 
-void
-pgmoneta_wal_parse_commit_record_l15(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xact_parsed_commit_v14* parsed)
+int
+pgmoneta_wal_parse_commit_record_l15(uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, struct xl_xact_parsed_commit_v14* parsed)
 {
-   parse_commit_record_v14(info, xlrec, parsed);
+   return parse_commit_record_v14(info, xlrec, data_len, parsed);
 }
 
-void
-pgmoneta_wal_parse_commit_record_ge15(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xact_parsed_commit_v15* parsed)
+int
+pgmoneta_wal_parse_commit_record_ge15(uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, struct xl_xact_parsed_commit_v15* parsed)
 {
-   parse_commit_record_v15(info, xlrec, parsed);
+   return parse_commit_record_v15(info, xlrec, data_len, parsed);
 }
 
-void
-pgmoneta_wal_parse_abort_record_l15(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact_parsed_abort_v14* parsed)
+int
+pgmoneta_wal_parse_abort_record_l15(uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len, struct xl_xact_parsed_abort_v14* parsed)
 {
-   parse_abort_record_v14(info, xlrec, parsed);
+   return parse_abort_record_v14(info, xlrec, data_len, parsed);
 }
 
-void
-pgmoneta_wal_parse_abort_record_ge15(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact_parsed_abort_v15* parsed)
+int
+pgmoneta_wal_parse_abort_record_ge15(uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len, struct xl_xact_parsed_abort_v15* parsed)
 {
-   parse_abort_record_v15(info, xlrec, parsed);
+   return parse_abort_record_v15(info, xlrec, data_len, parsed);
 }
 
 char*
@@ -434,10 +440,13 @@ xact_desc_relations(char* buf, char* label, int nrels,
 }
 
 static char*
-xact_desc_commit_v14(char* buf, uint8_t info, struct xl_xact_commit* xlrec, rep_origin_id origin_id)
+xact_desc_commit_v14(char* buf, uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, rep_origin_id origin_id)
 {
    struct xl_xact_parsed_commit_v14 parsed;
-   parse_commit_record_v14(info, xlrec, &parsed);
+   if (parse_commit_record_v14(info, xlrec, data_len, &parsed))
+   {
+      return buf;
+   }
 
    /* If this is a prepared xact, show the xid of the original xact */
    if (TRANSACTION_ID_IS_VALID(parsed.twophase_xid))
@@ -471,10 +480,13 @@ xact_desc_commit_v14(char* buf, uint8_t info, struct xl_xact_commit* xlrec, rep_
 }
 
 static char*
-xact_desc_commit_v15(char* buf, uint8_t info, struct xl_xact_commit* xlrec, rep_origin_id origin_id)
+xact_desc_commit_v15(char* buf, uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, rep_origin_id origin_id)
 {
    struct xl_xact_parsed_commit_v15 parsed;
-   parse_commit_record_v15(info, xlrec, &parsed);
+   if (parse_commit_record_v15(info, xlrec, data_len, &parsed))
+   {
+      return buf;
+   }
 
    /* If this is a prepared xact, show the xid of the original xact */
    if (TRANSACTION_ID_IS_VALID(parsed.twophase_xid))
@@ -508,11 +520,14 @@ xact_desc_commit_v15(char* buf, uint8_t info, struct xl_xact_commit* xlrec, rep_
 }
 
 static char*
-xact_desc_abort_v14(char* buf, uint8_t info, struct xl_xact_abort* xlrec)
+xact_desc_abort_v14(char* buf, uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len)
 {
    struct xl_xact_parsed_abort_v14 parsed;
 
-   parse_abort_record_v14(info, xlrec, &parsed);
+   if (parse_abort_record_v14(info, xlrec, data_len, &parsed))
+   {
+      return buf;
+   }
 
    /* If this is a prepared xact, show the xid of the original xact */
    if (TRANSACTION_ID_IS_VALID(parsed.twophase_xid))
@@ -529,11 +544,14 @@ xact_desc_abort_v14(char* buf, uint8_t info, struct xl_xact_abort* xlrec)
    return buf;
 }
 static char*
-xact_desc_abort_v15(char* buf, uint8_t info, struct xl_xact_abort* xlrec)
+xact_desc_abort_v15(char* buf, uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len)
 {
    struct xl_xact_parsed_abort_v15 parsed;
 
-   parse_abort_record_v15(info, xlrec, &parsed);
+   if (parse_abort_record_v15(info, xlrec, data_len, &parsed))
+   {
+      return buf;
+   }
 
    /* If this is a prepared xact, show the xid of the original xact */
    if (TRANSACTION_ID_IS_VALID(parsed.twophase_xid))
@@ -570,7 +588,7 @@ xact_desc_prepare_v14(char* buf, uint8_t info, struct xl_xact_prepare_v14* xlrec
    buf = xact_desc_subxacts(buf, parsed.nsubxacts, parsed.subxacts);
 
    buf = pgmoneta_wal_standby_desc_invalidations(buf, parsed.nmsgs, parsed.msgs, parsed.db_id,
-                                                 parsed.ts_id, xlrec);
+                                                 parsed.ts_id, xlrec->initfileinval);
    return buf;
 }
 static char*
@@ -598,10 +616,22 @@ xact_desc_prepare_v15(char* buf, uint8_t info, struct xl_xact_prepare_v15* xlrec
 }
 
 static char*
-xact_desc_assignment(char* buf, struct xl_xact_assignment* xlrec)
+xact_desc_assignment(char* buf, struct xl_xact_assignment* xlrec, uint32_t data_len)
 {
+   size_t hdr = offsetof(struct xl_xact_assignment, xsub);
    int i;
 
+   if (xlrec == NULL || data_len < hdr)
+   {
+      return buf;
+   }
+
+   if (xlrec->nsubxacts < 0 || (size_t)xlrec->nsubxacts > (data_len - hdr) / sizeof(transaction_id))
+   {
+      return buf;
+   }
+
+   buf = pgmoneta_format_and_append(buf, "xtop %u: ", xlrec->xtop);
    buf = pgmoneta_format_and_append(buf, "subxacts:");
 
    for (i = 0; i < xlrec->nsubxacts; i++)
@@ -646,6 +676,7 @@ char*
 pgmoneta_wal_xact_desc(char* buf, struct decoded_xlog_record* record)
 {
    char* rec = XLOG_REC_GET_DATA(record);
+   uint32_t data_len = XLOG_REC_GET_DATA_LEN(record);
    uint8_t info = XLOG_REC_GET_INFO(record) & XLOG_XACT_OPMASK;
 
    if (info == XLOG_XACT_COMMIT || info == XLOG_XACT_COMMIT_PREPARED)
@@ -654,11 +685,11 @@ pgmoneta_wal_xact_desc(char* buf, struct decoded_xlog_record* record)
 
       if (server_config->version >= 15)
       {
-         buf = xact_desc_commit_v15(buf, XLOG_REC_GET_INFO(record), xlrec, XLOG_REC_GET_ORIGIN(record));
+         buf = xact_desc_commit_v15(buf, XLOG_REC_GET_INFO(record), xlrec, data_len, XLOG_REC_GET_ORIGIN(record));
       }
       else
       {
-         buf = xact_desc_commit_v14(buf, XLOG_REC_GET_INFO(record), xlrec, XLOG_REC_GET_ORIGIN(record));
+         buf = xact_desc_commit_v14(buf, XLOG_REC_GET_INFO(record), xlrec, data_len, XLOG_REC_GET_ORIGIN(record));
       }
    }
    else if (info == XLOG_XACT_ABORT || info == XLOG_XACT_ABORT_PREPARED)
@@ -666,11 +697,11 @@ pgmoneta_wal_xact_desc(char* buf, struct decoded_xlog_record* record)
       struct xl_xact_abort* xlrec = (struct xl_xact_abort*)rec;
       if (server_config->version >= 15)
       {
-         buf = xact_desc_abort_v15(buf, XLOG_REC_GET_INFO(record), xlrec);
+         buf = xact_desc_abort_v15(buf, XLOG_REC_GET_INFO(record), xlrec, data_len);
       }
       else
       {
-         buf = xact_desc_abort_v14(buf, XLOG_REC_GET_INFO(record), xlrec);
+         buf = xact_desc_abort_v14(buf, XLOG_REC_GET_INFO(record), xlrec, data_len);
       }
    }
    else if (info == XLOG_XACT_PREPARE)
@@ -678,12 +709,12 @@ pgmoneta_wal_xact_desc(char* buf, struct decoded_xlog_record* record)
       if (server_config->version >= 15)
       {
          struct xl_xact_prepare_v15* xlrec = (struct xl_xact_prepare_v15*)rec;
-         buf = xact_desc_prepare_v15(buf, XLOG_REC_GET_INFO(record), xlrec, XLOG_REC_GET_DATA_LEN(record));
+         buf = xact_desc_prepare_v15(buf, XLOG_REC_GET_INFO(record), xlrec, data_len);
       }
       else
       {
          struct xl_xact_prepare_v14* xlrec = (struct xl_xact_prepare_v14*)rec;
-         buf = xact_desc_prepare_v14(buf, XLOG_REC_GET_INFO(record), xlrec, XLOG_REC_GET_DATA_LEN(record));
+         buf = xact_desc_prepare_v14(buf, XLOG_REC_GET_INFO(record), xlrec, data_len);
       }
    }
    else if (info == XLOG_XACT_ASSIGNMENT)
@@ -695,86 +726,212 @@ pgmoneta_wal_xact_desc(char* buf, struct decoded_xlog_record* record)
        * interested in the top-level xid that issued the record and which
        * xids are being reported here.
        */
-      buf = pgmoneta_format_and_append(buf, "xtop %u: ", xlrec->xtop);
-      buf = xact_desc_assignment(buf, xlrec);
+      buf = xact_desc_assignment(buf, xlrec, data_len);
    }
    else if (info == XLOG_XACT_INVALIDATIONS)
    {
       struct xl_xact_invals* xlrec = (struct xl_xact_invals*)rec;
 
-      buf = pgmoneta_wal_standby_desc_invalidations(buf, xlrec->nmsgs, xlrec->msgs, InvalidOid,
-                                                    InvalidOid, false);
+      if (rec != NULL && data_len >= MIN_SIZE_OF_XACT_INVALS &&
+          xlrec->nmsgs >= 0 &&
+          (size_t)xlrec->nmsgs <= (data_len - MIN_SIZE_OF_XACT_INVALS) / sizeof(union shared_invalidation_message))
+      {
+         buf = pgmoneta_wal_standby_desc_invalidations(buf, xlrec->nmsgs, xlrec->msgs, InvalidOid,
+                                                       InvalidOid, false);
+      }
    }
    return buf;
 }
 
+static int
+xact_read_counted_section(char** data, size_t* rem, size_t header_size, int count, size_t elem_size)
+{
+   size_t elem_bytes;
+
+   if (*rem < header_size || count < 0)
+   {
+      return 1;
+   }
+   if (elem_size > 0 && (size_t)count > (*rem - header_size) / elem_size)
+   {
+      return 1;
+   }
+
+   elem_bytes = (size_t)count * elem_size;
+   *data += header_size + elem_bytes;
+   *rem -= header_size + elem_bytes;
+   return 0;
+}
+
+static int
+xact_read_twophase(char** data, size_t* rem, uint32_t xinfo, transaction_id* xid, char** gid)
+{
+   struct xl_xact_twophase* xl_twophase;
+
+   if (*rem < sizeof(struct xl_xact_twophase))
+   {
+      return 1;
+   }
+
+   xl_twophase = (struct xl_xact_twophase*)(*data);
+   *xid = xl_twophase->xid;
+   *data += sizeof(struct xl_xact_twophase);
+   *rem -= sizeof(struct xl_xact_twophase);
+
+   if (xinfo & XACT_XINFO_HAS_GID)
+   {
+      size_t gid_len = strnlen(*data, *rem);
+      if (gid_len == *rem)
+      {
+         return 1;
+      }
+      *gid = pgmoneta_append_bytes(NULL, *data, gid_len, 0);
+      *data += gid_len + 1;
+      *rem -= gid_len + 1;
+   }
+
+   return 0;
+}
+
+static int
+xact_read_origin(char** data, size_t* rem, xlog_rec_ptr* origin_lsn, timestamp_tz* origin_timestamp)
+{
+   struct xl_xact_origin xl_origin;
+
+   if (*rem < sizeof(xl_origin))
+   {
+      return 1;
+   }
+
+   memcpy(&xl_origin, *data, sizeof(xl_origin));
+   *origin_lsn = xl_origin.origin_lsn;
+   *origin_timestamp = xl_origin.origin_timestamp;
+   *data += sizeof(xl_origin);
+   *rem -= sizeof(xl_origin);
+   return 0;
+}
+
+static int
+xact_prepare_slice(char** bufptr, size_t* rem, int32_t count, size_t elem_size, void** out)
+{
+   size_t bytes;
+   size_t aligned;
+
+   if (count < 0)
+   {
+      return 1;
+   }
+   if (elem_size > 0 && (size_t)count > *rem / elem_size)
+   {
+      return 1;
+   }
+
+   *out = *bufptr;
+   bytes = (size_t)count * elem_size;
+   aligned = MAXALIGN(bytes);
+   if (aligned <= *rem)
+   {
+      *bufptr += aligned;
+      *rem -= aligned;
+   }
+   else
+   {
+      *bufptr += *rem;
+      *rem = 0;
+   }
+   return 0;
+}
+
 // v14
 
-void
-parse_abort_record_v14(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact_parsed_abort_v14* parsed)
+int
+parse_abort_record_v14(uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len, struct xl_xact_parsed_abort_v14* parsed)
 {
-   char* data = ((char*)xlrec) + MIN_SIZE_OF_XACT_ABORT;
+   char* data;
+   size_t rem;
+
+   if (xlrec == NULL || parsed == NULL || data_len < MIN_SIZE_OF_XACT_ABORT)
+   {
+      if (parsed != NULL)
+      {
+         memset(parsed, 0, sizeof(*parsed));
+      }
+      return 1;
+   }
 
    memset(parsed, 0, sizeof(*parsed));
+   data = ((char*)xlrec) + MIN_SIZE_OF_XACT_ABORT;
+   rem = data_len - MIN_SIZE_OF_XACT_ABORT;
 
-   parsed->xinfo = 0; /* default, if no XLOG_XACT_HAS_INFO is
-                               * present */
-
+   parsed->xinfo = 0;
    parsed->xact_time = xlrec->xact_time;
 
    if (info & XLOG_XACT_HAS_INFO)
    {
-      xl_xact_xinfo* xl_xinfo = (xl_xact_xinfo*)data;
-
+      xl_xact_xinfo* xl_xinfo;
+      if (rem < sizeof(xl_xact_xinfo))
+      {
+         goto error;
+      }
+      xl_xinfo = (xl_xact_xinfo*)data;
       parsed->xinfo = xl_xinfo->xinfo;
-
       data += sizeof(xl_xact_xinfo);
+      rem -= sizeof(xl_xact_xinfo);
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_DBINFO)
    {
-      struct xl_xact_dbinfo* xl_dbinfo = (struct xl_xact_dbinfo*)data;
-
+      struct xl_xact_dbinfo* xl_dbinfo;
+      if (rem < sizeof(struct xl_xact_dbinfo))
+      {
+         goto error;
+      }
+      xl_dbinfo = (struct xl_xact_dbinfo*)data;
       parsed->dbId = xl_dbinfo->db_id;
       parsed->tsId = xl_dbinfo->ts_id;
-
       data += sizeof(struct xl_xact_dbinfo);
+      rem -= sizeof(struct xl_xact_dbinfo);
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_SUBXACTS)
    {
-      struct xl_xact_subxacts* xl_subxacts = (struct xl_xact_subxacts*)data;
-
+      struct xl_xact_subxacts* xl_subxacts;
+      if (rem < MIN_SIZE_OF_XACT_SUBXACTS)
+      {
+         goto error;
+      }
+      xl_subxacts = (struct xl_xact_subxacts*)data;
       parsed->nsubxacts = xl_subxacts->nsubxacts;
       parsed->subxacts = xl_subxacts->subxacts;
-
-      data += MIN_SIZE_OF_XACT_SUBXACTS;
-      data += parsed->nsubxacts * sizeof(transaction_id);
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_SUBXACTS,
+                                    xl_subxacts->nsubxacts, sizeof(transaction_id)))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_RELFILENODES)
    {
-      struct xl_xact_relfilenodes* xl_relfilenodes = (struct xl_xact_relfilenodes*)data;
-
+      struct xl_xact_relfilenodes* xl_relfilenodes;
+      if (rem < MIN_SIZE_OF_XACT_RELFILENODES)
+      {
+         goto error;
+      }
+      xl_relfilenodes = (struct xl_xact_relfilenodes*)data;
       parsed->nrels = xl_relfilenodes->nrels;
       parsed->xnodes = xl_relfilenodes->xnodes;
-
-      data += MIN_SIZE_OF_XACT_RELFILENODES;
-      data += xl_relfilenodes->nrels * sizeof(struct rel_file_node);
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_RELFILENODES,
+                                    xl_relfilenodes->nrels, sizeof(struct rel_file_node)))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_TWOPHASE)
    {
-      struct xl_xact_twophase* xl_twophase = (struct xl_xact_twophase*)data;
-
-      parsed->twophase_xid = xl_twophase->xid;
-
-      data += sizeof(struct xl_xact_twophase);
-
-      if (parsed->xinfo & XACT_XINFO_HAS_GID)
+      if (xact_read_twophase(&data, &rem, parsed->xinfo, &parsed->twophase_xid, &parsed->twophase_gid))
       {
-         parsed->twophase_gid = pgmoneta_append(parsed->twophase_gid, data);
-         data += strlen(data) + 1;
+         goto error;
       }
    }
 
@@ -782,16 +939,18 @@ parse_abort_record_v14(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact
 
    if (parsed->xinfo & XACT_XINFO_HAS_ORIGIN)
    {
-      struct xl_xact_origin xl_origin;
-
-      /* no alignment is guaranteed, so copy onto stack */
-      memcpy(&xl_origin, data, sizeof(xl_origin));
-
-      parsed->origin_lsn = xl_origin.origin_lsn;
-      parsed->origin_timestamp = xl_origin.origin_timestamp;
-
-      data += sizeof(struct xl_xact_origin);
+      if (xact_read_origin(&data, &rem, &parsed->origin_lsn, &parsed->origin_timestamp))
+      {
+         goto error;
+      }
    }
+
+   return 0;
+
+error:
+   free(parsed->twophase_gid);
+   memset(parsed, 0, sizeof(*parsed));
+   return 1;
 }
 
 int
@@ -799,10 +958,18 @@ parse_prepare_record_v14(uint8_t info __attribute__((unused)), struct xl_xact_pr
 {
    size_t hdr_size = MAXALIGN(sizeof(struct xl_xact_prepare));
    char* bufptr;
+   size_t rem;
+   size_t aligned_gid;
 
    memset(parsed, 0, sizeof(*parsed));
 
-   if (data_len < hdr_size || (size_t)xlrec->gidlen > data_len - hdr_size)
+   if (xlrec == NULL || data_len < hdr_size)
+   {
+      return 1;
+   }
+
+   rem = data_len - hdr_size;
+   if ((size_t)xlrec->gidlen > rem)
    {
       return 1;
    }
@@ -823,99 +990,136 @@ parse_prepare_record_v14(uint8_t info __attribute__((unused)), struct xl_xact_pr
    {
       parsed->twophase_gid = pgmoneta_append_bytes(NULL, bufptr, xlrec->gidlen, 0);
    }
-   bufptr += MAXALIGN(xlrec->gidlen);
+   aligned_gid = MAXALIGN(xlrec->gidlen);
+   if (aligned_gid <= rem)
+   {
+      bufptr += aligned_gid;
+      rem -= aligned_gid;
+   }
+   else
+   {
+      bufptr += rem;
+      rem = 0;
+   }
 
-   parsed->subxacts = (transaction_id*)bufptr;
-   bufptr += MAXALIGN(xlrec->nsubxacts * sizeof(transaction_id));
-
-   parsed->xnodes = (struct rel_file_node*)bufptr;
-   bufptr += MAXALIGN(xlrec->ncommitrels * sizeof(struct rel_file_node));
-
-   parsed->abortnodes = (struct rel_file_node*)bufptr;
-   bufptr += MAXALIGN(xlrec->nabortrels * sizeof(struct rel_file_node));
-
-   parsed->msgs = (union shared_invalidation_message*)bufptr;
-   bufptr += MAXALIGN(xlrec->ninvalmsgs * sizeof(union shared_invalidation_message));
+   if (xact_prepare_slice(&bufptr, &rem, xlrec->nsubxacts, sizeof(transaction_id), (void**)&parsed->subxacts) ||
+       xact_prepare_slice(&bufptr, &rem, xlrec->ncommitrels, sizeof(struct rel_file_node), (void**)&parsed->xnodes) ||
+       xact_prepare_slice(&bufptr, &rem, xlrec->nabortrels, sizeof(struct rel_file_node), (void**)&parsed->abortnodes) ||
+       xact_prepare_slice(&bufptr, &rem, xlrec->ninvalmsgs, sizeof(union shared_invalidation_message), (void**)&parsed->msgs))
+   {
+      free(parsed->twophase_gid);
+      memset(parsed, 0, sizeof(*parsed));
+      return 1;
+   }
 
    return 0;
 }
 
-void
-parse_commit_record_v14(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xact_parsed_commit_v14* parsed)
+int
+parse_commit_record_v14(uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, struct xl_xact_parsed_commit_v14* parsed)
 {
-   char* data = ((char*)xlrec) + MIN_SIZE_OF_XACT_COMMIT;
+   char* data;
+   size_t rem;
+
+   if (xlrec == NULL || parsed == NULL || data_len < MIN_SIZE_OF_XACT_COMMIT)
+   {
+      if (parsed != NULL)
+      {
+         memset(parsed, 0, sizeof(*parsed));
+      }
+      return 1;
+   }
 
    memset(parsed, 0, sizeof(*parsed));
+   data = ((char*)xlrec) + MIN_SIZE_OF_XACT_COMMIT;
+   rem = data_len - MIN_SIZE_OF_XACT_COMMIT;
 
-   parsed->xinfo = 0; /* default, if no XLOG_XACT_HAS_INFO is
-                               * present */
-
+   parsed->xinfo = 0;
    parsed->xact_time = xlrec->xact_time;
 
    if (info & XLOG_XACT_HAS_INFO)
    {
-      xl_xact_xinfo* xl_xinfo = (xl_xact_xinfo*)data;
-
+      xl_xact_xinfo* xl_xinfo;
+      if (rem < sizeof(xl_xact_xinfo))
+      {
+         goto error;
+      }
+      xl_xinfo = (xl_xact_xinfo*)data;
       parsed->xinfo = xl_xinfo->xinfo;
-
       data += sizeof(xl_xact_xinfo);
+      rem -= sizeof(xl_xact_xinfo);
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_DBINFO)
    {
-      struct xl_xact_dbinfo* xl_dbinfo = (struct xl_xact_dbinfo*)data;
-
+      struct xl_xact_dbinfo* xl_dbinfo;
+      if (rem < sizeof(struct xl_xact_dbinfo))
+      {
+         goto error;
+      }
+      xl_dbinfo = (struct xl_xact_dbinfo*)data;
       parsed->db_id = xl_dbinfo->db_id;
       parsed->ts_id = xl_dbinfo->ts_id;
-
       data += sizeof(struct xl_xact_dbinfo);
+      rem -= sizeof(struct xl_xact_dbinfo);
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_SUBXACTS)
    {
-      struct xl_xact_subxacts* xl_subxacts = (struct xl_xact_subxacts*)data;
-
+      struct xl_xact_subxacts* xl_subxacts;
+      if (rem < MIN_SIZE_OF_XACT_SUBXACTS)
+      {
+         goto error;
+      }
+      xl_subxacts = (struct xl_xact_subxacts*)data;
       parsed->nsubxacts = xl_subxacts->nsubxacts;
       parsed->subxacts = xl_subxacts->subxacts;
-
-      data += MIN_SIZE_OF_XACT_SUBXACTS;
-      data += parsed->nsubxacts * sizeof(transaction_id);
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_SUBXACTS,
+                                    xl_subxacts->nsubxacts, sizeof(transaction_id)))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_RELFILENODES)
    {
-      struct xl_xact_relfilenodes* xl_relfilenodes = (struct xl_xact_relfilenodes*)data;
-
+      struct xl_xact_relfilenodes* xl_relfilenodes;
+      if (rem < MIN_SIZE_OF_XACT_RELFILENODES)
+      {
+         goto error;
+      }
+      xl_relfilenodes = (struct xl_xact_relfilenodes*)data;
       parsed->nrels = xl_relfilenodes->nrels;
       parsed->xnodes = xl_relfilenodes->xnodes;
-
-      data += MIN_SIZE_OF_XACT_RELFILENODES;
-      data += xl_relfilenodes->nrels * sizeof(struct rel_file_node);
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_RELFILENODES,
+                                    xl_relfilenodes->nrels, sizeof(struct rel_file_node)))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_INVALS)
    {
-      struct xl_xact_invals* xl_invals = (struct xl_xact_invals*)data;
-
+      struct xl_xact_invals* xl_invals;
+      if (rem < MIN_SIZE_OF_XACT_INVALS)
+      {
+         goto error;
+      }
+      xl_invals = (struct xl_xact_invals*)data;
       parsed->nmsgs = xl_invals->nmsgs;
       parsed->msgs = xl_invals->msgs;
-
-      data += MIN_SIZE_OF_XACT_INVALS;
-      data += xl_invals->nmsgs * sizeof(union shared_invalidation_message);
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_INVALS,
+                                    xl_invals->nmsgs, sizeof(union shared_invalidation_message)))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_TWOPHASE)
    {
-      struct xl_xact_twophase* xl_twophase = (struct xl_xact_twophase*)data;
-
-      parsed->twophase_xid = xl_twophase->xid;
-
-      data += sizeof(struct xl_xact_twophase);
-
-      if (parsed->xinfo & XACT_XINFO_HAS_GID)
+      if (xact_read_twophase(&data, &rem, parsed->xinfo, &parsed->twophase_xid, &parsed->twophase_gid))
       {
-         parsed->twophase_gid = pgmoneta_append(parsed->twophase_gid, data);
-         data += strlen(data) + 1;
+         goto error;
       }
    }
 
@@ -923,95 +1127,126 @@ parse_commit_record_v14(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xa
 
    if (parsed->xinfo & XACT_XINFO_HAS_ORIGIN)
    {
-      struct xl_xact_origin xl_origin;
-
-      /* no alignment is guaranteed, so copy onto stack */
-      memcpy(&xl_origin, data, sizeof(xl_origin));
-
-      parsed->origin_lsn = xl_origin.origin_lsn;
-      parsed->origin_timestamp = xl_origin.origin_timestamp;
-
-      data += sizeof(struct xl_xact_origin);
+      if (xact_read_origin(&data, &rem, &parsed->origin_lsn, &parsed->origin_timestamp))
+      {
+         goto error;
+      }
    }
+
+   return 0;
+
+error:
+   free(parsed->twophase_gid);
+   memset(parsed, 0, sizeof(*parsed));
+   return 1;
 }
 
 // v15
-void
-parse_abort_record_v15(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact_parsed_abort_v15* parsed)
+int
+parse_abort_record_v15(uint8_t info, struct xl_xact_abort* xlrec, uint32_t data_len, struct xl_xact_parsed_abort_v15* parsed)
 {
-   char* data = ((char*)xlrec) + MIN_SIZE_OF_XACT_ABORT;
+   char* data;
+   size_t rem;
+
+   if (xlrec == NULL || parsed == NULL || data_len < MIN_SIZE_OF_XACT_ABORT)
+   {
+      if (parsed != NULL)
+      {
+         memset(parsed, 0, sizeof(*parsed));
+      }
+      return 1;
+   }
 
    memset(parsed, 0, sizeof(*parsed));
+   data = ((char*)xlrec) + MIN_SIZE_OF_XACT_ABORT;
+   rem = data_len - MIN_SIZE_OF_XACT_ABORT;
 
-   parsed->xinfo = 0; /* default, if no XLOG_XACT_HAS_INFO is
-                               * present */
-
+   parsed->xinfo = 0;
    parsed->xact_time = xlrec->xact_time;
 
    if (info & XLOG_XACT_HAS_INFO)
    {
-      struct xl_xact_xinfo* xl_xinfo = (xl_xact_xinfo*)data;
-
+      struct xl_xact_xinfo* xl_xinfo;
+      if (rem < sizeof(struct xl_xact_xinfo))
+      {
+         goto error;
+      }
+      xl_xinfo = (struct xl_xact_xinfo*)data;
       parsed->xinfo = xl_xinfo->xinfo;
-
       data += sizeof(xl_xact_xinfo);
+      rem -= sizeof(xl_xact_xinfo);
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_DBINFO)
    {
-      struct xl_xact_dbinfo* xl_dbinfo = (struct xl_xact_dbinfo*)data;
-
+      struct xl_xact_dbinfo* xl_dbinfo;
+      if (rem < sizeof(struct xl_xact_dbinfo))
+      {
+         goto error;
+      }
+      xl_dbinfo = (struct xl_xact_dbinfo*)data;
       parsed->db_id = xl_dbinfo->db_id;
       parsed->ts_id = xl_dbinfo->ts_id;
-
       data += sizeof(struct xl_xact_dbinfo);
+      rem -= sizeof(struct xl_xact_dbinfo);
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_SUBXACTS)
    {
-      struct xl_xact_subxacts* xl_subxacts = (struct xl_xact_subxacts*)data;
-
+      struct xl_xact_subxacts* xl_subxacts;
+      if (rem < MIN_SIZE_OF_XACT_SUBXACTS)
+      {
+         goto error;
+      }
+      xl_subxacts = (struct xl_xact_subxacts*)data;
       parsed->nsubxacts = xl_subxacts->nsubxacts;
       parsed->subxacts = xl_subxacts->subxacts;
-
-      data += MIN_SIZE_OF_XACT_SUBXACTS;
-      data += parsed->nsubxacts * sizeof(transaction_id);
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_SUBXACTS,
+                                    xl_subxacts->nsubxacts, sizeof(transaction_id)))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_RELFILENODES)
    {
-      struct xl_xact_relfilenodes* xl_relfilenodes = (struct xl_xact_relfilenodes*)data;
-
+      struct xl_xact_relfilenodes* xl_relfilenodes;
+      if (rem < MIN_SIZE_OF_XACT_RELFILENODES)
+      {
+         goto error;
+      }
+      xl_relfilenodes = (struct xl_xact_relfilenodes*)data;
       parsed->nrels = xl_relfilenodes->nrels;
       parsed->xnodes = xl_relfilenodes->xnodes;
-
-      data += MIN_SIZE_OF_XACT_RELFILENODES;
-      data += xl_relfilenodes->nrels * sizeof(struct rel_file_node);
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_RELFILENODES,
+                                    xl_relfilenodes->nrels, sizeof(struct rel_file_node)))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_DROPPED_STATS)
    {
-      struct xl_xact_stats_items* xl_drops = (struct xl_xact_stats_items*)data;
-
+      struct xl_xact_stats_items* xl_drops;
+      if (rem < MIN_SIZE_OF_XACT_STATS_ITEMS)
+      {
+         goto error;
+      }
+      xl_drops = (struct xl_xact_stats_items*)data;
       parsed->nstats = xl_drops->nitems;
       parsed->stats = xl_drops->items;
-
-      data += MIN_SIZE_OF_XACT_STATS_ITEMS;
-      data += xl_drops->nitems * xact_stats_item_size();
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_STATS_ITEMS,
+                                    xl_drops->nitems, xact_stats_item_size()))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_TWOPHASE)
    {
-      struct xl_xact_twophase* xl_twophase = (struct xl_xact_twophase*)data;
-
-      parsed->twophase_xid = xl_twophase->xid;
-
-      data += sizeof(struct xl_xact_twophase);
-
-      if (parsed->xinfo & XACT_XINFO_HAS_GID)
+      if (xact_read_twophase(&data, &rem, parsed->xinfo, &parsed->twophase_xid, &parsed->twophase_gid))
       {
-         parsed->twophase_gid = pgmoneta_append(parsed->twophase_gid, data);
-         data += strlen(data) + 1;
+         goto error;
       }
    }
 
@@ -1019,16 +1254,18 @@ parse_abort_record_v15(uint8_t info, struct xl_xact_abort* xlrec, struct xl_xact
 
    if (parsed->xinfo & XACT_XINFO_HAS_ORIGIN)
    {
-      struct xl_xact_origin xl_origin;
-
-      /* no alignment is guaranteed, so copy onto stack */
-      memcpy(&xl_origin, data, sizeof(xl_origin));
-
-      parsed->origin_lsn = xl_origin.origin_lsn;
-      parsed->origin_timestamp = xl_origin.origin_timestamp;
-
-      data += sizeof(struct xl_xact_origin);
+      if (xact_read_origin(&data, &rem, &parsed->origin_lsn, &parsed->origin_timestamp))
+      {
+         goto error;
+      }
    }
+
+   return 0;
+
+error:
+   free(parsed->twophase_gid);
+   memset(parsed, 0, sizeof(*parsed));
+   return 1;
 }
 
 /*
@@ -1039,10 +1276,18 @@ parse_prepare_record_v15(uint8_t info __attribute__((unused)), struct xl_xact_pr
 {
    size_t hdr_size = MAXALIGN(sizeof(struct xl_xact_prepare));
    char* bufptr;
+   size_t rem;
+   size_t aligned_gid;
 
    memset(parsed, 0, sizeof(*parsed));
 
-   if (data_len < hdr_size || (size_t)xlrec->gidlen > data_len - hdr_size)
+   if (xlrec == NULL || data_len < hdr_size)
+   {
+      return 1;
+   }
+
+   rem = data_len - hdr_size;
+   if ((size_t)xlrec->gidlen > rem)
    {
       return 1;
    }
@@ -1063,116 +1308,155 @@ parse_prepare_record_v15(uint8_t info __attribute__((unused)), struct xl_xact_pr
    {
       parsed->twophase_gid = pgmoneta_append_bytes(NULL, bufptr, xlrec->gidlen, 0);
    }
-   bufptr += MAXALIGN(xlrec->gidlen);
+   aligned_gid = MAXALIGN(xlrec->gidlen);
+   if (aligned_gid <= rem)
+   {
+      bufptr += aligned_gid;
+      rem -= aligned_gid;
+   }
+   else
+   {
+      bufptr += rem;
+      rem = 0;
+   }
 
-   parsed->subxacts = (transaction_id*)bufptr;
-   bufptr += MAXALIGN(xlrec->nsubxacts * sizeof(transaction_id));
-
-   parsed->xnodes = (struct rel_file_node*)bufptr;
-   bufptr += MAXALIGN(xlrec->ncommitrels * sizeof(struct rel_file_node));
-
-   parsed->abortnodes = (struct rel_file_node*)bufptr;
-   bufptr += MAXALIGN(xlrec->nabortrels * sizeof(struct rel_file_node));
-
-   parsed->stats = (struct xl_xact_stats_item*)bufptr;
-   bufptr += MAXALIGN(xlrec->ncommitstats * xact_stats_item_size());
-
-   parsed->abortstats = (struct xl_xact_stats_item*)bufptr;
-   bufptr += MAXALIGN(xlrec->nabortstats * xact_stats_item_size());
-
-   parsed->msgs = (union shared_invalidation_message*)bufptr;
-   bufptr += MAXALIGN(xlrec->ninvalmsgs * sizeof(union shared_invalidation_message));
+   if (xact_prepare_slice(&bufptr, &rem, xlrec->nsubxacts, sizeof(transaction_id), (void**)&parsed->subxacts) ||
+       xact_prepare_slice(&bufptr, &rem, xlrec->ncommitrels, sizeof(struct rel_file_node), (void**)&parsed->xnodes) ||
+       xact_prepare_slice(&bufptr, &rem, xlrec->nabortrels, sizeof(struct rel_file_node), (void**)&parsed->abortnodes) ||
+       xact_prepare_slice(&bufptr, &rem, xlrec->ncommitstats, xact_stats_item_size(), (void**)&parsed->stats) ||
+       xact_prepare_slice(&bufptr, &rem, xlrec->nabortstats, xact_stats_item_size(), (void**)&parsed->abortstats) ||
+       xact_prepare_slice(&bufptr, &rem, xlrec->ninvalmsgs, sizeof(union shared_invalidation_message), (void**)&parsed->msgs))
+   {
+      free(parsed->twophase_gid);
+      memset(parsed, 0, sizeof(*parsed));
+      return 1;
+   }
 
    return 0;
 }
 
-void
-parse_commit_record_v15(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xact_parsed_commit_v15* parsed)
+int
+parse_commit_record_v15(uint8_t info, struct xl_xact_commit* xlrec, uint32_t data_len, struct xl_xact_parsed_commit_v15* parsed)
 {
-   char* data = ((char*)xlrec) + MIN_SIZE_OF_XACT_COMMIT;
+   char* data;
+   size_t rem;
+
+   if (xlrec == NULL || parsed == NULL || data_len < MIN_SIZE_OF_XACT_COMMIT)
+   {
+      if (parsed != NULL)
+      {
+         memset(parsed, 0, sizeof(*parsed));
+      }
+      return 1;
+   }
 
    memset(parsed, 0, sizeof(*parsed));
+   data = ((char*)xlrec) + MIN_SIZE_OF_XACT_COMMIT;
+   rem = data_len - MIN_SIZE_OF_XACT_COMMIT;
 
-   parsed->xinfo = 0; /* default, if no XLOG_XACT_HAS_INFO is
-                               * present */
-
+   parsed->xinfo = 0;
    parsed->xact_time = xlrec->xact_time;
 
    if (info & XLOG_XACT_HAS_INFO)
    {
-      xl_xact_xinfo* xl_xinfo = (xl_xact_xinfo*)data;
-
+      xl_xact_xinfo* xl_xinfo;
+      if (rem < sizeof(xl_xact_xinfo))
+      {
+         goto error;
+      }
+      xl_xinfo = (xl_xact_xinfo*)data;
       parsed->xinfo = xl_xinfo->xinfo;
-
       data += sizeof(xl_xact_xinfo);
+      rem -= sizeof(xl_xact_xinfo);
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_DBINFO)
    {
-      struct xl_xact_dbinfo* xl_dbinfo = (struct xl_xact_dbinfo*)data;
-
+      struct xl_xact_dbinfo* xl_dbinfo;
+      if (rem < sizeof(struct xl_xact_dbinfo))
+      {
+         goto error;
+      }
+      xl_dbinfo = (struct xl_xact_dbinfo*)data;
       parsed->db_id = xl_dbinfo->db_id;
       parsed->ts_id = xl_dbinfo->ts_id;
-
       data += sizeof(struct xl_xact_dbinfo);
+      rem -= sizeof(struct xl_xact_dbinfo);
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_SUBXACTS)
    {
-      struct xl_xact_subxacts* xl_subxacts = (struct xl_xact_subxacts*)data;
-
+      struct xl_xact_subxacts* xl_subxacts;
+      if (rem < MIN_SIZE_OF_XACT_SUBXACTS)
+      {
+         goto error;
+      }
+      xl_subxacts = (struct xl_xact_subxacts*)data;
       parsed->nsubxacts = xl_subxacts->nsubxacts;
       parsed->subxacts = xl_subxacts->subxacts;
-
-      data += MIN_SIZE_OF_XACT_SUBXACTS;
-      data += parsed->nsubxacts * sizeof(transaction_id);
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_SUBXACTS,
+                                    xl_subxacts->nsubxacts, sizeof(transaction_id)))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_RELFILENODES)
    {
-      struct xl_xact_relfilenodes* xl_relfilenodes = (struct xl_xact_relfilenodes*)data;
-
+      struct xl_xact_relfilenodes* xl_relfilenodes;
+      if (rem < MIN_SIZE_OF_XACT_RELFILENODES)
+      {
+         goto error;
+      }
+      xl_relfilenodes = (struct xl_xact_relfilenodes*)data;
       parsed->nrels = xl_relfilenodes->nrels;
       parsed->xnodes = xl_relfilenodes->xnodes;
-
-      data += MIN_SIZE_OF_XACT_RELFILENODES;
-      data += xl_relfilenodes->nrels * sizeof(struct rel_file_node);
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_RELFILENODES,
+                                    xl_relfilenodes->nrels, sizeof(struct rel_file_node)))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_DROPPED_STATS)
    {
-      struct xl_xact_stats_items* xl_drops = (struct xl_xact_stats_items*)data;
-
+      struct xl_xact_stats_items* xl_drops;
+      if (rem < MIN_SIZE_OF_XACT_STATS_ITEMS)
+      {
+         goto error;
+      }
+      xl_drops = (struct xl_xact_stats_items*)data;
       parsed->nstats = xl_drops->nitems;
       parsed->stats = xl_drops->items;
-
-      data += MIN_SIZE_OF_XACT_STATS_ITEMS;
-      data += xl_drops->nitems * xact_stats_item_size();
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_STATS_ITEMS,
+                                    xl_drops->nitems, xact_stats_item_size()))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_INVALS)
    {
-      struct xl_xact_invals* xl_invals = (struct xl_xact_invals*)data;
-
+      struct xl_xact_invals* xl_invals;
+      if (rem < MIN_SIZE_OF_XACT_INVALS)
+      {
+         goto error;
+      }
+      xl_invals = (struct xl_xact_invals*)data;
       parsed->nmsgs = xl_invals->nmsgs;
       parsed->msgs = xl_invals->msgs;
-
-      data += MIN_SIZE_OF_XACT_INVALS;
-      data += xl_invals->nmsgs * sizeof(union shared_invalidation_message);
+      if (xact_read_counted_section(&data, &rem, MIN_SIZE_OF_XACT_INVALS,
+                                    xl_invals->nmsgs, sizeof(union shared_invalidation_message)))
+      {
+         goto error;
+      }
    }
 
    if (parsed->xinfo & XACT_XINFO_HAS_TWOPHASE)
    {
-      struct xl_xact_twophase* xl_twophase = (struct xl_xact_twophase*)data;
-
-      parsed->twophase_xid = xl_twophase->xid;
-
-      data += sizeof(struct xl_xact_twophase);
-
-      if (parsed->xinfo & XACT_XINFO_HAS_GID)
+      if (xact_read_twophase(&data, &rem, parsed->xinfo, &parsed->twophase_xid, &parsed->twophase_gid))
       {
-         parsed->twophase_gid = pgmoneta_append(parsed->twophase_gid, data);
-         data += strlen(data) + 1;
+         goto error;
       }
    }
 
@@ -1180,14 +1464,16 @@ parse_commit_record_v15(uint8_t info, struct xl_xact_commit* xlrec, struct xl_xa
 
    if (parsed->xinfo & XACT_XINFO_HAS_ORIGIN)
    {
-      struct xl_xact_origin xl_origin;
-
-      /* no alignment is guaranteed, so copy onto stack */
-      memcpy(&xl_origin, data, sizeof(xl_origin));
-
-      parsed->origin_lsn = xl_origin.origin_lsn;
-      parsed->origin_timestamp = xl_origin.origin_timestamp;
-
-      data += sizeof(struct xl_xact_origin);
+      if (xact_read_origin(&data, &rem, &parsed->origin_lsn, &parsed->origin_timestamp))
+      {
+         goto error;
+      }
    }
+
+   return 0;
+
+error:
+   free(parsed->twophase_gid);
+   memset(parsed, 0, sizeof(*parsed));
+   return 1;
 }

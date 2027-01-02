@@ -239,3 +239,123 @@ cleanup:
    free(description);
    MCTF_FINISH();
 }
+
+MCTF_TEST(test_xact_truncated_records_do_not_overread)
+{
+   int versions[] = {14, 17};
+   struct server srv;
+   struct server* saved = server_config;
+   struct decoded_xlog_record record;
+   char* buf = NULL;
+   char* description = NULL;
+
+   for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++)
+   {
+      size_t assign_hdr = offsetof(struct xl_xact_assignment, xsub);
+      size_t commit_subxact_len = MIN_SIZE_OF_XACT_COMMIT + sizeof(struct xl_xact_xinfo) + MIN_SIZE_OF_XACT_SUBXACTS;
+      size_t prepare_hdr = MAXALIGN(sizeof(struct xl_xact_prepare));
+
+      memset(&srv, 0, sizeof(srv));
+      srv.version = versions[i];
+      server_config = &srv;
+
+      /* Assignment with nsubxacts exceeding main_data_len */
+      buf = calloc(1, assign_hdr);
+      MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "calloc assign failed");
+      ((struct xl_xact_assignment*)buf)->xtop = 100;
+      ((struct xl_xact_assignment*)buf)->nsubxacts = 64;
+      memset(&record, 0, sizeof(record));
+      record.header.xl_rmid = RM_XACT_ID;
+      record.header.xl_info = XLOG_XACT_ASSIGNMENT;
+      record.main_data = buf;
+      record.main_data_len = (uint32_t)assign_hdr;
+      description = pgmoneta_wal_xact_desc(pgmoneta_append(NULL, "assign: "), &record);
+      MCTF_ASSERT_PTR_NONNULL(description, cleanup, "assign description failed");
+      MCTF_ASSERT_STR_EQ(description, "assign: ", cleanup, "oversized assignment should not read past main_data");
+      free(description);
+      description = NULL;
+      free(buf);
+      buf = NULL;
+
+      /* Standalone invalidations with nmsgs exceeding main_data_len */
+      buf = calloc(1, MIN_SIZE_OF_XACT_INVALS);
+      MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "calloc inval failed");
+      ((struct xl_xact_invals*)buf)->nmsgs = 32;
+      memset(&record, 0, sizeof(record));
+      record.header.xl_rmid = RM_XACT_ID;
+      record.header.xl_info = XLOG_XACT_INVALIDATIONS;
+      record.main_data = buf;
+      record.main_data_len = (uint32_t)MIN_SIZE_OF_XACT_INVALS;
+      description = pgmoneta_wal_xact_desc(pgmoneta_append(NULL, "inval: "), &record);
+      MCTF_ASSERT_PTR_NONNULL(description, cleanup, "inval description failed");
+      MCTF_ASSERT_STR_EQ(description, "inval: ", cleanup, "oversized invalidations should not read past main_data");
+      free(description);
+      description = NULL;
+      free(buf);
+      buf = NULL;
+
+      /* Commit with subxact count exceeding main_data_len */
+      buf = calloc(1, commit_subxact_len);
+      MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "calloc commit failed");
+      ((struct xl_xact_xinfo*)(buf + MIN_SIZE_OF_XACT_COMMIT))->xinfo = XACT_XINFO_HAS_SUBXACTS;
+      ((struct xl_xact_subxacts*)(buf + MIN_SIZE_OF_XACT_COMMIT + sizeof(struct xl_xact_xinfo)))->nsubxacts = 16;
+      memset(&record, 0, sizeof(record));
+      record.header.xl_rmid = RM_XACT_ID;
+      record.header.xl_info = XLOG_XACT_COMMIT | XLOG_XACT_HAS_INFO;
+      record.main_data = buf;
+      record.main_data_len = (uint32_t)commit_subxact_len;
+      description = pgmoneta_wal_xact_desc(pgmoneta_append(NULL, "commit: "), &record);
+      MCTF_ASSERT_PTR_NONNULL(description, cleanup, "commit description failed");
+      MCTF_ASSERT_STR_EQ(description, "commit: ", cleanup, "oversized commit subxacts should not read past main_data");
+      free(description);
+      description = NULL;
+      free(buf);
+      buf = NULL;
+
+      /* Abort with truncated main_data_len */
+      buf = calloc(1, MIN_SIZE_OF_XACT_ABORT - 1);
+      MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "calloc abort failed");
+      memset(&record, 0, sizeof(record));
+      record.header.xl_rmid = RM_XACT_ID;
+      record.header.xl_info = XLOG_XACT_ABORT;
+      record.main_data = buf;
+      record.main_data_len = (uint32_t)(MIN_SIZE_OF_XACT_ABORT - 1);
+      description = pgmoneta_wal_xact_desc(pgmoneta_append(NULL, "abort: "), &record);
+      MCTF_ASSERT_PTR_NONNULL(description, cleanup, "abort description failed");
+      MCTF_ASSERT_STR_EQ(description, "abort: ", cleanup, "truncated abort should not read past main_data");
+      free(description);
+      description = NULL;
+      free(buf);
+      buf = NULL;
+
+      /* Prepare with valid gidlen=0 but nsubxacts exceeding main_data_len */
+      buf = calloc(1, prepare_hdr);
+      MCTF_ASSERT_PTR_NONNULL(buf, cleanup, "calloc prepare failed");
+      if (versions[i] == 14)
+      {
+         ((struct xl_xact_prepare_v14*)buf)->nsubxacts = 16;
+      }
+      else
+      {
+         ((struct xl_xact_prepare_v15*)buf)->nsubxacts = 16;
+      }
+      memset(&record, 0, sizeof(record));
+      record.header.xl_rmid = RM_XACT_ID;
+      record.header.xl_info = XLOG_XACT_PREPARE | XLOG_XACT_HAS_INFO;
+      record.main_data = buf;
+      record.main_data_len = (uint32_t)prepare_hdr;
+      description = pgmoneta_wal_xact_desc(pgmoneta_append(NULL, "prepare: "), &record);
+      MCTF_ASSERT_PTR_NONNULL(description, cleanup, "prepare description failed");
+      MCTF_ASSERT_STR_EQ(description, "prepare: ", cleanup, "oversized prepare subxacts should not read past main_data");
+      free(description);
+      description = NULL;
+      free(buf);
+      buf = NULL;
+   }
+
+cleanup:
+   server_config = saved;
+   free(buf);
+   free(description);
+   MCTF_FINISH();
+}
