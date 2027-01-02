@@ -110,11 +110,26 @@ pgmoneta-cli s3 restore primary 20260316000957 /tmp
 ```
 
 This stages the backup files from S3 in a temporary directory in the workspace, verifies `backup.info` integrity via SHA512, restores the backup into the requested target directory, and removes the staging directory afterwards. Only full backups can be restored this way.
+
 ```
 pgmoneta-cli restore primary 20260316000957 current /tmp
 ```
 
 This decompresses, decrypts, applies WAL, and produces a usable PostgreSQL data directory.
+
+## Automatic staging of pruned backups
+
+When a remote storage engine is configured without `local` (for example `storage_engine = s3`, `storage_engine = azure`, or `storage_engine = gcs`), pgmoneta removes the local `data/` directory after uploading a backup while keeping its catalog metadata (`backup.info`, `backup.sha512`, `backup.manifest`, and related metadata) on disk.
+
+Operations that need the backup payload stage missing backups on demand into a temporary directory under `workspace`:
+
+* **Restore** (`pgmoneta-cli restore`): stages the target backup and, for incremental backups, any missing parent backups up to the root full backup (maximum chain depth 256).
+* **Archive** (`pgmoneta-cli archive`): stages the target backup and any missing ancestor backups before building the archive.
+* **Verify** (`pgmoneta-cli verify`): stages missing backups along the chain when local `data/` is absent so SHA512 and page checksum verification can run.
+* **Incremental backup** (`pgmoneta-cli backup <server> <parent>`): downloads only `data/backup_label` (or `data/backup_manifest` when needed) from the remote parent backup via single-file staging instead of downloading the entire parent backup.
+* **Rollup on delete** (`pgmoneta-cli delete <server> <parent>`): when deleting a parent backup that has an incremental child, stages the missing chain members so the child can be rolled up into a combined backup, deletes stale remote objects under the child's label on S3/Azure/GCS, and uploads the rolled-up files.
+
+Staging selects the first configured remote storage engine that supports downloading (`s3`, `azure`, or `gcs`; `ssh` is upload-only). For object storage backends, `data/backup_manifest` (when present) and referenced tablespaces are recreated inside the staged directory layout. Temporary staging directories (`.tmp_stage_*` and `.tmp_file_*`) are removed when the operation completes, including on error paths, so `workspace` should have enough free space for the backups being staged.
 
 ## Hot standby
 

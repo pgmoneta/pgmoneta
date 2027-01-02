@@ -71,8 +71,9 @@ workers
   Use 0 to disable. Maximum is CPU count. Default is 0
 
 workspace
-  The directory for the workspace that incremental backup can use for its work,
-  and where object storage restores are staged, so it needs room for the
+  The directory for the workspace that incremental backups, ``s3 restore``, and
+  automatic remote staging (``restore``, ``archive``, ``verify``, and
+  ``delete`` rollup) use for temporary staging, so it needs room for the
   downloaded backup.
   Default is $TMPDIR/pgmoneta-workspace-<uid>/ ($TMPDIR defaults to /tmp)
 
@@ -314,8 +315,9 @@ wal_shipping
   The WAL shipping directory
 
 workspace
-  The directory for the workspace that incremental backup can use for its work,
-  and where object storage restores are staged, so it needs room for the
+  The directory for the workspace that incremental backups, ``s3 restore``, and
+  automatic remote staging (``restore``, ``archive``, ``verify``, and
+  ``delete`` rollup) use for temporary staging, so it needs room for the
   downloaded backup.
   Default is the global workspace
 

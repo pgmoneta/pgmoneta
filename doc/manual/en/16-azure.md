@@ -86,7 +86,7 @@ Restore a backup directly from Azure:
 pgmoneta-cli azure restore primary <label> [position] <directory>
 ```
 
-Standard commands (`backup`, `restore`, `archive`, `list-backup`, `delete`, `retain`, `expunge`, and `verify`) also work with `storage_engine = azure`. Both full and incremental backup chains are staged automatically from Azure when local backup data has been pruned.
+Standard commands (`backup`, `restore`, `archive`, `list-backup`, `delete`, `retain`, `expunge`, and `verify`) also work with `storage_engine = azure`: when `azure` is used without `local`, local `data/` is pruned after upload, and `restore`, `archive`, `verify`, incremental `backup`, and `delete` rollup automatically stage missing backups (or parent `backup_label` / `backup_manifest` metadata) into `workspace` and remove the staging directory afterwards.
 
 ## WAL Shipping
 

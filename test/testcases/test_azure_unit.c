@@ -60,8 +60,8 @@
 #define MOCK_BACKUP_LABEL    "20261206120000"
 
 static bool shmem_allocated = false;
-static int incremental_restore_unexpected_requests = 0;
-static int incremental_restore_requests = 0;
+static atomic_int incremental_restore_unexpected_requests = 0;
+static atomic_int incremental_restore_requests = 0;
 
 static int
 mock_incremental_object_get(int server __attribute__((unused)), char* root __attribute__((unused)),
@@ -78,6 +78,8 @@ mock_incremental_object_get(int server __attribute__((unused)), char* root __att
    unsigned int digest_len = 0;
    size_t pos = 0;
    struct http_response* res = NULL;
+
+   int status_code = 200;
 
    incremental_restore_requests++;
 
@@ -102,10 +104,29 @@ mock_incremental_object_get(int server __attribute__((unused)), char* root __att
    {
       payload = "PG_VERSION,0000000000000000000000000000000000000000000000000000000000000000\n";
    }
+   else if (strcmp(relative_path, "data/PG_VERSION") == 0)
+   {
+      payload = "17\n";
+   }
+   else if (strcmp(relative_path, "data/backup_manifest") == 0)
+   {
+      status_code = 404;
+      payload = "";
+   }
    else
    {
       incremental_restore_unexpected_requests++;
       return 1;
+   }
+
+   if (*response != NULL)
+   {
+      (*response)->status_code = status_code;
+      if ((*response)->write_cb != NULL && strlen(payload) > 0)
+      {
+         (*response)->write_cb((void*)payload, strlen(payload), (*response)->write_userdata);
+      }
+      return 0;
    }
 
    res = (struct http_response*)calloc(1, sizeof(struct http_response));
@@ -113,7 +134,7 @@ mock_incremental_object_get(int server __attribute__((unused)), char* root __att
    {
       return 1;
    }
-   res->status_code = 200;
+   res->status_code = status_code;
    res->payload.data_size = strlen(payload);
    if (res->payload.data_size > 0)
    {
@@ -477,13 +498,15 @@ cleanup:
    MCTF_FINISH();
 }
 
-MCTF_TEST(test_azure_incremental_restore_is_rejected)
+MCTF_TEST(test_azure_incremental_object_download)
 {
    static const struct object_storage_ops ops = {
       .name = "Azure",
       .get_object = &mock_incremental_object_get,
    };
    char local_root[] = "/tmp/pgmoneta_azure_unit_incremental_restore/";
+   char pg_version_path[MAX_PATH];
+   char info_path[MAX_PATH];
    int rc = 0;
 
    MCTF_ASSERT_INT_EQ(pgmoneta_test_load_conf(TEST_CONF_DIR "/progress/02.conf"), 0,
@@ -497,11 +520,16 @@ MCTF_TEST(test_azure_incremental_restore_is_rejected)
    incremental_restore_unexpected_requests = 0;
 
    rc = pgmoneta_object_download(&ops, "remote/root", 0, MOCK_BACKUP_LABEL, local_root);
-   MCTF_ASSERT_INT_EQ(rc, 1, cleanup, "incremental object restore should be rejected");
-   MCTF_ASSERT_INT_EQ(incremental_restore_requests, 3, cleanup,
-                      "incremental restore fetched objects beyond its metadata");
+   MCTF_ASSERT_INT_EQ(rc, 0, cleanup, "incremental object download should succeed for staging");
+   MCTF_ASSERT_INT_EQ(incremental_restore_requests, 5, cleanup,
+                      "incremental object download did not fetch expected metadata and data objects");
    MCTF_ASSERT_INT_EQ(incremental_restore_unexpected_requests, 0, cleanup,
-                      "incremental restore requested data objects before rejection");
+                      "incremental object download requested unexpected objects");
+
+   pgmoneta_snprintf(pg_version_path, sizeof(pg_version_path), "%sdata/PG_VERSION", local_root);
+   pgmoneta_snprintf(info_path, sizeof(info_path), "%sbackup.info", local_root);
+   MCTF_ASSERT(pgmoneta_exists(pg_version_path), cleanup, "staged data/PG_VERSION missing");
+   MCTF_ASSERT(pgmoneta_exists(info_path), cleanup, "staged backup.info missing");
 
 cleanup:
    if (pgmoneta_exists(local_root))

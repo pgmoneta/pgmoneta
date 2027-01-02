@@ -503,7 +503,7 @@ MCTF_TEST(test_pgmoneta_backup_incremental_basic)
    MCTF_ASSERT_PTR_NONNULL(b1, cleanup, "backup 1 null");
    MCTF_ASSERT_PTR_NONNULL(b2, cleanup, "backup 2 null");
 
-   MCTF_ASSERT(pgmoneta_read_backup_page_layout(PRIMARY_SERVER,
+   MCTF_ASSERT(pgmoneta_read_backup_page_layout(PRIMARY_SERVER, NULL,
                                                 pgmoneta_tsclient_get_backup_label(b0),
                                                 &block_size, &relseg_size) == 0 &&
                   block_size > 0 && relseg_size > 0,
@@ -512,14 +512,14 @@ MCTF_TEST(test_pgmoneta_backup_incremental_basic)
    expected_block_size = block_size;
    expected_relseg_size = relseg_size;
 
-   MCTF_ASSERT(pgmoneta_read_backup_page_layout(PRIMARY_SERVER,
+   MCTF_ASSERT(pgmoneta_read_backup_page_layout(PRIMARY_SERVER, NULL,
                                                 pgmoneta_tsclient_get_backup_label(b1),
                                                 &block_size, &relseg_size) == 0 &&
                   block_size == expected_block_size &&
                   relseg_size == expected_relseg_size,
                cleanup, "first incremental backup page layout mismatch");
 
-   MCTF_ASSERT(pgmoneta_read_backup_page_layout(PRIMARY_SERVER,
+   MCTF_ASSERT(pgmoneta_read_backup_page_layout(PRIMARY_SERVER, NULL,
                                                 pgmoneta_tsclient_get_backup_label(b2),
                                                 &block_size, &relseg_size) == 0 &&
                   block_size == expected_block_size &&

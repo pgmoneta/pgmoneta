@@ -418,7 +418,7 @@ You can use the command line interface to verify a backup by
 pgmoneta-cli verify primary oldest /tmp
 ```
 
-which will verify the oldest backup of the `[primary]` host.
+which will verify the oldest backup of the `[primary]` host. When `storage_engine` excludes `local` and uses a downloadable remote engine (`s3`, `azure`, or `gcs`), missing backup files along the verified backup chain are automatically staged into `workspace` and cleaned up afterwards.
 
 [**pgmoneta**][pgmoneta] creates a SHA512 checksum file(`backup.sha512`) for each backup at the backup root directory, which can be used to verify the integrity of the files.
 
@@ -516,6 +516,8 @@ an up-to-date copy.
 
 If the cluster has tablespaces, their directories are included next to the data
 directory, so the `pg_tblspc` links resolve after extraction.
+
+When `storage_engine` does not include `local`, `archive` automatically stages missing backups (including incremental parent chains) from the configured downloadable remote backend (`s3`, `azure`, or `gcs`) into `workspace` and removes the staging directory when done.
 
 ## Crontab
 
