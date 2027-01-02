@@ -76,6 +76,7 @@ Haoran Zhang <andrewzhr9911@gmail.com>
 Luca Ferrari <fluca1978@gmail.com>
 Bassam Adnan <mailbassam@gmail.com>
 Tejas Tyagi <tejastyagi.tt@gmail.com>
+R Sai Pranav <rajasaipranav0@gmail.com>
 ```
 
 ## Contribuyendo
